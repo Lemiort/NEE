@@ -1,5 +1,6 @@
 #include "DeferredPipeline.hpp"
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <glm/ext/matrix_transform.hpp>
@@ -274,23 +275,54 @@ void DeferredPipeline::SkyPass(const Camera& camera) {
     const auto location = [this](const char* name) {
         return skyShader_->GetUniformLocation(name);
     };
+    const auto vector = [&location](const char* name, const glm::vec3& value) {
+        glUniform3fv(location(name), 1, glm::value_ptr(value));
+    };
+    const auto number = [&location](const char* name, float value) {
+        glUniform1f(location(name), value);
+    };
+    const auto cosRadius = [](float degrees) {
+        return glm::cos(glm::radians(degrees));
+    };
     const glm::mat4 inverse = glm::inverse(camera.GetViewProjectionMatrix());
     glUniformMatrix4fv(location("inverseViewProjection"), 1, GL_FALSE,
                        glm::value_ptr(inverse));
-    glUniform3fv(location("cameraPosition"), 1,
-                 glm::value_ptr(camera.GetPos()));
+    vector("cameraPosition", camera.GetPos());
     glUniform2f(location("viewportSize"), static_cast<float>(camera.GetWidth()),
                 static_cast<float>(camera.GetHeight()));
-    glUniform3fv(location("zenithColor"), 1, glm::value_ptr(sky_.zenith));
-    glUniform3fv(location("horizonColor"), 1, glm::value_ptr(sky_.horizon));
-    glUniform3fv(location("groundColor"), 1, glm::value_ptr(sky_.ground));
-    glUniform3fv(location("sunDirection"), 1,
-                 glm::value_ptr(sky_.sunDirection));
-    glUniform3fv(location("sunColor"), 1, glm::value_ptr(sky_.sunColor));
-    glUniform1f(location("sunCosRadius"),
-                glm::cos(glm::radians(sky_.sunRadiusDegrees)));
-    glUniform3fv(location("glowColor"), 1, glm::value_ptr(sky_.glowColor));
-    glUniform1f(location("glowExponent"), sky_.glowExponent);
+    number("pixelAngle",
+           glm::radians(camera.GetFov()) /
+               static_cast<float>(std::max(camera.GetHeight(), 1)));
+    glUniform1i(location("model"), sky_.model == SkyModel::Atmosphere ? 1 : 0);
+    vector("zenithColor", sky_.zenith);
+    vector("horizonColor", sky_.horizon);
+    vector("groundColor", sky_.ground);
+    vector("glowColor", sky_.glowColor);
+    number("glowExponent", sky_.glowExponent);
+    vector("sunDirection", sky_.sun.direction);
+    vector("sunColor", sky_.sun.color);
+    number("sunCosRadius", cosRadius(sky_.sun.radiusDegrees));
+    vector("moonDirection", sky_.moon.direction);
+    vector("moonColor", sky_.moon.color);
+    number("moonCosRadius", cosRadius(sky_.moon.radiusDegrees));
+    const SkyAtmosphere& air = sky_.atmosphere;
+    number("planetRadius", air.planetRadiusKm);
+    number("atmosphereRadius", air.planetRadiusKm + air.thicknessKm);
+    number("viewerAltitude", air.viewerAltitudeKm);
+    vector("rayleighScattering", air.rayleighScattering);
+    number("rayleighScaleHeight", air.rayleighScaleHeightKm);
+    number("mieScattering", air.mieScattering);
+    number("mieExtinction", air.mieExtinction);
+    number("mieScaleHeight", air.mieScaleHeightKm);
+    number("mieAnisotropy", air.mieAnisotropy);
+    vector("ozoneAbsorption", air.ozoneAbsorption);
+    number("ozoneAltitude", air.ozoneAltitudeKm);
+    number("ozoneHalfWidth", air.ozoneHalfWidthKm);
+    number("stars", sky_.stars);
+    vector("horizonGlow", sky_.horizonGlow);
+    number("horizonGlowHeight", sky_.horizonGlowHeight);
+    vector("cloudColor", sky_.cloudColor);
+    number("cloudCover", sky_.cloudCover);
     fullscreenVertexArray_.Bind();
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glDepthFunc(GL_LESS);

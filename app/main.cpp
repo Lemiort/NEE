@@ -730,14 +730,30 @@ void Application::DrawSkyControls() {
     ImGui::SeparatorText("Sky");
     SkySettings sky = deferredPipeline->GetSky();
     bool changed = ImGui::Checkbox("Procedural sky", &sky.enabled);
-    changed |= ImGui::SliderFloat("Sun height", &skySunDegrees_, -10.0F, 90.0F,
-                                  "%.0f deg");
+    bool atmosphere = sky.model == SkyModel::Atmosphere;
+    ImGui::SameLine();
+    changed |= ImGui::Checkbox("Atmosphere", &atmosphere);
+    changed |= ImGui::SliderFloat("Sun height", &skySunDegrees_, -20.0F, 90.0F,
+                                  "%.1f deg");
+    changed |= ImGui::SliderFloat("Stars", &sky.stars, 0.0F, 4.0F, "%.1f");
+    changed |=
+        ImGui::SliderFloat("Clouds", &sky.cloudCover, 0.0F, 1.0F, "%.2f");
     if (changed) {
+        sky.model = atmosphere ? SkyModel::Atmosphere : SkyModel::Gradient;
         const float height = glm::radians(skySunDegrees_);
-        sky.sunDirection = {0.0F, glm::sin(height), -glm::cos(height)};
-        sky.sunColor = glm::vec3(8.0F, 7.0F, 5.5F);
-        sky.sunRadiusDegrees = 1.0F;
+        const glm::vec3 toward{0.0F, glm::sin(height), -glm::cos(height)};
+        // In the atmosphere the sun's light is what reaches the top of the
+        // air; the gradient sky shows its disc in a fixed warm white.
+        sky.sun = {.direction = toward,
+                   .color = atmosphere ? glm::vec3(20.0F)
+                                       : glm::vec3(8.0F, 7.0F, 5.5F),
+                   .radiusDegrees = 1.0F};
+        // A full moon opposite the sun.
+        sky.moon = {.direction = -toward,
+                    .color = glm::vec3(atmosphere ? 1.0F : 0.6F),
+                    .radiusDegrees = 1.0F};
         sky.glowColor = glm::vec3(0.6F, 0.4F, 0.2F);
+        sky.cloudColor = glm::vec3(0.3F);
         deferredPipeline->SetSky(sky);
     }
 }
