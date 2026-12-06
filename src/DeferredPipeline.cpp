@@ -4,6 +4,7 @@
 #include <functional>
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#include <glm/matrix.hpp>
 #include <glm/trigonometric.hpp>
 #include <optional>
 #include <utility>
@@ -59,6 +60,7 @@ DeferredPipeline::DeferredPipeline(DeferredPipelineResources resources)
       spotLightShader_(std::move(resources.spotLightShader)),
       directionalLightShader_(std::move(resources.directionalLightShader)),
       toneMapShader_(std::move(resources.toneMapShader)),
+      skyShader_(std::move(resources.skyShader)),
       bloomPass_(std::move(resources.bloomDownsampleShader),
                  std::move(resources.bloomUpsampleShader)),
       geometryBindings_(MeshShaderBindings::FromShader(*geometryShader_)),
@@ -115,6 +117,9 @@ void DeferredPipeline::Render(const SceneView& scene,
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
     glDisable(GL_BLEND);
+    if (sky_.enabled) {
+        SkyPass(scene.camera);
+    }
     if (scene.skybox != nullptr) {
         scene.skybox->Draw(scene.camera);
     }
@@ -256,6 +261,39 @@ void DeferredPipeline::DirectionalLightPass(const DirectionalLight& light,
     fullscreenVertexArray_.Bind();
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glDisable(GL_BLEND);
+    glEnable(GL_CULL_FACE);
+}
+
+void DeferredPipeline::SkyPass(const Camera& camera) {
+    // Drawn on the far plane after the lights: the depth test leaves it only
+    // where the geometry pass drew nothing, and it replaces what the lights
+    // added there.
+    glDepthFunc(GL_LEQUAL);
+    glDisable(GL_CULL_FACE);
+    skyShader_->Use();
+    const auto location = [this](const char* name) {
+        return skyShader_->GetUniformLocation(name);
+    };
+    const glm::mat4 inverse = glm::inverse(camera.GetViewProjectionMatrix());
+    glUniformMatrix4fv(location("inverseViewProjection"), 1, GL_FALSE,
+                       glm::value_ptr(inverse));
+    glUniform3fv(location("cameraPosition"), 1,
+                 glm::value_ptr(camera.GetPos()));
+    glUniform2f(location("viewportSize"), static_cast<float>(camera.GetWidth()),
+                static_cast<float>(camera.GetHeight()));
+    glUniform3fv(location("zenithColor"), 1, glm::value_ptr(sky_.zenith));
+    glUniform3fv(location("horizonColor"), 1, glm::value_ptr(sky_.horizon));
+    glUniform3fv(location("groundColor"), 1, glm::value_ptr(sky_.ground));
+    glUniform3fv(location("sunDirection"), 1,
+                 glm::value_ptr(sky_.sunDirection));
+    glUniform3fv(location("sunColor"), 1, glm::value_ptr(sky_.sunColor));
+    glUniform1f(location("sunCosRadius"),
+                glm::cos(glm::radians(sky_.sunRadiusDegrees)));
+    glUniform3fv(location("glowColor"), 1, glm::value_ptr(sky_.glowColor));
+    glUniform1f(location("glowExponent"), sky_.glowExponent);
+    fullscreenVertexArray_.Bind();
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDepthFunc(GL_LESS);
     glEnable(GL_CULL_FACE);
 }
 

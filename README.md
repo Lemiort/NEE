@@ -67,6 +67,16 @@ The demo animates its spheres on a 20 Hz simulation thread and interpolates
 the rendered rotation. P pauses or resumes the simulation and N advances it one
 step while paused.
 
+## Sky
+
+`DeferredPipeline::SetSky` draws a procedural sky wherever the geometry pass
+left the screen empty, before transparent meshes and particles. `SkySettings`
+(`include/Sky.hpp`) holds its HDR colors: a gradient from the horizon up to
+the zenith, the ground below the horizon, and a sun disc with a glow around it
+in a given direction. The engine has no clock: an application that wants a day
+moves the sun and recolors the sky itself, usually with its directional light.
+The sky is off, and the background black, until enabled.
+
 ## Debug UI with Dear ImGui
 
 `ImGuiOverlay` draws [Dear ImGui](https://github.com/ocornut/imgui) on top of

@@ -635,6 +635,9 @@ int Application::InitScene(GLFWwindow& window) {
             .bloomUpsampleShader = gsl_lite::not_null{CreateShader(
                 {{"shaders/fullscreen.vsh", ShaderType::Vertex},
                  {"shaders/bloom_upsample.fsh", ShaderType::Fragment}})},
+            .skyShader = gsl_lite::not_null{CreateShader(
+                {{"shaders/sky.vsh", ShaderType::Vertex},
+                 {"shaders/sky.fsh", ShaderType::Fragment}})},
             .stencilMaterial = gsl_lite::not_null{DSStencilPassMaterial},
             .pointLightMaterial = gsl_lite::not_null{DSPointLightMaterial},
             .spotLightMaterial = gsl_lite::not_null{DSSpotLightMaterial},
@@ -717,6 +720,25 @@ void Application::DrawToneMappingControls() {
         ImGui::SliderFloat("Bloom radius", &bloom.radius, 0.5F, 3.0F, "%.2f");
     if (bloomChanged) {
         deferredPipeline->SetBloom(bloom);
+    }
+    DrawSkyControls();
+}
+
+void Application::DrawSkyControls() {
+    // The procedural sky shows where the cubemap skybox does not cover the
+    // screen; turn the skybox off in the scene to see all of it.
+    ImGui::SeparatorText("Sky");
+    SkySettings sky = deferredPipeline->GetSky();
+    bool changed = ImGui::Checkbox("Procedural sky", &sky.enabled);
+    changed |= ImGui::SliderFloat("Sun height", &skySunDegrees_, -10.0F, 90.0F,
+                                  "%.0f deg");
+    if (changed) {
+        const float height = glm::radians(skySunDegrees_);
+        sky.sunDirection = {0.0F, glm::sin(height), -glm::cos(height)};
+        sky.sunColor = glm::vec3(8.0F, 7.0F, 5.5F);
+        sky.sunRadiusDegrees = 1.0F;
+        sky.glowColor = glm::vec3(0.6F, 0.4F, 0.2F);
+        deferredPipeline->SetSky(sky);
     }
 }
 
