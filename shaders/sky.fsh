@@ -162,8 +162,18 @@ vec3 Scatter(vec3 ray, out vec3 transmittance, out bool hitsGround)
                  (rayleighScattering * RayleighPhase(mu) * rayleigh[body] +
                   mieScattering * MiePhase(mu, mieAnisotropy) * mie[body]);
     }
-    if (hitsGround)
-        light += groundColor * transmittance;
+    if (hitsGround) {
+        // The ground reflects the sunlight and moonlight that reach it.
+        vec3 lit = vec3(0.0);
+        for (int body = 0; body < 2; ++body) {
+            vec3 lightDepth;
+            if (colors[body] != vec3(0.0) &&
+                LightDepth(origin, directions[body], lightDepth))
+                lit += colors[body] * exp(-Extinction(lightDepth)) *
+                       max(directions[body].y, 0.0);
+        }
+        light += groundColor * lit / kPi * transmittance;
+    }
     return light;
 }
 
@@ -227,7 +237,7 @@ void main()
         color = Gradient(ray);
         belowHorizon = ray.y < 0.0;
     }
-    color += horizonGlow * exp(-max(ray.y, 0.0) / max(horizonGlowHeight, 1.0e-4));
+    color += horizonGlow * exp(-abs(ray.y) / max(horizonGlowHeight, 1.0e-4));
     float cover = clamp(cloudCover, 0.0, 1.0);
     color = mix(color, cloudColor, cover);
 

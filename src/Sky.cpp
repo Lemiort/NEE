@@ -146,7 +146,19 @@ glm::vec3 Scatter(const SkySettings& sky, glm::vec3 ray,
                    MiePhase(mu, sky.atmosphere.mieAnisotropy) * mie[body]));
     }
     if (ground >= 0.0F) {
-        light += sky.ground * transmittance;
+        // The ground reflects the sunlight and moonlight that reach it.
+        glm::vec3 lit(0.0F);
+        for (const SkyBody* body : bodies) {
+            const glm::vec3 toward = Unit(body->direction);
+            glm::vec3 lightDepth;
+            if (body->color != glm::vec3(0.0F) &&
+                LightDepth(air, origin, toward, lightDepth)) {
+                lit += body->color *
+                       glm::exp(-Extinction(sky.atmosphere, lightDepth)) *
+                       std::max(toward.y, 0.0F);
+            }
+        }
+        light += sky.ground * lit / kPi * transmittance;
     }
     return light;
 }
@@ -176,8 +188,8 @@ glm::vec3 SkyRadiance(const SkySettings& sky, glm::vec3 direction) {
         color = Gradient(sky, ray);
     }
     color +=
-        sky.horizonGlow * std::exp(-std::max(ray.y, 0.0F) /
-                                   std::max(sky.horizonGlowHeight, 1.0e-4F));
+        sky.horizonGlow *
+        std::exp(-std::abs(ray.y) / std::max(sky.horizonGlowHeight, 1.0e-4F));
     return glm::mix(color, sky.cloudColor,
                     std::clamp(sky.cloudCover, 0.0F, 1.0F));
 }

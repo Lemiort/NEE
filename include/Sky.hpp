@@ -63,8 +63,9 @@ struct SkySettings {
     glm::vec3 horizon{0.6F, 0.7F, 0.85F};
     glm::vec3 glowColor{0.0F};
     float glowExponent{8.0F};
-    // Below the horizon, in both models (seen through the air in the
-    // atmosphere model).
+    // Below the horizon: its color in the gradient model; in the atmosphere
+    // model how much of the sunlight and moonlight reaching it it reflects
+    // (its albedo), seen through the air.
     glm::vec3 ground{0.1F, 0.1F, 0.1F};
 
     SkyBody sun;
@@ -73,8 +74,8 @@ struct SkySettings {
 
     // Added in both models. Stars: how bright they are (0: none); they fade
     // out where the sky is bright. A glow over the horizon all around, such
-    // as a city's light, fading to 1/e at the height whose sine is
-    // horizonGlowHeight.
+    // as a city's light, fading to 1/e above and below it at the height whose
+    // sine is horizonGlowHeight.
     float stars{0.0F};
     glm::vec3 horizonGlow{0.0F};
     float horizonGlowHeight{0.1F};
