@@ -3,8 +3,11 @@
 #include <glad/gl.h>
 
 #include <glm/ext/vector_float3.hpp>
+#include <glm/ext/vector_float4.hpp>
 #include <gsl-lite/gsl-lite.hpp>
 #include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "Shader.hpp"
@@ -41,9 +44,30 @@ public:
     [[nodiscard]] std::shared_ptr<Shader> GetShader() const {
         return shaderProgram;
     }
+    // The shader the deferred geometry pass draws this material's meshes and
+    // batches with, in place of the pass's own; null, the default, keeps the
+    // pass's. It reads what DSGeometryPass.vsh reads (the vertex attributes,
+    // gVC, the instance matrices) and writes the same G-buffer outputs; the
+    // pass also sets its cameraPosition. The forward pipeline ignores it.
+    void SetGeometryPassShader(std::shared_ptr<Shader> shader) {
+        geometryPassShader_ = std::move(shader);
+    }
+    [[nodiscard]] const std::shared_ptr<Shader>& GetGeometryPassShader()
+        const noexcept {
+        return geometryPassShader_;
+    }
+    // A vec4 uniform of this name, set on whichever shader draws the material
+    // (its own, a pass's, or its geometry-pass shader); a shader without it
+    // ignores it. Setting a name again replaces its value.
+    void SetVector(const std::string& name, const glm::vec4& value);
+    [[nodiscard]] const std::vector<std::pair<std::string, glm::vec4>>&
+    GetVectors() const noexcept {
+        return vectors_;
+    }
 
 protected:
     void BindTextures() const;
+    void SetVectors(const Shader& shader) const;
     gsl_lite::not_null<std::shared_ptr<Shader>> shaderProgram;
     std::shared_ptr<Texture2D> colorMap, normalMap, specularMap;
     std::shared_ptr<Texture2D> shadowMap;
@@ -60,6 +84,8 @@ protected:
     glm::vec3 emissiveColor_{0.0F};
     GLint max_texture_units{};
     std::vector<GLuint> texturesID;
+    std::shared_ptr<Shader> geometryPassShader_;
+    std::vector<std::pair<std::string, glm::vec4>> vectors_;
 };
 
 #endif  // MATERIAL_H
