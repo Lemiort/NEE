@@ -773,6 +773,81 @@ TEST_F(OpenGLRender, DeferredPipelineAddsEmissiveLightWithoutLights) {
     EXPECT_EQ(glGetError(), GL_NO_ERROR);
 }
 
+TEST_F(OpenGLRender, MaterialsDrawWithTheirOwnGeometryPassShader) {
+    // A material that names its own geometry-pass shader is drawn with it,
+    // as a mesh and as a batch, with the camera's position and the material's
+    // vectors set; the rest of the queue keeps the pass's shader. The own
+    // shader writes its tint, darkened by the distance to the camera, as
+    // emissive light, which shows with no lights at all.
+    Pipelines pipelines = MakePipelines();
+    auto own = std::make_shared<Shader>();
+    own->AddShader(ReadFile("shaders/DSGeometryPass.vsh"), ShaderType::Vertex);
+    own->AddShader(R"(#version 460 core
+in vec3 fN;
+in vec2 UV;
+in vec4 Position;
+in vec3 Tangent;
+uniform vec3 cameraPosition;
+uniform vec4 tint;
+layout(location = 0) out vec4 fColor0;
+layout(location = 1) out vec4 fColor1;
+layout(location = 2) out vec4 fColor2;
+layout(location = 3) out vec4 fColor3;
+layout(location = 4) out vec4 fColor4;
+layout(location = 5) out vec4 fColor5;
+void main() {
+    fColor0 = Position;
+    fColor1 = vec4(0.0, 0.0, 0.0, 1.0);
+    fColor2 = vec4(normalize(fN), 1.0);
+    fColor3 = vec4(UV, 0.0, 1.0);
+    fColor4 = vec4(0.0, 0.0, 0.0, 1.0);
+    float near = clamp(1.0 - distance(Position.xyz, cameraPosition) / 10.0, 0.0, 1.0);
+    fColor5 = vec4(tint.rgb * near, 1.0);
+})",
+                   ShaderType::Fragment);
+    own->Link();
+    const auto& meshShader = pipelines.meshShader;
+    const auto custom = std::make_shared<Material>(gsl_lite::not_null{meshShader});
+    custom->SetGeometryPassShader(own);
+    custom->SetVector("tint", {0.0F, 1.0F, 0.5F, 1.0F});
+    custom->SetVector("tint", {1.0F, 0.5F, 0.0F, 1.0F});  // replaces
+    EXPECT_EQ(custom->GetGeometryPassShader(), own);
+    ASSERT_EQ(custom->GetVectors().size(), 1U);
+    const auto plain = std::make_shared<Material>(gsl_lite::not_null{meshShader});
+    plain->SetEmissiveColor({0.0F, 0.0F, 1.0F});
+    EXPECT_EQ(plain->GetGeometryPassShader(), nullptr);
+    Mesh mesh(gsl_lite::not_null{plain}, Asset("models/cube2x2x2.obj").string());
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        mesh, Transform{.position = {-0.8F, 0.0F, -3.0F}, .scale = glm::vec3(0.35F)},
+        custom);
+    queue.SubmitOpaqueMesh(
+        mesh, Transform{.position = {0.8F, 0.0F, -3.0F}, .scale = glm::vec3(0.35F)},
+        plain);
+    const std::array batched{
+        Transform{.position = {0.0F, 0.0F, -3.0F}, .scale = glm::vec3(0.35F)}};
+    const MeshBatch batch(mesh, gsl_lite::not_null{std::shared_ptr<const Material>(custom)},
+                          batched);
+    queue.SubmitOpaqueBatch(batch);
+
+    // The cube's near face is 2.65 from the camera at the origin: the tint at
+    // 1 - 0.265 of its strength.
+    const auto left = RenderAndRead(pipelines, queue, 34, kSize / 2);
+    EXPECT_NEAR(left[0], 187, 3);
+    EXPECT_NEAR(left[1], 94, 3);
+    EXPECT_EQ(left[2], 0);
+    const auto middle = RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
+    EXPECT_NEAR(middle[0], 187, 3);
+    EXPECT_NEAR(middle[1], 94, 3);
+    const auto right = RenderAndRead(pipelines, queue, 94, kSize / 2);
+    EXPECT_EQ(right[0], 0);
+    EXPECT_EQ(right[1], 0);
+    EXPECT_EQ(right[2], 255);
+    EXPECT_EQ(pipelines.deferred->GetStatistics().meshesDrawn, 2U);
+    EXPECT_EQ(pipelines.deferred->GetStatistics().batchesDrawn, 1U);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
 TEST_F(OpenGLRender, LightAboveOneSurvivesUntilToneMapping) {
     // An emissive color of 2 is stored as 2. Halving the exposure brings it
     // back to full brightness instead of the half a clamped target gives.
