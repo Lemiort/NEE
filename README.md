@@ -67,6 +67,26 @@ The demo animates its spheres on a 20 Hz simulation thread and interpolates
 the rendered rotation. P pauses or resumes the simulation and N advances it one
 step while paused.
 
+## Sky
+
+`DeferredPipeline::SetSky` draws a procedural sky wherever the geometry pass
+left the screen empty, before transparent meshes and particles. `SkySettings`
+(`include/Sky.hpp`) picks one of two models:
+
+- **Atmosphere**: the sun's and moon's light scattered once by air (Rayleigh)
+  and haze (Mie) and absorbed by ozone, marched through a spherical
+  atmosphere with the planet's shadow (Earth's air by default, after
+  Bruneton 2017). Blue by day, red toward the sun at dawn and dusk, a glow
+  where the sun set, dark at night.
+- **Gradient**: colors given by the application, from the horizon up to the
+  zenith, with a glow around the sun.
+
+Both add the sun and moon discs, stars that fade where the sky is bright, a
+glow over the horizon (such as a city's light) and a cloud cover. The engine
+has no clock: the application moves the sun and moon. `SkyRadiance` and
+`LightThroughSky` compute the same model on the CPU, for lighting a scene by
+its sky and its sun. The sky is off, and the background black, until enabled.
+
 ## Debug UI with Dear ImGui
 
 `ImGuiOverlay` draws [Dear ImGui](https://github.com/ocornut/imgui) on top of

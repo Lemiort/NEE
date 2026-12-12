@@ -13,6 +13,7 @@
 #include "RenderStatistics.hpp"
 #include "SceneView.hpp"
 #include "Shader.hpp"
+#include "Sky.hpp"
 
 class Light;
 class ForwardPipeline;
@@ -40,6 +41,8 @@ struct DeferredPipelineResources {
     // shaders/bloom_upsample.fsh.
     gsl_lite::not_null<std::shared_ptr<Shader>> bloomDownsampleShader;
     gsl_lite::not_null<std::shared_ptr<Shader>> bloomUpsampleShader;
+    // shaders/sky.vsh and shaders/sky.fsh.
+    gsl_lite::not_null<std::shared_ptr<Shader>> skyShader;
     gsl_lite::not_null<std::shared_ptr<Material>> stencilMaterial;
     gsl_lite::not_null<std::shared_ptr<Material>> pointLightMaterial;
     gsl_lite::not_null<std::shared_ptr<Material>> spotLightMaterial;
@@ -66,6 +69,9 @@ public:
     [[nodiscard]] const BloomSettings& GetBloom() const noexcept {
         return bloom_;
     }
+    // The sky is off (a black background) until set; see SkySettings.
+    void SetSky(const SkySettings& sky) { sky_ = sky; }
+    [[nodiscard]] const SkySettings& GetSky() const noexcept { return sky_; }
 
 private:
     void GeometryPass(const SceneView& scene);
@@ -78,6 +84,7 @@ private:
     void DirectionalLightPass(const DirectionalLight& light,
                               const Camera& camera);
     void BindGBufferTextures(Material& material);
+    void SkyPass(const Camera& camera);
     void FinalPass(const Camera& camera);
 
     gsl_lite::not_null<std::shared_ptr<GBuffer>> gBuffer_;
@@ -87,6 +94,8 @@ private:
     gsl_lite::not_null<std::shared_ptr<Shader>> spotLightShader_;
     gsl_lite::not_null<std::shared_ptr<Shader>> directionalLightShader_;
     gsl_lite::not_null<std::shared_ptr<Shader>> toneMapShader_;
+    gsl_lite::not_null<std::shared_ptr<Shader>> skyShader_;
+    SkySettings sky_;
     ToneMapping toneMapping_;
     BloomSettings bloom_;
     BloomPass bloomPass_;

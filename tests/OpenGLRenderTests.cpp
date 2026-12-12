@@ -230,7 +230,8 @@ TEST_F(OpenGLRender, ProductionShaderProgramsLinkWithoutGlErrors) {
         std::pair{"skybox.vsh", "skybox.fsh"},
         std::pair{"tonemap.vsh", "tonemap.fsh"},
         std::pair{"fullscreen.vsh", "bloom_downsample.fsh"},
-        std::pair{"fullscreen.vsh", "bloom_upsample.fsh"}};
+        std::pair{"fullscreen.vsh", "bloom_upsample.fsh"},
+        std::pair{"sky.vsh", "sky.fsh"}};
     for (const auto& [vertex, fragment] : pairs) {
         SCOPED_TRACE(vertex);
         const auto shader = LoadShader(std::string("shaders/") + vertex,
@@ -673,6 +674,7 @@ Pipelines MakePipelines() {
                 "fullscreen.vsh", "bloom_downsample.fsh")},
             .bloomUpsampleShader = gsl_lite::not_null{shader(
                 "fullscreen.vsh", "bloom_upsample.fsh")},
+            .skyShader = gsl_lite::not_null{shader("sky.vsh", "sky.fsh")},
             .stencilMaterial = material(stencil),
             .pointLightMaterial = material(point),
             .spotLightMaterial = material(spot),
@@ -824,6 +826,153 @@ TEST_F(OpenGLRender, ToneMappingOperatorsCompressLight) {
     // The background stays black whatever the operator.
     const auto background = RenderAndRead(pipelines, queue, 2, 2);
     EXPECT_EQ(background[0], 0);
+}
+
+TEST_F(OpenGLRender, SkyFillsOnlyWhatNoSurfaceCovers) {
+    // A plain cube with no lights stays black in front of the sky; the sky
+    // shows around it, and the background is black again once it is off.
+    Pipelines pipelines = MakePipelines();
+    const auto plain =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    Mesh mesh(gsl_lite::not_null{plain},
+              Asset("models/cube2x2x2.obj").string());
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.0F, 0.0F, -3.0F}, .scale = glm::vec3(0.35F)},
+        plain);
+
+    EXPECT_FALSE(pipelines.deferred->GetSky().enabled);
+    const glm::vec3 blue{0.2F, 0.4F, 0.6F};
+    pipelines.deferred->SetSky(
+        {.enabled = true, .zenith = blue, .horizon = blue, .ground = blue});
+    const auto cube = RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
+    EXPECT_EQ(cube[0], 0);
+    EXPECT_EQ(cube[1], 0);
+    EXPECT_EQ(cube[2], 0);
+    const auto sky = RenderAndRead(pipelines, queue, 4, kSize - 4);
+    EXPECT_NEAR(sky[0], 51, 1);
+    EXPECT_NEAR(sky[1], 102, 1);
+    EXPECT_NEAR(sky[2], 153, 1);
+
+    pipelines.deferred->SetSky({});
+    const auto off = RenderAndRead(pipelines, queue, 4, kSize - 4);
+    EXPECT_EQ(off[0], 0);
+    EXPECT_EQ(off[1], 0);
+    EXPECT_EQ(off[2], 0);
+}
+
+TEST_F(OpenGLRender, SkyBlendsToTheZenithAndShowsTheSun) {
+    // The camera looks along -Z with a 60 degree field of view: the top row
+    // looks about 30 degrees up, the middle at the horizon, the bottom down.
+    Pipelines pipelines = MakePipelines();
+    const RenderQueue queue;
+    // The sun 10 degrees up straight ahead, 4 degrees wide: about 19 pixels
+    // above the middle of the screen.
+    const float up = glm::tan(glm::radians(10.0F));
+    pipelines.deferred->SetSky({.enabled = true,
+                                .zenith = {0.0F, 0.0F, 1.0F},
+                                .horizon = {1.0F, 0.0F, 0.0F},
+                                .ground = {0.0F, 1.0F, 0.0F},
+                                .sun = {.direction = {0.0F, up, -1.0F},
+                                        .color = glm::vec3(4.0F),
+                                        .radiusDegrees = 4.0F}});
+    const auto top = RenderAndRead(pipelines, queue, 4, kSize - 1);
+    EXPECT_GT(top[2], 128);
+    EXPECT_GT(top[2], top[0]);
+    const auto horizon = RenderAndRead(pipelines, queue, 4, kSize / 2);
+    EXPECT_GT(horizon[0], 200);
+    EXPECT_LT(horizon[2], 60);
+    const auto below = RenderAndRead(pipelines, queue, 4, 4);
+    EXPECT_EQ(below[0], 0);
+    EXPECT_EQ(below[1], 255);
+    EXPECT_EQ(below[2], 0);
+    const auto sun =
+        RenderAndRead(pipelines, queue, kSize / 2, (kSize / 2) + 19);
+    EXPECT_EQ(sun[0], 255);
+    EXPECT_EQ(sun[1], 255);
+    EXPECT_EQ(sun[2], 255);
+    // Beside the sun at the same height there is only sky.
+    const auto beside = RenderAndRead(pipelines, queue, 8, (kSize / 2) + 19);
+    EXPECT_LT(beside[1], 30);
+
+    // Below the horizon the ground hides the sun.
+    auto sky = pipelines.deferred->GetSky();
+    sky.sun.direction = {0.0F, -up, -1.0F};
+    pipelines.deferred->SetSky(sky);
+    const auto hidden =
+        RenderAndRead(pipelines, queue, kSize / 2, (kSize / 2) - 19);
+    EXPECT_EQ(hidden[0], 0);
+    EXPECT_EQ(hidden[1], 255);
+    EXPECT_EQ(hidden[2], 0);
+}
+
+// Every pixel of the window after one frame without lights.
+Image RenderAndReadAll(Pipelines& pipelines, const RenderQueue& queue) {
+    RenderAndRead(pipelines, queue, 0, 0);
+    Image image(kSize * kSize * 4);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, kSize, kSize, GL_RGBA, GL_UNSIGNED_BYTE, image.data());
+    return image;
+}
+
+TEST_F(OpenGLRender, AtmosphereDrawsWhatSkyRadianceComputes) {
+    // A sunset seen toward the sun, dim enough that no pixel clips: the
+    // shader and the CPU model agree pixel for pixel.
+    Pipelines pipelines = MakePipelines();
+    const RenderQueue queue;
+    SkySettings sky{.enabled = true, .model = SkyModel::Atmosphere};
+    sky.ground = {0.05F, 0.05F, 0.05F};
+    sky.sun = {.direction = {0.3F, 0.03F, -1.0F}, .color = glm::vec3(4.0F)};
+    pipelines.deferred->SetSky(sky);
+    const Image image = RenderAndReadAll(pipelines, queue);
+    SaveImage("sky-sunset", image);
+    const float tangent = glm::tan(glm::radians(30.0F));
+    for (const auto [x, y] :
+         {std::pair{8, 8}, std::pair{20, 60}, std::pair{64, 66},
+          std::pair{100, 70}, std::pair{120, 120}}) {
+        SCOPED_TRACE(testing::Message() << x << ", " << y);
+        const float ndcX =
+            ((static_cast<float>(x) + 0.5F) / kSize * 2.0F) - 1.0F;
+        const float ndcY =
+            ((static_cast<float>(y) + 0.5F) / kSize * 2.0F) - 1.0F;
+        const glm::vec3 expected = glm::clamp(
+            SkyRadiance(sky, {ndcX * tangent, ndcY * tangent, -1.0F}) * 255.0F,
+            0.0F, 255.0F);
+        const std::uint8_t* pixel = image.data() + ((y * kSize + x) * 4);
+        EXPECT_NEAR(pixel[0], expected.r, 3.0F);
+        EXPECT_NEAR(pixel[1], expected.g, 3.0F);
+        EXPECT_NEAR(pixel[2], expected.b, 3.0F);
+    }
+}
+
+TEST_F(OpenGLRender, StarsShowOnlyInADarkClearSky) {
+    Pipelines pipelines = MakePipelines();
+    const RenderQueue queue;
+    const auto bright = [](const Image& image) {
+        int count = 0;
+        for (std::size_t i = 0; i < image.size(); i += 4) {
+            count += image[i] > 60 ? 1 : 0;
+        }
+        return count;
+    };
+    SkySettings sky{.enabled = true, .model = SkyModel::Atmosphere};
+    sky.sun = {.direction = {0.0F, -0.5F, -1.0F}, .color = glm::vec3(20.0F)};
+    sky.stars = 2.0F;
+    pipelines.deferred->SetSky(sky);
+    EXPECT_GT(bright(RenderAndReadAll(pipelines, queue)), 0);
+    sky.cloudColor = glm::vec3(0.0F);
+    sky.cloudCover = 1.0F;
+    pipelines.deferred->SetSky(sky);
+    EXPECT_EQ(bright(RenderAndReadAll(pipelines, queue)), 0);
+    // By day the sky hides them.
+    sky.cloudCover = 0.0F;
+    sky.sun.direction = {0.0F, 1.0F, -0.2F};
+    pipelines.deferred->SetSky(sky);
+    const Image withStars = RenderAndReadAll(pipelines, queue);
+    sky.stars = 0.0F;
+    pipelines.deferred->SetSky(sky);
+    EXPECT_EQ(withStars, RenderAndReadAll(pipelines, queue));
 }
 
 TEST_F(OpenGLRender, BloomSpillsBrightLightOnlyWhenEnabled) {

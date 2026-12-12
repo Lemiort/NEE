@@ -80,6 +80,7 @@ private:
     void DrawDebugUi();
     void DrawAnimationControls();
     void DrawToneMappingControls();
+    void DrawSkyControls();
     void DrawRenderStatistics();
 
     int width = WINDOW_WIDTH;
@@ -122,6 +123,7 @@ private:
     std::unique_ptr<SimulationThread> simulation_;
     std::unique_ptr<ImGuiOverlay> overlay_;
     float timeScale_ = 1.0F;
+    float skySunDegrees_ = 20.0F;
 };
 
 #endif  // MAIN_H_INCLUDED

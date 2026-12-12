@@ -1,9 +1,11 @@
 #include "DeferredPipeline.hpp"
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#include <glm/matrix.hpp>
 #include <glm/trigonometric.hpp>
 #include <optional>
 #include <utility>
@@ -59,6 +61,7 @@ DeferredPipeline::DeferredPipeline(DeferredPipelineResources resources)
       spotLightShader_(std::move(resources.spotLightShader)),
       directionalLightShader_(std::move(resources.directionalLightShader)),
       toneMapShader_(std::move(resources.toneMapShader)),
+      skyShader_(std::move(resources.skyShader)),
       bloomPass_(std::move(resources.bloomDownsampleShader),
                  std::move(resources.bloomUpsampleShader)),
       geometryBindings_(MeshShaderBindings::FromShader(*geometryShader_)),
@@ -115,6 +118,9 @@ void DeferredPipeline::Render(const SceneView& scene,
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
     glDisable(GL_BLEND);
+    if (sky_.enabled) {
+        SkyPass(scene.camera);
+    }
     if (scene.skybox != nullptr) {
         scene.skybox->Draw(scene.camera);
     }
@@ -256,6 +262,70 @@ void DeferredPipeline::DirectionalLightPass(const DirectionalLight& light,
     fullscreenVertexArray_.Bind();
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glDisable(GL_BLEND);
+    glEnable(GL_CULL_FACE);
+}
+
+void DeferredPipeline::SkyPass(const Camera& camera) {
+    // Drawn on the far plane after the lights: the depth test leaves it only
+    // where the geometry pass drew nothing, and it replaces what the lights
+    // added there.
+    glDepthFunc(GL_LEQUAL);
+    glDisable(GL_CULL_FACE);
+    skyShader_->Use();
+    const auto location = [this](const char* name) {
+        return skyShader_->GetUniformLocation(name);
+    };
+    const auto vector = [&location](const char* name, const glm::vec3& value) {
+        glUniform3fv(location(name), 1, glm::value_ptr(value));
+    };
+    const auto number = [&location](const char* name, float value) {
+        glUniform1f(location(name), value);
+    };
+    const auto cosRadius = [](float degrees) {
+        return glm::cos(glm::radians(degrees));
+    };
+    const glm::mat4 inverse = glm::inverse(camera.GetViewProjectionMatrix());
+    glUniformMatrix4fv(location("inverseViewProjection"), 1, GL_FALSE,
+                       glm::value_ptr(inverse));
+    vector("cameraPosition", camera.GetPos());
+    glUniform2f(location("viewportSize"), static_cast<float>(camera.GetWidth()),
+                static_cast<float>(camera.GetHeight()));
+    number("pixelAngle",
+           glm::radians(camera.GetFov()) /
+               static_cast<float>(std::max(camera.GetHeight(), 1)));
+    glUniform1i(location("model"), sky_.model == SkyModel::Atmosphere ? 1 : 0);
+    vector("zenithColor", sky_.zenith);
+    vector("horizonColor", sky_.horizon);
+    vector("groundColor", sky_.ground);
+    vector("glowColor", sky_.glowColor);
+    number("glowExponent", sky_.glowExponent);
+    vector("sunDirection", sky_.sun.direction);
+    vector("sunColor", sky_.sun.color);
+    number("sunCosRadius", cosRadius(sky_.sun.radiusDegrees));
+    vector("moonDirection", sky_.moon.direction);
+    vector("moonColor", sky_.moon.color);
+    number("moonCosRadius", cosRadius(sky_.moon.radiusDegrees));
+    const SkyAtmosphere& air = sky_.atmosphere;
+    number("planetRadius", air.planetRadiusKm);
+    number("atmosphereRadius", air.planetRadiusKm + air.thicknessKm);
+    number("viewerAltitude", air.viewerAltitudeKm);
+    vector("rayleighScattering", air.rayleighScattering);
+    number("rayleighScaleHeight", air.rayleighScaleHeightKm);
+    number("mieScattering", air.mieScattering);
+    number("mieExtinction", air.mieExtinction);
+    number("mieScaleHeight", air.mieScaleHeightKm);
+    number("mieAnisotropy", air.mieAnisotropy);
+    vector("ozoneAbsorption", air.ozoneAbsorption);
+    number("ozoneAltitude", air.ozoneAltitudeKm);
+    number("ozoneHalfWidth", air.ozoneHalfWidthKm);
+    number("stars", sky_.stars);
+    vector("horizonGlow", sky_.horizonGlow);
+    number("horizonGlowHeight", sky_.horizonGlowHeight);
+    vector("cloudColor", sky_.cloudColor);
+    number("cloudCover", sky_.cloudCover);
+    fullscreenVertexArray_.Bind();
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDepthFunc(GL_LESS);
     glEnable(GL_CULL_FACE);
 }
 
