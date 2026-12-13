@@ -34,6 +34,7 @@
 #include "MeshInstanceRenderer.hpp"
 #include "ModelLoader.hpp"
 #include "ParticleSystem.hpp"
+#include "Pbr.hpp"
 #include "PostProcess.hpp"
 #include "RandomTexture.hpp"
 #include "Screenshot.hpp"
@@ -79,11 +80,13 @@ std::shared_ptr<Shader> LoadShader(const std::string& vertex,
                                    const std::string& fragment,
                                    const std::string& geometry = {}) {
     auto shader = std::make_shared<Shader>();
-    shader->AddShader(ReadFile(Asset(vertex)), ShaderType::Vertex);
+    shader->AddShader(ReadShaderSource(Asset(vertex)), ShaderType::Vertex);
     if (!fragment.empty())
-        shader->AddShader(ReadFile(Asset(fragment)), ShaderType::Fragment);
+        shader->AddShader(ReadShaderSource(Asset(fragment)),
+                          ShaderType::Fragment);
     if (!geometry.empty())
-        shader->AddShader(ReadFile(Asset(geometry)), ShaderType::Geometry);
+        shader->AddShader(ReadShaderSource(Asset(geometry)),
+                          ShaderType::Geometry);
     shader->Link();
     return shader;
 }
@@ -381,7 +384,7 @@ TEST_F(OpenGLRender, DeferredSpotlightKeepsCameraPositionInWorldSpace) {
             color = vec4(fE / 10.0 + preserveAttributes * attributes, 1.0);
         })";
     auto shader = std::make_shared<Shader>();
-    shader->AddShader(ReadFile(Asset("shaders/DSSpotLight.vsh")),
+    shader->AddShader(ReadShaderSource(Asset("shaders/DSSpotLight.vsh")),
                       ShaderType::Vertex);
     shader->AddShader(fragment, ShaderType::Fragment);
     shader->Link();
@@ -426,7 +429,7 @@ TEST_F(OpenGLRender, DirectionalLightFullscreenTriangleDrawsEachPixelOnce) {
             color = vec4(0.25, 0.0, 0.0, 1.0);
         })";
     auto shader = std::make_shared<Shader>();
-    shader->AddShader(ReadFile(Asset("shaders/DSDirectionalLight.vsh")),
+    shader->AddShader(ReadShaderSource(Asset("shaders/DSDirectionalLight.vsh")),
                       ShaderType::Vertex);
     shader->AddShader(fragment, ShaderType::Fragment);
     shader->Link();
@@ -473,7 +476,7 @@ TEST_F(OpenGLRender, InstancedAndIndividualTransformsProduceMatchingImages) {
          {"shaders/vertexShader.vsh", "shaders/DSGeometryPass.vsh"}) {
         SCOPED_TRACE(vertex);
         auto shader = std::make_shared<Shader>();
-        shader->AddShader(ReadFile(Asset(vertex)), ShaderType::Vertex);
+        shader->AddShader(ReadShaderSource(Asset(vertex)), ShaderType::Vertex);
         shader->AddShader(fragment, ShaderType::Fragment);
         shader->Link();
         auto material = std::make_shared<Material>(gsl_lite::not_null{shader});
@@ -594,7 +597,7 @@ TEST_F(OpenGLRender, PassShaderPreservesPerInstanceSurfaceMaterials) {
             color = vec4(surface + attributeWeight * (fN + Tangent), 1.0);
         })";
     auto passShader = std::make_shared<Shader>();
-    passShader->AddShader(ReadFile(Asset("shaders/DSGeometryPass.vsh")),
+    passShader->AddShader(ReadShaderSource(Asset("shaders/DSGeometryPass.vsh")),
                           ShaderType::Vertex);
     passShader->AddShader(passFragment, ShaderType::Fragment);
     passShader->Link();
@@ -969,7 +972,8 @@ TEST_F(OpenGLRender, MaterialsDrawWithTheirOwnGeometryPassShader) {
     // as a mesh and as a batch, with the camera's position and the material's
     // vectors set; the rest of the queue keeps the pass's shader.
     Pipelines pipelines = MakePipelines();
-    const auto own = TintGeometryShader(ReadFile("shaders/DSGeometryPass.vsh"));
+    const auto own =
+        TintGeometryShader(ReadShaderSource("shaders/DSGeometryPass.vsh"));
     const auto& meshShader = pipelines.meshShader;
     const auto custom =
         std::make_shared<Material>(gsl_lite::not_null{meshShader});
@@ -1022,7 +1026,8 @@ TEST_F(OpenGLRender, MaterialVectorsDoNotCarryOverBetweenMaterials) {
     // The other draws with the shader's default tint of 0, black, even in
     // the frame after the tinted one has set the shader's uniform.
     Pipelines pipelines = MakePipelines();
-    const auto own = TintGeometryShader(ReadFile("shaders/DSGeometryPass.vsh"));
+    const auto own =
+        TintGeometryShader(ReadShaderSource("shaders/DSGeometryPass.vsh"));
     const auto& meshShader = pipelines.meshShader;
     const auto tinted =
         std::make_shared<Material>(gsl_lite::not_null{meshShader});
@@ -1277,6 +1282,110 @@ TEST_F(OpenGLRender, AtmosphereDrawsWhatSkyRadianceComputes) {
         EXPECT_NEAR(Linear8(pixel[1]), expected.g, 3.0F);
         EXPECT_NEAR(Linear8(pixel[2]), expected.b, 3.0F);
     }
+}
+
+TEST_F(OpenGLRender, PbrShaderComputesWhatPbrReflectanceComputes) {
+    // shaders/pbr.glsl must agree with its C++ twin, which the CPU tests
+    // check against physics: render the BRDF of many surfaces and angles into
+    // a float target and compare each value.
+    constexpr auto kFragment = R"(#version 460 core
+#include "pbr.glsl"
+uniform vec3 baseColor;
+uniform float metallic;
+uniform float roughness;
+uniform vec3 normal;
+uniform vec3 toViewer;
+uniform vec3 toLight;
+out vec4 fColor;
+void main()
+{
+    fColor = vec4(PbrReflectance(PbrSurface(baseColor, metallic, roughness),
+                                 normal, toViewer, toLight), 1.0);
+})";
+    auto shader = std::make_shared<Shader>();
+    shader->AddShader(ReadShaderSource(Asset("shaders/fullscreen.vsh")),
+                      ShaderType::Vertex);
+    shader->AddShader(ExpandShaderIncludes(kFragment, Asset("shaders")),
+                      ShaderType::Fragment);
+    shader->Link();
+
+    // A single float texel holds the BRDF of one case at full precision.
+    GLuint framebuffer = 0;
+    glCreateFramebuffers(1, &framebuffer);
+    GLuint texture = 0;
+    glCreateTextures(GL_TEXTURE_2D, 1, &texture);
+    glTextureStorage2D(texture, 1, GL_RGBA32F, 1, 1);
+    glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, texture, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    ASSERT_EQ(glCheckFramebufferStatus(GL_FRAMEBUFFER),
+              GL_FRAMEBUFFER_COMPLETE);
+    glViewport(0, 0, 1, 1);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    VertexArray vao;
+    vao.Bind();
+
+    const glm::vec3 baseColor{0.8F, 0.5F, 0.2F};
+    const glm::vec3 normal{0.0F, 0.0F, 1.0F};
+    // A unit direction from polar and azimuth degrees.
+    const auto direction = [](float polarDegrees, float azimuthDegrees) {
+        const float polar = glm::radians(polarDegrees);
+        const float azimuth = glm::radians(azimuthDegrees);
+        return glm::vec3(std::sin(polar) * std::cos(azimuth),
+                         std::sin(polar) * std::sin(azimuth), std::cos(polar));
+    };
+    // The viewer and the light of each case, each as polar and azimuth
+    // degrees; the last light is below the surface.
+    const std::array<std::pair<glm::vec2, glm::vec2>, 5> anglePairs{
+        std::pair{glm::vec2{0.0F, 0.0F}, glm::vec2{0.0F, 0.0F}},
+        std::pair{glm::vec2{30.0F, 0.0F}, glm::vec2{45.0F, 180.0F}},
+        std::pair{glm::vec2{60.0F, 0.0F}, glm::vec2{20.0F, 90.0F}},
+        std::pair{glm::vec2{80.0F, 0.0F}, glm::vec2{70.0F, 180.0F}},
+        std::pair{glm::vec2{45.0F, 0.0F}, glm::vec2{100.0F, 0.0F}}};
+
+    shader->Use();
+    for (const float metallic : {0.0F, 1.0F}) {
+        for (const float roughness : {0.2F, 0.5F, 1.0F}) {
+            for (const auto& [viewerDegrees, lightDegrees] : anglePairs) {
+                SCOPED_TRACE(testing::Message()
+                             << "metallic " << metallic << ", roughness "
+                             << roughness << ", viewer " << viewerDegrees.x
+                             << ", " << viewerDegrees.y << ", light "
+                             << lightDegrees.x << ", " << lightDegrees.y);
+                const glm::vec3 viewer =
+                    direction(viewerDegrees.x, viewerDegrees.y);
+                const glm::vec3 light =
+                    direction(lightDegrees.x, lightDegrees.y);
+                glUniform3fv(shader->GetUniformLocation("baseColor"), 1,
+                             glm::value_ptr(baseColor));
+                glUniform1f(shader->GetUniformLocation("metallic"), metallic);
+                glUniform1f(shader->GetUniformLocation("roughness"), roughness);
+                glUniform3fv(shader->GetUniformLocation("normal"), 1,
+                             glm::value_ptr(normal));
+                glUniform3fv(shader->GetUniformLocation("toViewer"), 1,
+                             glm::value_ptr(viewer));
+                glUniform3fv(shader->GetUniformLocation("toLight"), 1,
+                             glm::value_ptr(light));
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+                std::array<float, 4> rgba{};
+                glReadPixels(0, 0, 1, 1, GL_RGBA, GL_FLOAT, rgba.data());
+                const glm::vec3 expected =
+                    PbrReflectance(PbrSurface{.baseColor = baseColor,
+                                              .metallic = metallic,
+                                              .roughness = roughness},
+                                   normal, viewer, light);
+                for (int c = 0; c < 3; ++c) {
+                    EXPECT_NEAR(rgba[c], expected[c],
+                                1e-3F * std::max(1.0F, expected[c]));
+                }
+            }
+        }
+    }
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteTextures(1, &texture);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
 }
 
 TEST_F(OpenGLRender, StarsShowOnlyInADarkClearSky) {
