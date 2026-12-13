@@ -8,7 +8,9 @@
 #include <glm/matrix.hpp>
 #include <glm/trigonometric.hpp>
 #include <optional>
+#include <span>
 #include <utility>
+#include <vector>
 
 #include "ForwardPipeline.hpp"
 #include "Light.hpp"
@@ -50,6 +52,13 @@ std::optional<Transform> SpotLightVolumeTransform(const SpotLight& light) {
     return Transform{.position = position,
                      .rotationDegrees = glm::vec3(x, 0.0F, z),
                      .scale = glm::vec3(radius, distance, radius)};
+}
+
+// The shader `material` asks the geometry pass to draw it with; null keeps
+// the pass's own.
+Shader* GeometryPassShaderOf(const Material* material) {
+    return material != nullptr ? material->GetGeometryPassShader().get()
+                               : nullptr;
 }
 }  // namespace
 
@@ -140,19 +149,72 @@ void DeferredPipeline::GeometryPass(const SceneView& scene) {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
-    geometryShader_->Use();
-    const glm::mat4 matrix = scene.camera.GetViewProjectionMatrix();
-    glUniformMatrix4fv(geometryShader_->GetUniformLocation("gVC"), 1, GL_FALSE,
-                       glm::value_ptr(matrix));
-
+    const glm::mat4 viewProjection = scene.camera.GetViewProjectionMatrix();
+    const glm::vec3 eye = scene.camera.GetPos();
     // Only what the camera can see: per-frame meshes and static batches.
-    const Frustum frustum = Frustum::FromViewProjection(matrix);
-    statistics_ = instanceRenderer_.Render(scene.queue.GetOpaqueMeshes(),
-                                           geometryBindings_, frustum,
-                                           geometryShader_.get());
-    statistics_ += MeshInstanceRenderer::RenderBatches(
-        scene.queue.GetOpaqueBatches(), geometryBindings_, frustum,
-        geometryShader_.get());
+    const Frustum frustum = Frustum::FromViewProjection(viewProjection);
+    const auto meshes = scene.queue.GetOpaqueMeshes();
+    const auto batches = scene.queue.GetOpaqueBatches();
+
+    // The shaders to draw with, the pass's own (null) first, then each one a
+    // material names, in the order the queue first names it.
+    std::vector<Shader*> shaders{nullptr};
+    const auto addShaderOf = [&shaders](const Material* material) {
+        Shader* shader = GeometryPassShaderOf(material);
+        if (std::ranges::find(shaders, shader) == shaders.end()) {
+            shaders.push_back(shader);
+        }
+    };
+    for (const MeshRenderCommand& command : meshes) {
+        addShaderOf(command.material.get());
+    }
+    for (const MeshBatch& batch : batches) {
+        addShaderOf(&batch.GetMaterial());
+    }
+
+    statistics_ = {};
+    std::vector<MeshRenderCommand> shaderMeshes;
+    std::vector<std::reference_wrapper<const MeshBatch>> shaderBatches;
+    for (Shader* materialShader : shaders) {
+        Shader& shader =
+            materialShader != nullptr ? *materialShader : *geometryShader_;
+        const MeshShaderBindings bindings =
+            materialShader != nullptr
+                ? MeshShaderBindings::FromShader(*materialShader)
+                : geometryBindings_;
+        shader.Use();
+        glUniformMatrix4fv(shader.GetUniformLocation("gVC"), 1, GL_FALSE,
+                           glm::value_ptr(viewProjection));
+        glUniform3fv(shader.GetUniformLocation("cameraPosition"), 1,
+                     glm::value_ptr(eye));
+        // When every material uses the pass's shader, draw the queue as it
+        // is; otherwise only the part whose material uses this shader.
+        std::span<const MeshRenderCommand> drawMeshes = meshes;
+        std::span<const std::reference_wrapper<const MeshBatch>> drawBatches =
+            batches;
+        if (shaders.size() > 1) {
+            shaderMeshes.clear();
+            shaderBatches.clear();
+            for (const MeshRenderCommand& command : meshes) {
+                if (GeometryPassShaderOf(command.material.get()) ==
+                    materialShader) {
+                    shaderMeshes.push_back(command);
+                }
+            }
+            for (const MeshBatch& batch : batches) {
+                if (GeometryPassShaderOf(&batch.GetMaterial()) ==
+                    materialShader) {
+                    shaderBatches.emplace_back(batch);
+                }
+            }
+            drawMeshes = shaderMeshes;
+            drawBatches = shaderBatches;
+        }
+        statistics_ +=
+            instanceRenderer_.Render(drawMeshes, bindings, frustum, &shader);
+        statistics_ += MeshInstanceRenderer::RenderBatches(
+            drawBatches, bindings, frustum, &shader);
+    }
     glDepthMask(GL_FALSE);
     glDisable(GL_DEPTH_TEST);
 }

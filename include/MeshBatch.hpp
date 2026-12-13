@@ -39,9 +39,11 @@ public:
     [[nodiscard]] const Bounds& GetBounds() const noexcept { return bounds_; }
 
     // Draws every instance. A pass shader overrides the material's shader
-    // while keeping its textures, as MeshInstanceRenderer does.
-    void Draw(const MeshShaderBindings& bindings,
-              Shader* passShader = nullptr) const;
+    // while keeping its textures, as MeshInstanceRenderer does. Returns
+    // false, drawing nothing, when the batch is empty or `bindings` lack the
+    // instanceWorld, instanceRotation or instanced inputs.
+    [[nodiscard]] bool Draw(const MeshShaderBindings& bindings,
+                            Shader* passShader = nullptr) const;
 
 private:
     std::reference_wrapper<const Mesh> mesh_;

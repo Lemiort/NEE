@@ -82,6 +82,7 @@ void Material::Use(float drawOpacity) const {
     glProgramUniform1f(program, opacityID, drawOpacity);
     glProgramUniform3f(program, emissiveID, emissiveColor_.r, emissiveColor_.g,
                        emissiveColor_.b);
+    shaderProgram->SetMaterialVectors(vectors_);
 }
 
 void Material::UseWithShader(Shader& shader, float drawOpacity) const {
@@ -106,6 +107,17 @@ void Material::UseWithShader(Shader& shader, float drawOpacity) const {
             shader.GetUniformLocation("gSampler" + ConvertToString(unit)),
             unit);
     }
+    shader.SetMaterialVectors(vectors_);
+}
+
+void Material::SetVector(const std::string& name, const glm::vec4& value) {
+    for (auto& [existing, stored] : vectors_) {
+        if (existing == name) {
+            stored = value;
+            return;
+        }
+    }
+    vectors_.emplace_back(name, value);
 }
 
 void Material::SetColorTexture(std::shared_ptr<Texture2D> _colorMap) {

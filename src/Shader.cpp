@@ -8,8 +8,10 @@
 #include <filesystem>
 #include <fstream>
 #include <glaze/glaze.hpp>
+#include <glm/gtc/type_ptr.hpp>
 #include <iomanip>
 #include <limits>
+#include <ranges>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -441,6 +443,32 @@ GLint Shader::GetAttribLocation(const std::string& attribute) const {
 
 GLint Shader::GetUniformLocation(const std::string& attribute) const {
     return glGetUniformLocation(shaderProgramID, attribute.c_str());
+}
+
+void Shader::SetMaterialVectors(
+    std::span<const std::pair<std::string, glm::vec4>> vectors) {
+    // Note each new name while its uniform still holds the linked value.
+    for (const std::string& name : vectors | std::views::keys) {
+        if (std::ranges::find(materialVectors_, name, &MaterialVector::name) !=
+            materialVectors_.end()) {
+            continue;
+        }
+        MaterialVector& added = materialVectors_.emplace_back(
+            name, GetUniformLocation(name), glm::vec4(0.0F));
+        if (added.location >= 0) {
+            glGetUniformfv(shaderProgramID, added.location,
+                           glm::value_ptr(added.linkedValue));
+        }
+    }
+    for (const auto& [name, location, linkedValue] : materialVectors_) {
+        if (location < 0) continue;
+        const auto set = std::ranges::find(
+            vectors, name, &std::pair<std::string, glm::vec4>::first);
+        const glm::vec4& value =
+            set != vectors.end() ? set->second : linkedValue;
+        glProgramUniform4fv(shaderProgramID, location, 1,
+                            glm::value_ptr(value));
+    }
 }
 
 Shader::~Shader() {
