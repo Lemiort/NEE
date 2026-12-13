@@ -69,8 +69,10 @@ step while paused.
 
 ## Sky
 
-`DeferredPipeline::SetSky` draws a procedural sky wherever the geometry pass
-left the screen empty, before transparent meshes and particles. `SkySettings`
+`PostProcess::SetSky` draws a procedural sky wherever no opaque mesh covers
+the screen, before transparent meshes and particles. The deferred and forward
+pipelines share one `PostProcess`, so its sky, bloom and tone-mapping
+settings apply to whichever renders. `SkySettings`
 (`include/Sky.hpp`) picks one of two models:
 
 - **Atmosphere**: the sun's and moon's light scattered once by air (Rayleigh)

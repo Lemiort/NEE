@@ -18,6 +18,7 @@
 #include "Mesh.hpp"
 #include "ParticleSystem.hpp"
 #include "PerlinNoise.hpp"
+#include "PostProcess.hpp"
 #include "RenderMode.hpp"
 #include "RenderQueue.hpp"
 #include "Scene.hpp"
@@ -111,6 +112,7 @@ private:
         DSStencilPassMaterial;
     std::shared_ptr<GBuffer> gBuffer1;
     std::unique_ptr<DeferredPipeline> deferredPipeline;
+    std::shared_ptr<PostProcess> postProcess;
     std::unique_ptr<DebugRenderer> debugRenderer;
     std::unique_ptr<ForwardPipeline> forwardPipeline;
     std::shared_ptr<Font2d> interfaceFont;
