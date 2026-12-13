@@ -31,7 +31,8 @@ Billboard::Billboard(gsl_lite::not_null<std::shared_ptr<Shader>> shader,
                      const std::string& textureFilename)
     : Pos(0.0F) {
     shaderProgram = std::move(shader);
-    if (!colorMap.Load(textureFilename)) {
+    // The billboard color map is a color image stored sRGB-encoded.
+    if (!colorMap.Load(textureFilename, ColorSpace::Srgb)) {
         spdlog::error("Unable to load billboard texture '{}'", textureFilename);
         throw std::runtime_error("Unable to load billboard texture: " +
                                  textureFilename);

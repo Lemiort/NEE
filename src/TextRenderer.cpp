@@ -58,7 +58,8 @@ bool TextRenderer::RegisterFont(const Font2d& font) {
     }
 
     auto texture = std::make_unique<Texture2D>();
-    if (!texture->Load(font.GetAtlasFilename())) {
+    // The atlas stores glyph coverage, which is linear data.
+    if (!texture->Load(font.GetAtlasFilename(), ColorSpace::Linear)) {
         return false;
     }
     // Atlases are distance fields: sample the full-resolution level only.

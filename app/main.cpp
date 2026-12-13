@@ -568,7 +568,7 @@ int Application::InitScene(GLFWwindow& window) {
         auto glowMaterial =
             std::make_shared<Material>(gsl_lite::not_null{meshShader});
         auto glowTexture = std::make_shared<Texture2D>();
-        if (glowTexture->Load("textures/checker.tga")) {
+        if (glowTexture->Load("textures/checker.tga", ColorSpace::Srgb)) {
             glowMaterial->SetEmissiveTexture(glowTexture);
         }
         glowMaterial->SetEmissiveColor({0.2F, 0.8F, 1.0F});

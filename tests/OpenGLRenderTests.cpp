@@ -20,6 +20,7 @@
 
 #include "Billboard.hpp"
 #include "BloomPass.hpp"
+#include "ColorSpace.hpp"
 #include "CubemapTexture.hpp"
 #include "DebugRenderer.hpp"
 #include "DeferredPipeline.hpp"
@@ -99,6 +100,26 @@ std::shared_ptr<Texture2D> SolidTexture(
     return std::make_shared<Texture2D>(texture);
 }
 
+// The linear light, in 0-255 units, that a window pixel shows. The final pass
+// encodes sRGB, and the expectations in these tests are in linear light.
+float Linear8(std::uint8_t encoded) {
+    return SrgbToLinear(static_cast<float>(encoded) / 255.0F) * 255.0F;
+}
+
+// A one-texel texture stored sRGB-encoded, like SolidTexture but in the
+// GL_SRGB8_ALPHA8 format the loader uses for color images.
+std::shared_ptr<Texture2D> SolidSrgbTexture(
+    const std::array<std::uint8_t, 4>& color) {
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, 1, 1, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, color.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    return std::make_shared<Texture2D>(texture);
+}
+
 class OpenGLRender : public testing::Test {
 protected:
     void SetUp() override {
@@ -161,7 +182,7 @@ TEST_F(OpenGLRender, AssetLoadersReadRepositoryTexturesAndModels) {
                              "textures/monster_hellknight.png"}) {
         SCOPED_TRACE(path);
         Texture2D texture;
-        ASSERT_TRUE(texture.Load(Asset(path).string()));
+        ASSERT_TRUE(texture.Load(Asset(path).string(), ColorSpace::Linear));
         EXPECT_TRUE(glIsTexture(texture.GetTextureID()));
         EXPECT_EQ(glGetError(), GL_NO_ERROR);
     }
@@ -198,7 +219,8 @@ TEST_F(OpenGLRender, TextureUploadsHandleAllChannelCountsAndReloadSafely) {
         glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
         ASSERT_TRUE(texture.Load(
             WriteTga("channels-" + std::to_string(channels) + ".tga", channels)
-                .string()));
+                .string(),
+            ColorSpace::Linear));
         if (previousTexture != 0) EXPECT_FALSE(glIsTexture(previousTexture));
         previousTexture = texture.GetTextureID();
         GLint internalFormat = 0;
@@ -213,9 +235,44 @@ TEST_F(OpenGLRender, TextureUploadsHandleAllChannelCountsAndReloadSafely) {
     }
 
     const GLuint retainedTexture = texture.GetTextureID();
-    EXPECT_FALSE(texture.Load(Asset("textures/missing-image.png").string()));
+    EXPECT_FALSE(texture.Load(Asset("textures/missing-image.png").string(),
+                              ColorSpace::Linear));
     EXPECT_EQ(texture.GetTextureID(), retainedTexture);
     EXPECT_TRUE(glIsTexture(retainedTexture));
+}
+
+TEST_F(OpenGLRender, SrgbTexturesUseSrgbStorage) {
+    // sRGB images are stored GL_SRGB8_ALPHA8 whatever their channel count,
+    // so sampling decodes them to linear light on the GPU.
+    Texture2D texture;
+    for (int channels = 1; channels <= 4; ++channels) {
+        SCOPED_TRACE(channels);
+        ASSERT_TRUE(texture.Load(
+            WriteTga("srgb-channels-" + std::to_string(channels) + ".tga",
+                     channels)
+                .string(),
+            ColorSpace::Srgb));
+        GLint internalFormat = 0;
+        glGetTextureLevelParameteriv(texture.GetTextureID(), 0,
+                                     GL_TEXTURE_INTERNAL_FORMAT,
+                                     &internalFormat);
+        EXPECT_EQ(internalFormat, GL_SRGB8_ALPHA8);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    }
+
+    CubemapTexture cubemap(Asset("textures").string(), "sp3right.tga",
+                           "sp3left.tga", "sp3top.tga", "sp3bot.tga",
+                           "sp3front.tga", "sp3back.tga");
+    ASSERT_TRUE(cubemap.Load());
+    // CubemapTexture has no getter for its texture, so read the bound one.
+    cubemap.Bind(GL_TEXTURE0);
+    GLint boundCubemap = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_CUBE_MAP, &boundCubemap);
+    GLint internalFormat = 0;
+    glGetTextureLevelParameteriv(static_cast<GLuint>(boundCubemap), 0,
+                                 GL_TEXTURE_INTERNAL_FORMAT, &internalFormat);
+    EXPECT_EQ(internalFormat, GL_SRGB8_ALPHA8);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
 }
 
 TEST_F(OpenGLRender, ProductionShaderProgramsLinkWithoutGlErrors) {
@@ -761,12 +818,12 @@ TEST_F(OpenGLRender, DeferredPipelineAddsEmissiveLightWithoutLights) {
     };
     // The cubes are centered in the middle and about 30 pixels either side.
     const auto lit = pixel(34, kSize / 2);
-    EXPECT_NEAR(lit[0], 51, 1);
-    EXPECT_NEAR(lit[1], 153, 1);
+    EXPECT_NEAR(Linear8(lit[0]), 51, 1);
+    EXPECT_NEAR(Linear8(lit[1]), 153, 1);
     EXPECT_NEAR(lit[2], 255, 1);
     const auto masked = pixel(kSize / 2, kSize / 2);
     EXPECT_NEAR(masked[0], 255, 1);
-    EXPECT_NEAR(masked[1], 64, 1);
+    EXPECT_NEAR(Linear8(masked[1]), 64, 1);
     EXPECT_EQ(masked[2], 0);
     const auto dark = pixel(94, kSize / 2);
     EXPECT_EQ(dark[0], 0);
@@ -776,6 +833,29 @@ TEST_F(OpenGLRender, DeferredPipelineAddsEmissiveLightWithoutLights) {
     EXPECT_EQ(background[0], 0);
     EXPECT_EQ(background[1], 0);
     EXPECT_EQ(background[2], 0);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
+TEST_F(OpenGLRender, SrgbTexelShowsAsTheSameValue) {
+    // An sRGB texel goes in as linear light and comes out encoded again, so a
+    // texel of 128 shows as 128.
+    Pipelines pipelines = MakePipelines();
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetEmissiveTexture(SolidSrgbTexture({128, 128, 128, 255}));
+    material->SetEmissiveColor({1.0F, 1.0F, 1.0F});
+    Mesh mesh(gsl_lite::not_null{material},
+              Asset("models/cube2x2x2.obj").string());
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.0F, 0.0F, -3.0F}, .scale = glm::vec3(0.35F)},
+        material);
+
+    const auto pixel = RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
+    EXPECT_NEAR(pixel[0], 128, 1);
+    EXPECT_NEAR(pixel[1], 128, 1);
+    EXPECT_NEAR(pixel[2], 128, 1);
     EXPECT_EQ(glGetError(), GL_NO_ERROR);
 }
 
@@ -922,12 +1002,12 @@ TEST_F(OpenGLRender, MaterialsDrawWithTheirOwnGeometryPassShader) {
     // The cube's near face is 2.65 from the camera at the origin: the tint at
     // 1 - 0.265 of its strength.
     const auto left = RenderAndRead(pipelines, queue, 34, kSize / 2);
-    EXPECT_NEAR(left[0], 187, 3);
-    EXPECT_NEAR(left[1], 94, 3);
+    EXPECT_NEAR(Linear8(left[0]), 187, 3);
+    EXPECT_NEAR(Linear8(left[1]), 94, 3);
     EXPECT_EQ(left[2], 0);
     const auto middle = RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
-    EXPECT_NEAR(middle[0], 187, 3);
-    EXPECT_NEAR(middle[1], 94, 3);
+    EXPECT_NEAR(Linear8(middle[0]), 187, 3);
+    EXPECT_NEAR(Linear8(middle[1]), 94, 3);
     const auto right = RenderAndRead(pipelines, queue, 94, kSize / 2);
     EXPECT_EQ(right[0], 0);
     EXPECT_EQ(right[1], 0);
@@ -964,7 +1044,7 @@ TEST_F(OpenGLRender, MaterialVectorsDoNotCarryOverBetweenMaterials) {
         untinted);
 
     const auto left = RenderAndRead(pipelines, queue, 34, kSize / 2);
-    EXPECT_NEAR(left[0], 187, 3);
+    EXPECT_NEAR(Linear8(left[0]), 187, 3);
     const auto right = RenderAndRead(pipelines, queue, 94, kSize / 2);
     EXPECT_EQ(right[0], 0);
     EXPECT_EQ(right[1], 0);
@@ -1014,7 +1094,7 @@ void main() {
     queue.SubmitOpaqueBatch(batch);
 
     const auto drawn = RenderAndRead(pipelines, queue, 34, kSize / 2);
-    EXPECT_NEAR(drawn[0], 187, 3);
+    EXPECT_NEAR(Linear8(drawn[0]), 187, 3);
     const auto skipped = RenderAndRead(pipelines, queue, 94, kSize / 2);
     EXPECT_EQ(skipped[0], 0);
     const RenderStatistics& statistics = pipelines.deferred->GetStatistics();
@@ -1052,7 +1132,7 @@ TEST_F(OpenGLRender, LightAboveOneSurvivesUntilToneMapping) {
         {.op = ToneMapOperator::None, .exposure = 0.5F});
     const auto exposed = RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
     EXPECT_EQ(exposed[0], 255);
-    EXPECT_NEAR(exposed[1], 128, 1);
+    EXPECT_NEAR(Linear8(exposed[1]), 128, 1);
     EXPECT_EQ(exposed[2], 0);
 }
 
@@ -1072,10 +1152,10 @@ TEST_F(OpenGLRender, ToneMappingOperatorsCompressLight) {
 
     pipelines.postProcess->SetToneMapping({.op = ToneMapOperator::Reinhard});
     const auto reinhard = RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
-    EXPECT_NEAR(reinhard[0], 128, 1);
+    EXPECT_NEAR(Linear8(reinhard[0]), 128, 1);
     pipelines.postProcess->SetToneMapping({.op = ToneMapOperator::Aces});
     const auto aces = RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
-    EXPECT_NEAR(aces[0], 205, 1);
+    EXPECT_NEAR(Linear8(aces[0]), 205, 1);
     // The background stays black whatever the operator.
     const auto background = RenderAndRead(pipelines, queue, 2, 2);
     EXPECT_EQ(background[0], 0);
@@ -1104,9 +1184,9 @@ TEST_F(OpenGLRender, SkyFillsOnlyWhatNoSurfaceCovers) {
     EXPECT_EQ(cube[1], 0);
     EXPECT_EQ(cube[2], 0);
     const auto sky = RenderAndRead(pipelines, queue, 4, kSize - 4);
-    EXPECT_NEAR(sky[0], 51, 1);
-    EXPECT_NEAR(sky[1], 102, 1);
-    EXPECT_NEAR(sky[2], 153, 1);
+    EXPECT_NEAR(Linear8(sky[0]), 51, 1);
+    EXPECT_NEAR(Linear8(sky[1]), 102, 1);
+    EXPECT_NEAR(Linear8(sky[2]), 153, 1);
 
     pipelines.postProcess->SetSky({});
     const auto off = RenderAndRead(pipelines, queue, 4, kSize - 4);
@@ -1131,11 +1211,11 @@ TEST_F(OpenGLRender, SkyBlendsToTheZenithAndShowsTheSun) {
                                            .color = glm::vec3(4.0F),
                                            .radiusDegrees = 4.0F}});
     const auto top = RenderAndRead(pipelines, queue, 4, kSize - 1);
-    EXPECT_GT(top[2], 128);
+    EXPECT_GT(Linear8(top[2]), 128);
     EXPECT_GT(top[2], top[0]);
     const auto horizon = RenderAndRead(pipelines, queue, 4, kSize / 2);
-    EXPECT_GT(horizon[0], 200);
-    EXPECT_LT(horizon[2], 60);
+    EXPECT_GT(Linear8(horizon[0]), 200);
+    EXPECT_LT(Linear8(horizon[2]), 60);
     const auto below = RenderAndRead(pipelines, queue, 4, 4);
     EXPECT_EQ(below[0], 0);
     EXPECT_EQ(below[1], 255);
@@ -1147,7 +1227,7 @@ TEST_F(OpenGLRender, SkyBlendsToTheZenithAndShowsTheSun) {
     EXPECT_EQ(sun[2], 255);
     // Beside the sun at the same height there is only sky.
     const auto beside = RenderAndRead(pipelines, queue, 8, (kSize / 2) + 19);
-    EXPECT_LT(beside[1], 30);
+    EXPECT_LT(Linear8(beside[1]), 30);
 
     // Below the horizon the ground hides the sun.
     auto sky = pipelines.postProcess->GetSky();
@@ -1193,9 +1273,9 @@ TEST_F(OpenGLRender, AtmosphereDrawsWhatSkyRadianceComputes) {
             SkyRadiance(sky, {ndcX * tangent, ndcY * tangent, -1.0F}) * 255.0F,
             0.0F, 255.0F);
         const std::uint8_t* pixel = image.data() + ((y * kSize + x) * 4);
-        EXPECT_NEAR(pixel[0], expected.r, 3.0F);
-        EXPECT_NEAR(pixel[1], expected.g, 3.0F);
-        EXPECT_NEAR(pixel[2], expected.b, 3.0F);
+        EXPECT_NEAR(Linear8(pixel[0]), expected.r, 3.0F);
+        EXPECT_NEAR(Linear8(pixel[1]), expected.g, 3.0F);
+        EXPECT_NEAR(Linear8(pixel[2]), expected.b, 3.0F);
     }
 }
 
@@ -1621,7 +1701,8 @@ TEST_F(OpenGLRender, NamedResourceSetupPreservesExistingBindings) {
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readBinding);
 
     Texture2D texture;
-    ASSERT_TRUE(texture.Load(Asset("textures/checker.tga").string()));
+    ASSERT_TRUE(texture.Load(Asset("textures/checker.tga").string(),
+                             ColorSpace::Linear));
     EXPECT_FALSE(texture.GetParameters().empty());
     GBuffer gbuffer(kSize, kSize);
     ShadowMapFBO shadow(kSize, kSize);

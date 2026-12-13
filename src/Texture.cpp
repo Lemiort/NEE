@@ -57,16 +57,24 @@ GLenum ImageStorageFormat(int channels) {
  * expects bottom-left origin). Storage uses sized, uncompressed formats.
  *
  * @param path Path to the image file.
+ * @param colorSpace Srgb images are stored as GL_SRGB8_ALPHA8 so sampling
+ * returns linear values; Linear images are stored in a sized format
+ * matching their channel count.
  * @return GLuint texture ID or 0 on failure.
  */
-GLuint loadTexture(const std::string& path) {
+GLuint loadTexture(const std::string& path, ColorSpace colorSpace) {
     int width{};
     int height{};
     int channels{};
     // stbi_set_flip_vertically_on_load flips vertically if requested; we
     // want Y inverted
     stbi_set_flip_vertically_on_load(1);
-    auto* data = stbi_load(path.c_str(), &width, &height, &channels, 0);
+    // stb converts any image to RGBA when four channels are requested;
+    // sRGB images always upload as RGBA, Linear images keep the file's
+    // channel count.
+    const int desiredChannels = colorSpace == ColorSpace::Srgb ? 4 : 0;
+    auto* data =
+        stbi_load(path.c_str(), &width, &height, &channels, desiredChannels);
     if (data == nullptr) {
         spdlog::error("Failed to load texture {}: {}", path.c_str(),
                       stbi_failure_reason());
@@ -74,21 +82,25 @@ GLuint loadTexture(const std::string& path) {
         return 0;
     }
 
-    const GLenum format = ImageFormat(channels);
-    if (format == 0) {
+    const bool srgb = colorSpace == ColorSpace::Srgb;
+    // Even when four channels are requested, stb still writes the file's
+    // channel count into `channels`; the sRGB upload is always RGBA.
+    const GLenum format = srgb ? GL_RGBA : ImageFormat(channels);
+    if (!srgb && format == 0) {
         spdlog::error("Unsupported channel count {} in texture {}", channels,
                       path);
         stbi_image_free(data);
         return 0;
     }
+    const GLenum storage =
+        srgb ? GL_SRGB8_ALPHA8 : ImageStorageFormat(channels);
 
     const UnpackAlignmentGuard unpackAlignment;
     GLuint texID = 0;
     glCreateTextures(GL_TEXTURE_2D, 1, &texID);
     const auto levels = static_cast<GLsizei>(
         std::bit_width(static_cast<unsigned int>(std::max(width, height))));
-    glTextureStorage2D(texID, levels, ImageStorageFormat(channels), width,
-                       height);
+    glTextureStorage2D(texID, levels, storage, width, height);
     glTextureSubImage2D(texID, 0, 0, 0, width, height, format, GL_UNSIGNED_BYTE,
                         data);
     glGenerateTextureMipmap(texID);
@@ -106,7 +118,8 @@ GLuint loadTexture(const std::string& path) {
 // The function creates a new texture object, uploads six faces and
 // returns its ID.  It also sets common parameters (linear filtering,
 // clamp‑to‑edge).
-GLuint loadCubeMap(const std::array<std::string, 6>& faces) {
+GLuint loadCubeMap(const std::array<std::string, 6>& faces,
+                   ColorSpace colorSpace) {
     const UnpackAlignmentGuard unpackAlignment;
     GLuint tex = 0;
     glCreateTextures(GL_TEXTURE_CUBE_MAP, 1, &tex);
@@ -137,7 +150,11 @@ GLuint loadCubeMap(const std::array<std::string, 6>& faces) {
         }
         if (i == 0) {
             faceSize = w;
-            glTextureStorage2D(tex, 1, GL_RGBA8, w, h);
+            // sRGB skybox faces store encoded color; sampling returns linear
+            // values. Data textures stay in a plain linear format.
+            const GLenum storage =
+                colorSpace == ColorSpace::Srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8;
+            glTextureStorage2D(tex, 1, storage, w, h);
         }
         // DSA addresses cubemap faces as layers of a 3D subimage upload.
         glTextureSubImage3D(tex, 0, 0, 0, static_cast<GLint>(i), w, h, 1,
@@ -203,6 +220,10 @@ std::string Texture::ConvertInternalFormatToString(GLenum format) {
             return "GL_R8";
         case GL_RG8:
             return "GL_RG8";
+        case GL_SRGB8:
+            return "GL_SRGB8";
+        case GL_SRGB8_ALPHA8:
+            return "GL_SRGB8_ALPHA8";
         case GL_DEPTH32F_STENCIL8:
             return "GL_DEPTH32F_STENCIL8";
         case GL_RGB:  // 0x1907
@@ -326,8 +347,8 @@ Texture2D::Texture2D(GLuint _texBufferID, bool _del) {
 }
 Texture2D::~Texture2D() = default;
 
-bool Texture2D::Load(const std::string& path) {
-    const GLuint replacement = loadTexture(path);
+bool Texture2D::Load(const std::string& path, ColorSpace colorSpace) {
+    const GLuint replacement = loadTexture(path, colorSpace);
     if (replacement == 0) return false;
     if (del && texBufferID != 0) glDeleteTextures(1, &texBufferID);
     texBufferID = replacement;

@@ -28,7 +28,8 @@ CubemapTexture::~CubemapTexture() {
 }
 
 bool CubemapTexture::Load() {
-    const GLuint replacement = loadCubeMap(fileNames_);
+    // The cubemaps here are skybox color images, stored sRGB-encoded.
+    const GLuint replacement = loadCubeMap(fileNames_, ColorSpace::Srgb);
     if (replacement == 0) return false;
     if (textureObject_ != 0) glDeleteTextures(1, &textureObject_);
     textureObject_ = replacement;
