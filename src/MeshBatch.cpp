@@ -76,12 +76,13 @@ MeshBatch& MeshBatch::operator=(MeshBatch&& other) noexcept {
     return *this;
 }
 
-void MeshBatch::Draw(const MeshShaderBindings& bindings,
+bool MeshBatch::Draw(const MeshShaderBindings& bindings,
                      Shader* passShader) const {
     if (count_ == 0 || bindings.instanceWorld < 0 ||
         bindings.instanceRotation < 0 || bindings.instanced < 0) {
-        return;
+        return false;
     }
     mesh_.get().Draw(Transform{}, *material_, bindings, 1.0F, buffer_,
                      static_cast<GLsizei>(count_), passShader);
+    return true;
 }

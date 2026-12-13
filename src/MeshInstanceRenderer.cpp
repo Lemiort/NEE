@@ -96,7 +96,7 @@ RenderStatistics MeshInstanceRenderer::RenderBatches(
             ++counts.batchesCulled;
             continue;
         }
-        batch.Draw(bindings, passShader);
+        if (!batch.Draw(bindings, passShader)) continue;
         ++counts.batchesDrawn;
         counts.batchInstancesDrawn += batch.GetCount();
         ++counts.drawCalls;

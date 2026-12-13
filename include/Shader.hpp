@@ -4,7 +4,11 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <glm/ext/vector_float4.hpp>
+#include <span>
 #include <string>
+#include <utility>
+#include <vector>
 
 enum class ShaderType { Vertex, Geometry, Fragment };
 
@@ -35,6 +39,13 @@ public:
 
     [[nodiscard]] GLuint GetShaderProgramId() const { return shaderProgramID; };
 
+    // Sets the vec4 uniforms materials name with Material::SetVector. A name
+    // an earlier material set but `vectors` lacks goes back to its value
+    // after linking, so materials sharing this shader don't inherit each
+    // other's vectors. The program must be linked.
+    void SetMaterialVectors(
+        std::span<const std::pair<std::string, glm::vec4>> vectors);
+
 protected:
 private:
     [[nodiscard]] bool TryLoadCachedProgram();
@@ -49,6 +60,12 @@ private:
     std::string geometrySource_;
     std::string fragmentSource_;
     bool initialized{false};
+    struct MaterialVector {
+        std::string name;
+        GLint location;
+        glm::vec4 linkedValue;
+    };
+    std::vector<MaterialVector> materialVectors_;
 };
 
 #endif  // SHADER_H
