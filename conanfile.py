@@ -35,10 +35,14 @@ class NeeConan(ConanFile):
         "shaders/*",
         "textures/*",
     )
-    # GLAD is generated for the OpenGL version the engine renders with.
     default_options: ClassVar[dict[str, str]] = {
+        # GLAD is generated for the OpenGL version the engine renders with.
         "glad/*:gl_version": "4.6",
         "glad/*:gl_profile": "core",
+        # NEE only imports models. The 3MF exporter is all of assimp that
+        # needs kuba-zip, whose source archive no longer matches its recipe
+        # (conan-io/conan-center-index#31536).
+        "assimp/*:with_3mf_exporter": "False",
     }
 
     # Runtime assets every NEE program loads: shipped as package resources.
