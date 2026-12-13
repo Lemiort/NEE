@@ -49,6 +49,10 @@ const float kPi = 3.14159265358979;
 const float kStarCells = 180.0;
 const float kStarShare = 0.015;
 
+// The square roots below are of a discriminant clamped to 0: a compiler may
+// evaluate both sides of a branch, and GLSL leaves NaN from sqrt of a negative
+// undefined in comparisons. Mesa's llvmpipe then lit points in shadow.
+
 // Where a ray from inside a sphere around the planet's center leaves it.
 float LeaveSphere(vec3 origin, vec3 direction, float radius)
 {
@@ -56,7 +60,7 @@ float LeaveSphere(vec3 origin, vec3 direction, float radius)
     float len = length(origin);
     float c = (len - radius) * (len + radius);
     float discriminant = b * b - c;
-    return discriminant < 0.0 ? -1.0 : -b + sqrt(discriminant);
+    return discriminant < 0.0 ? -1.0 : -b + sqrt(max(discriminant, 0.0));
 }
 
 // Where a ray hits the planet, or -1 when it misses.
@@ -68,7 +72,7 @@ float HitGround(vec3 origin, vec3 direction, float radius)
     float discriminant = b * b - c;
     if (discriminant < 0.0 || b > 0.0)
         return -1.0;
-    float distance = -b - sqrt(discriminant);
+    float distance = -b - sqrt(max(discriminant, 0.0));
     return distance >= 0.0 ? distance : -1.0;
 }
 
