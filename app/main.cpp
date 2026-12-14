@@ -56,7 +56,7 @@ std::shared_ptr<Shader> CreateShader(
     std::initializer_list<ShaderStageSource> stages) {
     auto shader = std::make_shared<Shader>();
     for (const auto& [path, type] : stages) {
-        shader->AddShader(ReadFile(path), type);
+        shader->AddShader(ReadShaderSource(path), type);
     }
     shader->Link();
     return shader;

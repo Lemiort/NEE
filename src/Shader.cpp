@@ -12,6 +12,7 @@
 #include <iomanip>
 #include <limits>
 #include <ranges>
+#include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -224,6 +225,86 @@ GLuint CompileShader(std::string_view source, GLenum type) {
     throw std::runtime_error("Error compiling shader");
 }
 
+// Matches one #include "name" line: optional spaces or tabs, '#', optional
+// spaces or tabs, the word include, at least one space or tab, a
+// double-quoted name and then only optional spaces or tabs. The pattern
+// itself contains the characters )" that end a plain R"(...)" raw string, so
+// the raw string uses a named delimiter.
+const std::regex kIncludeLinePattern{
+    R"re(^[ \t]*#[ \t]*include[ \t]+"([^"]+)"[ \t]*$)re"};
+
+// Expands every #include line in `source` and returns the result. Included
+// files are resolved relative to `directory`; the includes inside an
+// included file resolve relative to that file's own directory. `included`
+// holds the canonical path of every file expanded so far, so each file is
+// expanded at most once per source and cycles end; `nextSourceNumber` is the
+// #line source string number handed to the next file included for the first
+// time. `sourceNumber` is the number of the file being expanded, named by
+// the #line directive that returns to it after an included file. A file
+// that cannot be read makes ReadFile throw std::runtime_error, which
+// propagates to the caller.
+std::string ExpandSourceIncludes(std::string_view source,
+                                 const std::filesystem::path& directory,
+                                 std::vector<std::filesystem::path>& included,
+                                 int& nextSourceNumber, int sourceNumber) {
+    std::string result;
+    std::size_t position = 0;
+    int lineNumber = 0;
+    while (position < source.size()) {
+        const std::size_t newlinePosition = source.find('\n', position);
+        const bool hasNewline = newlinePosition != std::string_view::npos;
+        std::string_view line = source.substr(
+            position,
+            (hasNewline ? newlinePosition : source.size()) - position);
+        position = hasNewline ? newlinePosition + 1 : source.size();
+        ++lineNumber;
+
+        // Strip one trailing carriage return so include lines in files with
+        // CRLF endings are still recognized; unchanged lines are copied
+        // byte for byte and every replaced line ends with '\n'.
+        std::string_view content = line;
+        if (!content.empty() && content.back() == '\r') {
+            content.remove_suffix(1);
+        }
+
+        std::match_results<std::string_view::const_iterator> match;
+        if (!std::regex_match(content.begin(), content.end(), match,
+                              kIncludeLinePattern)) {
+            result.append(line);
+            if (hasNewline) {
+                result.push_back('\n');
+            }
+            continue;
+        }
+
+        const std::filesystem::path candidate =
+            std::filesystem::weakly_canonical(directory / match[1].str());
+        if (std::ranges::find(included, candidate) != included.end()) {
+            // The file was included earlier; an empty line keeps the
+            // surrounding line numbers.
+            if (hasNewline) {
+                result.push_back('\n');
+            }
+            continue;
+        }
+
+        included.push_back(candidate);
+        const int includeNumber = nextSourceNumber++;
+        std::string expanded =
+            ExpandSourceIncludes(ReadFile(candidate), candidate.parent_path(),
+                                 included, nextSourceNumber, includeNumber);
+        if (expanded.empty() || expanded.back() != '\n') {
+            expanded.push_back('\n');
+        }
+        result += "#line 1 " + std::to_string(includeNumber) + "\n";
+        result += expanded;
+        // Return to the including file at the line after the include line.
+        result += "#line " + std::to_string(lineNumber + 1) + " " +
+                  std::to_string(sourceNumber) + "\n";
+    }
+    return result;
+}
+
 }  // namespace
 
 std::string ReadFile(const std::filesystem::path& filepath) {
@@ -247,6 +328,24 @@ std::string ReadFile(const std::filesystem::path& filepath) {
         throw std::runtime_error("Failed to read file: " + filepath.string());
     }
     return content;
+}
+
+std::string ExpandShaderIncludes(std::string_view source,
+                                 const std::filesystem::path& directory) {
+    std::vector<std::filesystem::path> included;
+    int nextSourceNumber = 1;
+    return ExpandSourceIncludes(source, directory, included, nextSourceNumber,
+                                0);
+}
+
+std::string ReadShaderSource(const std::filesystem::path& path) {
+    // The file itself is source string 0 and starts out in the included
+    // list, so a file that includes itself is a no-op.
+    std::vector<std::filesystem::path> included{
+        std::filesystem::weakly_canonical(path)};
+    int nextSourceNumber = 1;
+    return ExpandSourceIncludes(ReadFile(path), path.parent_path(), included,
+                                nextSourceNumber, 0);
 }
 
 Shader::Shader() = default;

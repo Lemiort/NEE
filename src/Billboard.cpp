@@ -16,9 +16,12 @@
 namespace {
 std::shared_ptr<Shader> CreateBillboardShader() {
     auto shader = std::make_shared<Shader>();
-    shader->AddShader(ReadFile("shaders/billboard.vsh"), ShaderType::Vertex);
-    shader->AddShader(ReadFile("shaders/billboard.fsh"), ShaderType::Fragment);
-    shader->AddShader(ReadFile("shaders/billboard.gsh"), ShaderType::Geometry);
+    shader->AddShader(ReadShaderSource("shaders/billboard.vsh"),
+                      ShaderType::Vertex);
+    shader->AddShader(ReadShaderSource("shaders/billboard.fsh"),
+                      ShaderType::Fragment);
+    shader->AddShader(ReadShaderSource("shaders/billboard.gsh"),
+                      ShaderType::Geometry);
     shader->Link();
     return shader;
 }
