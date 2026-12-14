@@ -22,6 +22,7 @@
 #include <memory>
 #include <string>
 #include <system_error>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -496,6 +497,35 @@ std::shared_ptr<Material> MakePlainMaterial(
     material->SetRoughness(roughness);
     return material;
 }
+// A material from one of Poly Haven's CC0 texture sets in textures/:
+// <name>_diff_<res>.jpg (base color), <name>_nor_gl_<res>.jpg (OpenGL
+// normals) and <name>_arm_<res>.jpg, whose occlusion .r, roughness .g and
+// metal .b already are glTF's layout. The factors stay at 1 so the maps
+// decide; `repeat` tiles the set over the mesh's UVs.
+std::shared_ptr<Material> MakeTexturedMaterial(
+    const std::shared_ptr<Shader>& shader, const std::string& name,
+    const std::string& resolution, float repeat) {
+    auto material = std::make_shared<Material>(gsl_lite::not_null{shader});
+    const std::string prefix = "textures/" + name + "_";
+    const std::string suffix = "_" + resolution + ".jpg";
+    if (auto diffuse =
+            LoadDemoTexture(prefix + "diff" + suffix, ColorSpace::Srgb)) {
+        material->SetBaseColorTexture(diffuse);
+    }
+    if (auto normals =
+            LoadDemoTexture(prefix + "nor_gl" + suffix, ColorSpace::Linear)) {
+        material->SetNormalTexture(normals);
+    }
+    if (auto arm =
+            LoadDemoTexture(prefix + "arm" + suffix, ColorSpace::Linear)) {
+        material->SetMetallicRoughnessTexture(arm);
+        material->SetOcclusionTexture(arm);
+    }
+    material->SetMetallic(1.0F);
+    material->SetRoughness(1.0F);
+    material->SetVector("uvScale", {repeat, repeat, 1.0F, 1.0F});
+    return material;
+}
 }  // namespace
 
 int Application::InitScene(GLFWwindow& window) {
@@ -646,55 +676,36 @@ int Application::InitScene(GLFWwindow& window) {
         scene.AddBillboard(Billboard("textures/monster_hellknight.png"),
                            glm::vec3(0.0F));
 
-        // The ground is Poly Haven's forest ground (CC0): base color,
-        // OpenGL normals, and the packed "arm" map, which already is glTF's
-        // layout (occlusion .r, roughness .g, metal .b). Tiled ten times,
-        // one tile covers 3 m of the 30 m plane.
-        auto groundMaterial =
-            std::make_shared<Material>(gsl_lite::not_null{meshShader});
-        if (auto diffuse = LoadDemoTexture(
-                "textures/forrest_ground_01_diff_2k.jpg", ColorSpace::Srgb)) {
-            groundMaterial->SetBaseColorTexture(diffuse);
-        }
-        if (auto normals =
-                LoadDemoTexture("textures/forrest_ground_01_nor_gl_2k.jpg",
-                                ColorSpace::Linear)) {
-            groundMaterial->SetNormalTexture(normals);
-        }
-        if (auto arm = LoadDemoTexture("textures/forrest_ground_01_arm_2k.jpg",
-                                       ColorSpace::Linear)) {
-            groundMaterial->SetMetallicRoughnessTexture(arm);
-            groundMaterial->SetOcclusionTexture(arm);
-        }
-        groundMaterial->SetMetallic(1.0F);   // the map's .b (zero) decides
-        groundMaterial->SetRoughness(1.0F);  // the map's .g decides
-        groundMaterial->SetVector("uvScale", {10.0F, 10.0F, 1.0F, 1.0F});
+        // The ground is Poly Haven's forest ground, tiled ten times: one tile
+        // covers 3 m of the 30 m plane.
+        const auto groundMaterial =
+            MakeTexturedMaterial(meshShader, "forrest_ground_01", "2k", 10.0F);
         scene.AddMeshInstance(
             plane,
             Transform{.position = glm::vec3(0.0F, -3.0F, 0.0F),
                       .rotationDegrees = glm::vec3(0.0F),
                       .scale = glm::vec3(30.0F)},
             groundMaterial);
-        // The spheres show the two ends of the metallic-roughness model:
-        // polished gold and brushed copper metals next to glossy and matte
-        // dielectrics (base colors are linear glTF values).
+        // The spheres mix scanned materials (Poly Haven, CC0) with two plain
+        // metals as references: polished gold and brushed copper (base
+        // colors are linear glTF values).
         const auto white =
             LoadDemoTexture("textures/white.png", ColorSpace::Srgb);
         const auto flat =
             LoadDemoTexture("textures/normal_up.jpg", ColorSpace::Linear);
         const std::array sphereMaterials{
+            MakeTexturedMaterial(meshShader, "metal_plate", "1k", 1.0F),
+            MakeTexturedMaterial(meshShader, "rusty_metal_02", "1k", 1.0F),
+            MakeTexturedMaterial(meshShader, "wood_table_001", "1k", 1.0F),
+            MakeTexturedMaterial(meshShader, "red_brick_03", "1k", 2.0F),
+            MakeTexturedMaterial(meshShader, "marble_01", "1k", 1.0F),
+            MakeTexturedMaterial(meshShader, "leather_red_02", "1k", 2.0F),
             MakePlainMaterial(meshShader, white, flat,
                               {1.0F, 0.766F, 0.336F, 1.0F}, 1.0F,
                               0.2F),  // polished gold
             MakePlainMaterial(meshShader, white, flat,
                               {0.955F, 0.638F, 0.538F, 1.0F}, 1.0F,
                               0.55F),  // brushed copper
-            MakePlainMaterial(meshShader, white, flat,
-                              {0.6F, 0.05F, 0.05F, 1.0F}, 0.0F,
-                              0.15F),  // glossy red plastic
-            MakePlainMaterial(meshShader, white, flat,
-                              {0.8F, 0.8F, 0.75F, 1.0F}, 0.0F,
-                              0.9F),  // matte chalk
         };
         // Every seventh sphere glows cyan in a checker pattern, for the
         // emissive buffer to show: its color is luminance in nits, bright
@@ -705,7 +716,12 @@ int Application::InitScene(GLFWwindow& window) {
         if (glowTexture->Load("textures/checker.tga", ColorSpace::Srgb)) {
             glowMaterial->SetEmissiveTexture(glowTexture);
         }
+        // A plain checker: the flat normal map keeps the default one's
+        // embossed letters off it.
+        glowMaterial->SetNormalTexture(flat);
         glowMaterial->SetEmissiveColor({2000.0F, 8000.0F, 10000.0F});
+        constexpr auto kSphereMaterialCount =
+            static_cast<int>(std::tuple_size_v<decltype(sphereMaterials)>);
         const PerlinNoise noise(1, 10.3, 0.5, 2, 42);
         for (int row = -kGridExtentSteps; row < kGridExtentSteps; ++row) {
             const float i = static_cast<float>(row) / kGridStepsPerUnit;
@@ -722,7 +738,9 @@ int Application::InitScene(GLFWwindow& window) {
                     (row + column) % 7 == 0
                         ? glowMaterial
                         : sphereMaterials.at(static_cast<std::size_t>(
-                              ((row - column) % 4 + 4) % 4)),
+                              ((row - column) % kSphereMaterialCount +
+                               kSphereMaterialCount) %
+                              kSphereMaterialCount)),
                     RenderLayer::Opaque, 1.0F, true);
             }
         }
