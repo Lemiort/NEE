@@ -117,18 +117,43 @@ a PNG or JPEG file; the demo saves one to `screenshots/` when you press F12.
 
 ## Building
 
-Resolve dependencies and build Release:
+Resolve dependencies and build Release with an LLVM-MinGW Conan profile:
 
 ```bash
-conan install . --output-folder=build --build=missing -s build_type=Release -s compiler.cppstd=23
+conan install . --output-folder=build --build=missing -pr:a mingw
 cmake --preset conan-release -DBUILD_TESTING=ON
 cmake --build --preset conan-release
 ctest --test-dir build/build/Release -C Release --output-on-failure
 ```
 
 `conanfile.py` explicitly generates GLAD for OpenGL 4.6 core. Re-run Conan
-when updating an existing checkout so the loader matches the renderer. Use
-`-pr:a mingw` with Conan when building with a configured LLVM-MinGW profile.
+when updating an existing checkout so the loader matches the renderer.
+
+The `mingw` profile lives in `~/.conan2/profiles/mingw`; create it once:
+
+```ini
+[settings]
+os=Windows
+arch=x86_64
+compiler=clang
+compiler.version=22
+compiler.libcxx=libc++
+compiler.cppstd=23
+build_type=Release
+
+[buildenv]
+CC=<llvm-mingw>/bin/clang.exe
+CXX=<llvm-mingw>/bin/clang++.exe
+PATH=+(path)<llvm-mingw>/bin
+
+[conf]
+tools.cmake.cmaketoolchain:generator=Ninja
+```
+
+Replace `<llvm-mingw>` with your LLVM-MinGW install directory. LLVM-MinGW ships
+libc++ only, so a profile with `compiler.libcxx=libstdc++11` makes Conan
+rebuild every dependency from source, and that build fails.
+
 Run the executable from the CMake binary directory so it can find the copied
 `shaders`, `textures`, `models`, `fonts`, and `config` directories.
 
