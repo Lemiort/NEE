@@ -33,6 +33,9 @@ gtest_discover_tests(shader_include_tests)
 nee_add_test(color_space_tests ColorSpaceTests.cpp)
 gtest_discover_tests(color_space_tests)
 
+nee_add_test(photometric_units_tests PhotometricUnitsTests.cpp)
+gtest_discover_tests(photometric_units_tests)
+
 # Exercises a real worker thread and wall-clock pacing; waits are bounded.
 nee_add_test(simulation_thread_tests SimulationThreadTests.cpp)
 gtest_discover_tests(simulation_thread_tests PROPERTIES TIMEOUT 60)
