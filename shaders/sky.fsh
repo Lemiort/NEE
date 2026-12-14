@@ -2,7 +2,9 @@
 
 // The sky behind everything (see Sky.hpp). SkyRadiance in src/Sky.cpp
 // computes the same colors on the CPU, step for step: keep them in step.
-// Every color is HDR light; lengths are in kilometers.
+// Every color is luminance in nits; the sun's and moon's colors arrive
+// pre-multiplied by their illuminance in lux, black meaning the body is left
+// out; lengths are in kilometers.
 uniform mat4 inverseViewProjection;
 uniform vec3 cameraPosition;
 uniform vec2 viewportSize;

@@ -49,10 +49,13 @@ void PostProcess::DrawSky(const Camera& camera) {
     vector("glowColor", sky_.glowColor);
     number("glowExponent", sky_.glowExponent);
     vector("sunDirection", sky_.sun.direction);
-    vector("sunColor", sky_.sun.color);
+    // The bodies' light reaches the shader pre-multiplied by their
+    // illuminance: tint times lux. Zero illuminance gives black, which the
+    // shader reads as the body left out.
+    vector("sunColor", sky_.sun.color * sky_.sun.illuminance.Get());
     number("sunCosRadius", cosRadius(sky_.sun.radiusDegrees));
     vector("moonDirection", sky_.moon.direction);
-    vector("moonColor", sky_.moon.color);
+    vector("moonColor", sky_.moon.color * sky_.moon.illuminance.Get());
     number("moonCosRadius", cosRadius(sky_.moon.radiusDegrees));
     const SkyAtmosphere& air = sky_.atmosphere;
     number("planetRadius", air.planetRadiusKm);

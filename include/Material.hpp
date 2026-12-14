@@ -28,9 +28,10 @@ public:
     void SetTexture(GLuint _map, GLuint num);
     // Light the surface gives off by itself, added to the lit color whatever
     // the scene's lights are: the emissive texture times the emissive color.
-    // The texture says where the surface glows and the color how strongly.
-    // By default the texture is white and the color black, so nothing glows;
-    // a color alone makes the whole surface glow.
+    // The texture says where the surface glows and the color how strongly:
+    // each of its components is the channel's luminance in nits. By default
+    // the texture is white and the color black, so nothing glows; a color
+    // alone makes the whole surface glow.
     void SetEmissiveColor(const glm::vec3& color) { emissiveColor_ = color; }
     [[nodiscard]] const glm::vec3& GetEmissiveColor() const noexcept {
         return emissiveColor_;

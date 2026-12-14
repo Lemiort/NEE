@@ -92,6 +92,12 @@ glm::vec3 Unit(glm::vec3 v) {
     return length > 0.0F ? v / length : glm::vec3(0.0F);
 }
 
+// The light a body gives: its tint times its illuminance in lux. The sky
+// shader receives this product as the body's color uniform.
+glm::vec3 BodyLight(const SkyBody& body) {
+    return body.color * body.illuminance.Get();
+}
+
 glm::vec3 Viewer(const SkyAtmosphere& air) {
     return {0.0F, air.planetRadiusKm + std::max(air.viewerAltitudeKm, 0.001F),
             0.0F};
@@ -120,7 +126,7 @@ glm::vec3 Scatter(const SkySettings& sky, glm::vec3 ray,
             step;
         depth += density * 0.5F;
         for (int body = 0; body < 2; ++body) {
-            if (bodies[body]->color == glm::vec3(0.0F)) {
+            if (bodies[body]->illuminance.Get() == 0.0F) {
                 continue;
             }
             glm::vec3 lightDepth;
@@ -139,7 +145,7 @@ glm::vec3 Scatter(const SkySettings& sky, glm::vec3 ray,
     glm::vec3 light(0.0F);
     for (int body = 0; body < 2; ++body) {
         const float mu = glm::dot(ray, Unit(bodies[body]->direction));
-        light += bodies[body]->color *
+        light += BodyLight(*bodies[body]) *
                  ((sky.atmosphere.rayleighScattering * RayleighPhase(mu) *
                    rayleigh[body]) +
                   (sky.atmosphere.mieScattering *
@@ -151,9 +157,9 @@ glm::vec3 Scatter(const SkySettings& sky, glm::vec3 ray,
         for (const SkyBody* body : bodies) {
             const glm::vec3 toward = Unit(body->direction);
             glm::vec3 lightDepth;
-            if (body->color != glm::vec3(0.0F) &&
+            if (body->illuminance.Get() != 0.0F &&
                 LightDepth(air, origin, toward, lightDepth)) {
-                lit += body->color *
+                lit += BodyLight(*body) *
                        glm::exp(-Extinction(sky.atmosphere, lightDepth)) *
                        std::max(toward.y, 0.0F);
             }
@@ -197,12 +203,12 @@ glm::vec3 SkyRadiance(const SkySettings& sky, glm::vec3 direction) {
 glm::vec3 LightThroughSky(const SkySettings& sky, const SkyBody& body) {
     const glm::vec3 toward = Unit(body.direction);
     if (sky.model != SkyModel::Atmosphere) {
-        return toward.y >= 0.0F ? body.color : glm::vec3(0.0F);
+        return toward.y >= 0.0F ? BodyLight(body) : glm::vec3(0.0F);
     }
     const Air air(sky.atmosphere);
     glm::vec3 depth;
     if (!LightDepth(air, Viewer(sky.atmosphere), toward, depth)) {
         return glm::vec3(0.0F);
     }
-    return body.color * glm::exp(-Extinction(sky.atmosphere, depth));
+    return BodyLight(body) * glm::exp(-Extinction(sky.atmosphere, depth));
 }

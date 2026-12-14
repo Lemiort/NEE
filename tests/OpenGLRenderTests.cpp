@@ -35,6 +35,7 @@
 #include "ModelLoader.hpp"
 #include "ParticleSystem.hpp"
 #include "Pbr.hpp"
+#include "PhotometricUnits.hpp"
 #include "PostProcess.hpp"
 #include "RandomTexture.hpp"
 #include "Screenshot.hpp"
@@ -1214,7 +1215,7 @@ TEST_F(OpenGLRender, SkyBlendsToTheZenithAndShowsTheSun) {
                                    .horizon = {1.0F, 0.0F, 0.0F},
                                    .ground = {0.0F, 1.0F, 0.0F},
                                    .sun = {.direction = {0.0F, up, -1.0F},
-                                           .color = glm::vec3(4.0F),
+                                           .illuminance = 4.0_lx,
                                            .radiusDegrees = 4.0F}});
     const auto top = RenderAndRead(pipelines, queue, 4, kSize - 1);
     EXPECT_GT(Linear8(top[2]), 128);
@@ -1262,7 +1263,7 @@ TEST_F(OpenGLRender, AtmosphereDrawsWhatSkyRadianceComputes) {
     const RenderQueue queue;
     SkySettings sky{.enabled = true, .model = SkyModel::Atmosphere};
     sky.ground = {0.05F, 0.05F, 0.05F};
-    sky.sun = {.direction = {0.3F, 0.03F, -1.0F}, .color = glm::vec3(4.0F)};
+    sky.sun = {.direction = {0.3F, 0.03F, -1.0F}, .illuminance = 4.0_lx};
     pipelines.postProcess->SetSky(sky);
     const Image image = RenderAndReadAll(pipelines, queue);
     SaveImage("sky-sunset", image);
@@ -1400,7 +1401,7 @@ TEST_F(OpenGLRender, StarsShowOnlyInADarkClearSky) {
         return count;
     };
     SkySettings sky{.enabled = true, .model = SkyModel::Atmosphere};
-    sky.sun = {.direction = {0.0F, -0.5F, -1.0F}, .color = glm::vec3(20.0F)};
+    sky.sun = {.direction = {0.0F, -0.5F, -1.0F}, .illuminance = 20.0_lx};
     sky.stars = 2.0F;
     pipelines.postProcess->SetSky(sky);
     EXPECT_GT(bright(RenderAndReadAll(pipelines, queue)), 0);

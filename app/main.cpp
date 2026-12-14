@@ -569,7 +569,8 @@ int Application::InitScene(GLFWwindow& window) {
                       .scale = glm::vec3(30.0F)},
             mainMaterial);
         // Every seventh sphere glows cyan in a checker pattern, for the
-        // emissive buffer to show.
+        // emissive buffer to show. Its color is luminance in nits and keeps
+        // the demo's pre-HDR look.
         auto glowMaterial =
             std::make_shared<Material>(gsl_lite::not_null{meshShader});
         auto glowTexture = std::make_shared<Texture2D>();
@@ -750,15 +751,17 @@ void Application::DrawSkyControls() {
         sky.model = atmosphere ? SkyModel::Atmosphere : SkyModel::Gradient;
         const float height = glm::radians(skySunDegrees_);
         const glm::vec3 toward{0.0F, glm::sin(height), -glm::cos(height)};
-        // In the atmosphere the sun's light is what reaches the top of the
-        // air; the gradient sky shows its disc in a fixed warm white.
+        // The bodies' light is their tint times their illuminance in lux;
+        // the demo keeps the sun's old look: a plain white sun at 20 lux in
+        // the atmosphere, a warm white at 8 lux in the gradient sky.
         sky.sun = {.direction = toward,
-                   .color = atmosphere ? glm::vec3(20.0F)
-                                       : glm::vec3(8.0F, 7.0F, 5.5F),
+                   .color = atmosphere ? glm::vec3(1.0F)
+                                       : glm::vec3(1.0F, 0.875F, 0.6875F),
+                   .illuminance = atmosphere ? 20.0_lx : 8.0_lx,
                    .radiusDegrees = 1.0F};
         // A full moon opposite the sun.
         sky.moon = {.direction = -toward,
-                    .color = glm::vec3(atmosphere ? 1.0F : 0.6F),
+                    .illuminance = atmosphere ? 1.0_lx : 0.6_lx,
                     .radiusDegrees = 1.0F};
         sky.glowColor = glm::vec3(0.6F, 0.4F, 0.2F);
         sky.cloudColor = glm::vec3(0.3F);
