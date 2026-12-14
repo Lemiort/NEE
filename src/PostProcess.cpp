@@ -1,6 +1,7 @@
 #include "PostProcess.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/matrix.hpp>
 #include <glm/trigonometric.hpp>
@@ -48,10 +49,13 @@ void PostProcess::DrawSky(const Camera& camera) {
     vector("glowColor", sky_.glowColor);
     number("glowExponent", sky_.glowExponent);
     vector("sunDirection", sky_.sun.direction);
-    vector("sunColor", sky_.sun.color);
+    // The bodies' light reaches the shader pre-multiplied by their
+    // illuminance: tint times lux. Zero illuminance gives black, which the
+    // shader reads as the body left out.
+    vector("sunColor", sky_.sun.color * sky_.sun.illuminance.Get());
     number("sunCosRadius", cosRadius(sky_.sun.radiusDegrees));
     vector("moonDirection", sky_.moon.direction);
-    vector("moonColor", sky_.moon.color);
+    vector("moonColor", sky_.moon.color * sky_.moon.illuminance.Get());
     number("moonCosRadius", cosRadius(sky_.moon.radiusDegrees));
     const SkyAtmosphere& air = sky_.atmosphere;
     number("planetRadius", air.planetRadiusKm);
@@ -71,6 +75,10 @@ void PostProcess::DrawSky(const Camera& camera) {
     number("horizonGlowHeight", sky_.horizonGlowHeight);
     vector("cloudColor", sky_.cloudColor);
     number("cloudCover", sky_.cloudCover);
+    // The sky's HDR light is pre-exposed by the camera, like the light and
+    // emissive shaders' are, so it stays inside the half-float target.
+    number("exposureScale",
+           std::pow(2.0F, -camera.GetExposure().ev100));
     fullscreenVertexArray_.Bind();
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glDepthFunc(GL_LESS);

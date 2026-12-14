@@ -10,8 +10,8 @@ This file contains short, actionable instructions for AI coding agents working o
 ## Build
 
 ```bash
-# Resolve dependencies with Conan (build missing binaries)
-conan install . --output-folder=build --build=missing -s build_type=Release -s compiler.cppstd=23
+# Resolve dependencies with Conan (build missing binaries) using the mingw profile
+conan install . --output-folder=build --build=missing -pr:a mingw
 
 # Configure once with the Conan-generated preset (Ninja, Release)
 cmake --preset conan-release -DBUILD_TESTING=ON
@@ -38,7 +38,7 @@ ctest --test-dir build/build/Release --output-on-failure
 
 ## Common Pitfalls
 
-- **Missing Conan profile**: Ensure a default profile exists (`~/.conan2/profiles/default`).
+- **Wrong Conan profile**: always pass `-pr:a mingw` (`~/.conan2/profiles/mingw`: LLVM-MinGW clang 22, `compiler.libcxx=libc++`, C++23, Release). The `default` profile says `libstdc++11`, which LLVM-MinGW does not ship, so Conan finds no cached binaries, rebuilds dependencies from source and fails (draco first).
 - **CMake cache**: Delete `build/` folder if you encounter stale configuration.
 - **Duplicate preset `conan-release`**: `CMakeUserPresets.json` (git-ignored, written by `conan install`) includes the presets of every Conan output folder, and they all use that name. Remove the extra `include` entry (e.g. `build/vulkan/...`) or skip presets and run `cmake --build build/build/Release` on an already configured tree.
 

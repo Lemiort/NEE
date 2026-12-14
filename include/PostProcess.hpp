@@ -12,14 +12,17 @@
 #include "Sky.hpp"
 #include "VertexArray.hpp"
 
-// How the HDR light of a frame becomes screen colors: multiplied by
-// `exposure`, then compressed by the operator. None only clamps to 1, which
-// with an exposure of 1 is how frames looked before HDR.
+// How the HDR light of a frame becomes screen colors: scaled by 2^`exposure`,
+// then compressed by the operator. None only clamps to 1, which with an
+// exposure correction of 0 is how frames looked before HDR.
 enum class ToneMapOperator { None, Reinhard, Aces };
 
 struct ToneMapping {
     ToneMapOperator op{ToneMapOperator::None};
-    float exposure{1.0F};
+    // The exposure correction in stops, on top of the camera's exposure: the
+    // frame's light is scaled by 2^exposure before tone mapping. 0 leaves the
+    // camera's exposure as the pipelines pre-exposed it.
+    float exposure{0.0F};
 };
 
 struct PostProcessResources {

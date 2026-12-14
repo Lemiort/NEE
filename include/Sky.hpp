@@ -3,10 +3,14 @@
 
 #include <glm/ext/vector_float3.hpp>
 
+#include "PhotometricUnits.hpp"
+
 // The sky PostProcess::SetSky draws wherever no surface covers the
-// screen, behind transparent meshes and particles. Colors are HDR light, like
-// emissive colors, so a sun brighter than 1 blooms. The engine has no clock:
-// the application moves the sun and moon and sets the rest.
+// screen, behind transparent meshes and particles. Its colors are luminance
+// in nits and the sun's and moon's light is illuminance in lux, the engine's
+// photometric units; like every other HDR light the sky is pre-exposed by
+// the camera, so a bright sun blooms. The engine has no clock: the
+// application moves the sun and moon and sets the rest.
 
 // How the sky's color is found.
 enum class SkyModel {
@@ -19,14 +23,17 @@ enum class SkyModel {
     Atmosphere,
 };
 
-// The sun or the moon. Black (the default) leaves it out.
+// The sun or the moon. An illuminance of 0 (the default) leaves it out.
 struct SkyBody {
     // Toward it from the viewer; need not be unit length.
     glm::vec3 direction{0.0F, 1.0F, 0.0F};
-    // The light it gives: in the atmosphere model the light reaching the top
-    // of the air, which also lights its disc as seen through the air; in the
-    // gradient model the color of its disc.
-    glm::vec3 color{0.0F};
+    // Its tint: a multiplier on its illuminance, like a light's color, white
+    // by default.
+    glm::vec3 color{1.0F};
+    // The light it gives, in lux: in the atmosphere model the illuminance
+    // reaching the top of the air, which also lights its disc as seen through
+    // the air; in the gradient model the illuminance of its disc.
+    Illuminance illuminance{};
     float radiusDegrees{0.5F};
 };
 
@@ -58,7 +65,8 @@ struct SkySettings {
 
     // The gradient model: straight up, at the horizon, and the glow around
     // the sun, `glowColor` toward it and fading as
-    // pow(cos(angle), glowExponent).
+    // pow(cos(angle), glowExponent). All the colors here are luminance in
+    // nits.
     glm::vec3 zenith{0.2F, 0.4F, 0.8F};
     glm::vec3 horizon{0.6F, 0.7F, 0.85F};
     glm::vec3 glowColor{0.0F};
@@ -72,28 +80,28 @@ struct SkySettings {
     SkyBody moon;
     SkyAtmosphere atmosphere;
 
-    // Added in both models. Stars: how bright they are (0: none); they fade
-    // out where the sky is bright. A glow over the horizon all around, such
-    // as a city's light, fading to 1/e above and below it at the height whose
-    // sine is horizonGlowHeight.
+    // Added in both models. Stars: how bright they are in nits (0: none);
+    // they fade out where the sky is bright. A glow over the horizon all
+    // around, such as a city's light, in nits, fading to 1/e above and below
+    // it at the height whose sine is horizonGlowHeight.
     float stars{0.0F};
     glm::vec3 horizonGlow{0.0F};
     float horizonGlowHeight{0.1F};
-    // Clouds over everything: the sky turns `cloudColor` by `cloudCover`
-    // (0 to 1), and the discs and stars fade by as much.
+    // Clouds over everything: the sky turns `cloudColor` (nits) by
+    // `cloudCover` (0 to 1), and the discs and stars fade by as much.
     glm::vec3 cloudColor{0.5F};
     float cloudCover{0.0F};
 };
 
 // The sky's color in a direction from the viewer, as the pipeline draws it,
 // without the discs of the sun and moon and without stars: for lighting a
-// scene by its sky.
+// scene by its sky. Luminance in nits.
 [[nodiscard]] glm::vec3 SkyRadiance(const SkySettings& sky,
                                     glm::vec3 direction);
 
-// The light of the sun or moon that reaches the viewer: its color dimmed and
-// reddened by the air in the atmosphere model, black when the planet hides
-// it. Clouds are left out.
+// The light of the sun or moon that reaches the viewer, as illuminance in
+// lux: its tint times its illuminance, dimmed and reddened by the air in the
+// atmosphere model, black when the planet hides it. Clouds are left out.
 [[nodiscard]] glm::vec3 LightThroughSky(const SkySettings& sky,
                                         const SkyBody& body);
 

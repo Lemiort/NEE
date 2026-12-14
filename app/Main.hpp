@@ -23,7 +23,6 @@
 #include "RenderQueue.hpp"
 #include "Scene.hpp"
 #include "SimulationThread.hpp"
-#include "Skybox.hpp"
 #include "SnapshotBuffer.hpp"
 #include "Text2D.hpp"
 #include "TextRenderer.hpp"
@@ -102,7 +101,7 @@ private:
     RenderMode renderMode = RenderMode::DeferredShading;
     bool initialized = false;
 
-    std::shared_ptr<Shader> meshShader, skyboxShader, textShader, debugShader;
+    std::shared_ptr<Shader> meshShader, textShader, debugShader;
     std::shared_ptr<Shader> DSGeometryPassShader, DSPointLightShader;
     std::shared_ptr<Shader> DSDirectionalLightShader, DSSpotLightShader,
         DSStencilPassShader;

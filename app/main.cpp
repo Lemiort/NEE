@@ -47,6 +47,20 @@ constexpr double kAnimationYawAmplitudeDegrees = 30.0;
 // interpolates between its steps.
 constexpr double kSimulationStepsPerSecond = 20.0;
 
+// The demo scene's photometric values: a sun of daylight lux, lamps of real
+// lumen output, and the faint light of a full moon.
+constexpr Illuminance kSunlight = 100000.0_lx;
+constexpr Illuminance kMoonlight = 0.2_lx;
+constexpr LuminousPower kRoomLamp = 800.0_lm;
+constexpr LuminousPower kAccentLamp = 100.0_lm;
+
+// Toward the sun or moon at a height in degrees: the demo's sky convention,
+// -Z the direction the viewer faces by default.
+glm::vec3 SunDirection(float heightDegrees) {
+    const float height = glm::radians(heightDegrees);
+    return {0.0F, glm::sin(height), -glm::cos(height)};
+}
+
 struct ShaderStageSource {
     std::filesystem::path path;
     ShaderType type;
@@ -520,35 +534,38 @@ int Application::InitScene(GLFWwindow& window) {
         }
     }
 
-    // skybox shader
-    {
-        InitRender(window, "Skybox shader loading...");
-
-        skyboxShader =
-            CreateShader({{"shaders/skybox.vsh", ShaderType::Vertex},
-                          {"shaders/skybox.fsh", ShaderType::Fragment}});
-    }
-
-    // The viewer faces -Z by default, so the front image belongs on -Z.
-    scene.SetSkybox(SkyBox(gsl_lite::not_null{skyboxShader}, "textures",
-                           "sp3right.tga", "sp3left.tga", "sp3top.tga",
-                           "sp3bot.tga", "sp3back.tga", "sp3front.tga"));
+    // The demo's sky is the procedural sky set up below, in photometric
+    // units: the LDR cubemap skybox is retired, and it would have drawn
+    // over the atmosphere sky anyway.
     // setup lights and unit vectors
     {
         InitRender(window, "Init lights...");
-        scene.AddDirectionalLight(DirectionalLight(-1.5F, -1.0F,
-                                                   -1.5F,  // direction
-                                                   0.1F, 0.1F, 0.1F));
+        // The demo is a daylight scene in the engine's photometric units:
+        // the sun is a directional light of daylight lux travelling away
+        // from the procedural sky's sun, the lamps quote their lumen output,
+        // and the camera exposes for sunny daylight below.
+        const glm::vec3 towardSun = SunDirection(skySunDegrees_);
+        scene.AddDirectionalLight(DirectionalLight(-towardSun.x, -towardSun.y,
+                                                   -towardSun.z,  // direction
+                                                   1.0F, 1.0F, 1.0F,  // tint
+                                                   kSunlight));      // illuminance
+        // An 800 lumen lamp is 63.66 candela spread over the whole sphere.
         scene.AddPointLight(PointLight(0, 1, -0.2,     // position
-                                       1.0, 1.0, 1.0,  // color
-                                       1.0));
+                                       1.0, 1.0, 1.0,  // tint
+                                       IntensityFromPower(kRoomLamp)));
         scene.AddPointLight(PointLight(1.5, 0.4, 0.0,   // position
-                                       0.3, 0.3, 1.0,   // color
-                                       1.1));           // power
+                                       0.3, 0.3, 1.0,   // tint
+                                       IntensityFromPower(kAccentLamp)));
+        // A spotlight is a directional fixture, spec'd in candela in its
+        // beam rather than lumens over the whole sphere.
         scene.AddSpotLight(SpotLight(1.5F, 0.0F, 0.5F,  // target
-                                     1.0F, 0.4F, 0.4F,  // color
+                                     1.0F, 0.4F, 0.4F,  // tint
                                      0.0F, 1.0F, 0.0F,  // position
-                                     35.0F));           // cutoff in degrees
+                                     35.0F,             // cutoff in degrees
+                                     1000.0_cd));       // intensity
+        // The camera exposes the scene for sunny daylight, EV100 14; the
+        // tone mapping controls fine-tune from there.
+        pGameCamera.SetExposure(Exposure(14.0F));
     }
 
     // other
@@ -564,14 +581,15 @@ int Application::InitScene(GLFWwindow& window) {
                       .scale = glm::vec3(30.0F)},
             mainMaterial);
         // Every seventh sphere glows cyan in a checker pattern, for the
-        // emissive buffer to show.
+        // emissive buffer to show: its color is luminance in nits, bright
+        // LEDs that still read against the daylight exposure.
         auto glowMaterial =
             std::make_shared<Material>(gsl_lite::not_null{meshShader});
         auto glowTexture = std::make_shared<Texture2D>();
         if (glowTexture->Load("textures/checker.tga", ColorSpace::Srgb)) {
             glowMaterial->SetEmissiveTexture(glowTexture);
         }
-        glowMaterial->SetEmissiveColor({0.2F, 0.8F, 1.0F});
+        glowMaterial->SetEmissiveColor({2000.0F, 8000.0F, 10000.0F});
         const PerlinNoise noise(1, 10.3, 0.5, 2, 42);
         for (int row = -kGridExtentSteps; row < kGridExtentSteps; ++row) {
             const float i = static_cast<float>(row) / kGridStepsPerUnit;
@@ -631,6 +649,26 @@ int Application::InitScene(GLFWwindow& window) {
             {{"shaders/sky.vsh", ShaderType::Vertex},
              {"shaders/sky.fsh", ShaderType::Fragment}})},
     });
+    // A 100,000 lux sun, pre-exposed by the camera, still overflows a plain
+    // clamp, so the demo tone maps with ACES.
+    postProcess->SetToneMapping(ToneMapping{.op = ToneMapOperator::Aces});
+    // The procedural sky is the scene's sky: an atmosphere model lit by a
+    // 100,000 lux sun at the demo's default height, with a full moon of
+    // 0.2 lux opposite it.
+    {
+        SkySettings sky;
+        sky.enabled = true;
+        sky.model = SkyModel::Atmosphere;
+        const glm::vec3 toward = SunDirection(skySunDegrees_);
+        sky.sun = {.direction = toward,
+                   .color = glm::vec3(1.0F),
+                   .illuminance = kSunlight,
+                   .radiusDegrees = 1.0F};
+        sky.moon = {.direction = -toward,
+                    .illuminance = kMoonlight,
+                    .radiusDegrees = 1.0F};
+        postProcess->SetSky(sky);
+    }
     deferredPipeline =
         std::make_unique<DeferredPipeline>(DeferredPipelineResources{
             .gBuffer = gsl_lite::not_null{gBuffer1},
@@ -708,8 +746,13 @@ void Application::DrawToneMappingControls() {
     int selected = static_cast<int>(toneMapping.op);
     bool changed = ImGui::Combo("Operator", &selected, kOperators.data(),
                                 static_cast<int>(kOperators.size()));
-    changed |= ImGui::SliderFloat("Exposure", &toneMapping.exposure, 0.1F, 8.0F,
-                                  "%.2f", ImGuiSliderFlags_Logarithmic);
+    // The correction rides on the camera's EV100 14 daylight exposure: the
+    // positive stops bring the lamps (about +8 at a metre) and the moonlit
+    // scene (about +16) up from their dimness below the sun, the negative
+    // ones let the daylight scene be pushed down into dusk.
+    changed |=
+        ImGui::SliderFloat("Exposure correction (EV)", &toneMapping.exposure,
+                           -8.0F, 16.0F, "%+.2f");
     if (changed) {
         toneMapping.op = static_cast<ToneMapOperator>(selected);
         postProcess->SetToneMapping(toneMapping);
@@ -728,8 +771,6 @@ void Application::DrawToneMappingControls() {
 }
 
 void Application::DrawSkyControls() {
-    // The procedural sky shows where the cubemap skybox does not cover the
-    // screen; turn the skybox off in the scene to see all of it.
     ImGui::SeparatorText("Sky");
     SkySettings sky = postProcess->GetSky();
     bool changed = ImGui::Checkbox("Procedural sky", &sky.enabled);
@@ -743,21 +784,29 @@ void Application::DrawSkyControls() {
         ImGui::SliderFloat("Clouds", &sky.cloudCover, 0.0F, 1.0F, "%.2f");
     if (changed) {
         sky.model = atmosphere ? SkyModel::Atmosphere : SkyModel::Gradient;
-        const float height = glm::radians(skySunDegrees_);
-        const glm::vec3 toward{0.0F, glm::sin(height), -glm::cos(height)};
-        // In the atmosphere the sun's light is what reaches the top of the
-        // air; the gradient sky shows its disc in a fixed warm white.
+        const glm::vec3 toward = SunDirection(skySunDegrees_);
+        // The bodies' light is their tint times their illuminance in lux:
+        // the sun is the same daylight sun the scene's directional light
+        // casts, the full moon its faint 0.2 lux. The gradient sky's
+        // background is styled in nits and ignores the sun's lux; only its
+        // disc takes it.
         sky.sun = {.direction = toward,
-                   .color = atmosphere ? glm::vec3(20.0F)
-                                       : glm::vec3(8.0F, 7.0F, 5.5F),
+                   .color = atmosphere ? glm::vec3(1.0F)
+                                       : glm::vec3(1.0F, 0.875F, 0.6875F),
+                   .illuminance = kSunlight,
                    .radiusDegrees = 1.0F};
         // A full moon opposite the sun.
         sky.moon = {.direction = -toward,
-                    .color = glm::vec3(atmosphere ? 1.0F : 0.6F),
+                    .illuminance = kMoonlight,
                     .radiusDegrees = 1.0F};
         sky.glowColor = glm::vec3(0.6F, 0.4F, 0.2F);
         sky.cloudColor = glm::vec3(0.3F);
         postProcess->SetSky(sky);
+        // The scene's sun follows the sky's sun: same direction, same lux.
+        if (const auto lights = scene.GetDirectionalLights();
+            !lights.empty()) {
+            lights.front().SetDirection(-toward);
+        }
     }
 }
 

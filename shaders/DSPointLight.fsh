@@ -13,7 +13,8 @@ in vec4 screenSpacePos;//позиция точки в экранных коор�
 
 
 uniform  float pointLightIntensity;//интенсивность
-uniform mat4 pointLightColor;//цвет
+uniform vec3 pointLightColor;//цвет
+uniform float exposureScale;//предэкспозиция камеры, 2^(-EV100)
 uniform vec3 s_vPointLightPos;//позиция света
 
 
@@ -48,7 +49,7 @@ vec2 CalcTexCoord()//считаем позицию света на текуст�
 }
 
 
-vec4 CalcPointLight(mat4 lightColor)
+vec4 CalcPointLight(vec3 lightColor)
 {
 
 	vec2 screenPosUV = CalcTexCoord();
@@ -73,9 +74,9 @@ vec4 CalcPointLight(mat4 lightColor)
 		
 		//vec4 result =texture(gSampler8, screenPosUV);
 		vec4 result;
-		result=pointLightIntensity*lightColor*(diffuse_intensity*texture(gSampler5, screenPosUV)+spec_intensity*texture(gSampler8, screenPosUV));
+		result=vec4(lightColor*pointLightIntensity, 0.0)*(diffuse_intensity*texture(gSampler5, screenPosUV)+spec_intensity*texture(gSampler8, screenPosUV));
 
-		return result / attenuation;
+		return (result * exposureScale) / attenuation;
 	}
 }
 

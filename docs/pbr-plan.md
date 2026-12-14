@@ -6,12 +6,13 @@ It consolidates the original proposal and the recovered history of the
 agent transcripts, commit messages, PR bodies) were absorbed into this
 document and then deleted on 14 December 2026; nothing here depends on them.
 
-**Status, 14 December 2026.** Steps 1–3 are code-complete, **verified (each
-builds clean and passes its full test suite: 102/102, 107/107, 123/123)**,
-**pushed, with PRs open in stack order** (#77, #78, #79 — step 1's PR carries
-the planning docs; a separate docs PR was closed as unnecessary). Steps 4–8
-have not been started. Nothing on screen changes until step 5. The immediate
-next action is review and merge of the stack — see _Resume checklist_ at the end.
+**Status, 14 December 2026.** Steps 1–3 are **merged into `master`**: the
+stacked PRs #77, #78 and #79 merged in order, and the tail PR #80 brought
+steps 2–3 onto the default branch. Step 4 continues on
+`engine-photometric-units`: **t10–t12 are done** (build clean, 132/132
+tests pass). Steps 5–8 have not been started. Nothing on screen changes
+until step 5. The immediate next action is task t13 — see _Resume checklist_
+at the end.
 
 ## Goal
 
@@ -21,10 +22,10 @@ deferred and the forward pipeline.
 
 ## Status at a glance
 
-- [x] **Step 1** — one HDR frame path for both pipelines _(code done, build + 102/102 tests pass; PR #77)_
-- [x] **Step 2** — linear color: sRGB textures, sRGB-encoded final pass _(code done, build + 107/107 tests pass; PR #78)_
-- [x] **Step 3** — shader `#include` support + CPU/GLSL PBR BRDF reference _(code done, build + 123/123 tests pass; PR #79)_
-- [ ] **Step 4** — physical units and camera exposure
+- [x] **Step 1** — one HDR frame path for both pipelines _(merged 14 December 2026; PR #77)_
+- [x] **Step 2** — linear color: sRGB textures, sRGB-encoded final pass _(merged 14 December 2026; PR #78, onto `master` via #80)_
+- [x] **Step 3** — shader `#include` support + CPU/GLSL PBR BRDF reference _(merged 14 December 2026; PR #79, onto `master` via #80)_
+- [ ] **Step 4** — physical units and camera exposure _(t10–t12 done on `engine-photometric-units`, 132/132 tests pass)_
 - [ ] **Step 5** — the PBR switch _(the first visible change)_
 - [ ] **Step 6** — ambient light from the sky
 - [ ] **Step 7** — materials loaded from model files
@@ -100,22 +101,24 @@ Branch `engine-pbr-reference`. Tasks t7–t9.
 
 ## Where everything lives
 
-Branch stack — pushed 14 December 2026; PRs open in stack order. The stack is
-linear on top of `origin/master`, and the docs commits ride inside it, so step
-1's PR carries them:
+The step 1–3 stack merged into `master` on 14 December 2026: PRs #77, #78
+and #79 in order, then tail PR #80 (the docs ride inside step 1's PR). Step 4
+continues on a new branch cut from `origin/master`:
 
 ```text
-origin/master (0daf97b)
-   └─ engine-hdr-frame-path    step 1 + the docs commits    PR #77 → master
-        └─ engine-linear-color    step 2                     PR #78 → step 1
-             └─ engine-pbr-reference    step 3               PR #79 → step 2
+origin/master (26bff34, steps 1–3 merged)
+   └─ engine-photometric-units    step 4 (t10–t12 done)    PR pending
 ```
 
 - A docs-only PR (#76) was opened first and closed the same day: the docs ride
   with step 1's PR instead.
-
-- `engine-pbr-reference` is checked out in the worktree `C:\Users\lemio.BEHEMOTH\Projects\NEE-pbr`.
-- The local `master` branch is 27 commits behind `origin/master`. Base everything on `origin/master` (`0daf97b`), not local `master`.
+- The local `master` branch is 1 commit ahead of `origin/master` (unpushed
+  `928cf0e` "Disable flat skybox"); the step 4 branch is based on
+  `origin/master` (`26bff34`), not local `master`.
+- The stale-branch and worktree sweep of 14 December 2026 removed all merged
+  branches and worktrees; `vulkan-backend` (recent WIP with an unpushed
+  commit) and the branches of open PRs #49 and #53 were kept. WIP from two
+  removed `agents/*` worktrees is backed up under `.git/wip-backup-worktrees/`.
 - The `app/main.cpp` skybox loose end was resolved by reverting: the file matches HEAD and the skybox call is active.
 
 ## How the work is done (the recipe that worked)
@@ -130,11 +133,40 @@ origin/master (0daf97b)
 
 ### Step 4 — physical units and exposure
 
-- [ ] **t10** `include/PhotometricUnits.hpp`: strong types with user-defined literals — `LuminousPower` (`_lm`), `LuminousIntensity` (`_cd`), `Illuminance` (`_lx`), `Luminance` (`_nit`), `Exposure` (EV100 / aperture / shutter / ISO) — and conversions. Hand-written, not mp-units. Tests: 800 lm = 63.66 cd, lux ↔ foot-candles, EV100 ↔ aperture/shutter/ISO round trips.
-- [ ] **t11** Lights and camera: point/spot lights store candela, directional lux; light colors become `vec3` uniforms instead of the `mat4` scale matrix; the camera holds an `Exposure`; light, emissive and sky shaders **pre-expose** (sunlit values overflow the half-float target otherwise); the tone-mapping exposure setting becomes EV compensation.
-- [ ] **t12** Sky and materials: the sky takes the sun's illuminance in lux and outputs luminance in nits; `Material::SetEmissive` takes nits.
-- [ ] **t13** Demo and Mechapunk move to physical values (a lamp of 800 lm, the sun at ~100,000 lx, EV100 ≈ 14 for daylight). ⚠️ Needs the matching Mechapunk change.
-- [ ] GL tests: a surface lit by a light of known intensity at a known distance shows the expected pre-exposed value; the sun-lit sky stays finite in the half-float target.
+- [x] **t10** `include/PhotometricUnits.hpp`: strong types with user-defined literals — `LuminousPower` (`_lm`), `LuminousIntensity` (`_cd`), `Illuminance` (`_lx`), `Luminance` (`_nit`), `Exposure` (EV100 / aperture / shutter / ISO) — and conversions. Hand-written, not mp-units. Tests: 800 lm = 63.66 cd, lux ↔ foot-candles, EV100 ↔ aperture/shutter/ISO round trips.
+      _(Done 14 December 2026 on `engine-photometric-units`, commit `c431c50`; 8/8 new tests, 131/131 total. Note for later tasks: a numeric literal followed by a dot lexes as one pp-number, so member access on a literal needs parentheses — `(800.0_lm).Get()`, not `800.0_lm.Get()`.)_
+- [x] **t11** Lights and camera: point/spot lights store candela, directional lux; light colors become `vec3` uniforms instead of the `mat4` scale matrix; the camera holds an `Exposure`; light, emissive and sky shaders **pre-expose** (sunlit values overflow the half-float target otherwise); the tone-mapping exposure setting becomes EV compensation.
+      _(Done 14 December 2026 on `engine-photometric-units`, commit `ee41e37`; 131/131 tests. Lights keep their RGB tint as a multiplier and
+      gain a photometric intensity — point and spot in candela, directional in lux — and `radius_` is recomputed from it for the deferred
+      stencil volume. Light color uniforms are `vec3` now, with new intensity uniforms in both pipelines. The camera's `Exposure` (EV100,
+      default 0) drives `2^(-EV100)`, which pre-exposes the forward light sum, each deferred light, the geometry-pass emissive term and the
+      sky, keeping sunlit values inside the half-float target. `ToneMapping.exposure` is an EV correction in stops (default 0, factor 1, so
+      nothing changes visually yet); the tonemap shader scales by `2^exposure`, so the net factor on radiance is `2^(EVcorr - EV100)`. The
+      demo keeps its pre-HDR look — tints unchanged, lights quoted at 1.0 cd / 1.0 lx, the exposure slider now spans -4..+4 EV. The exposure
+      test was rewritten in EV semantics; `ToneMappingOperatorsCompressLight` needed no change because the new default factor `2^0` equals
+      the old linear `1.0`. Mechapunk pins the submodule at `a746b89`, so it is unaffected until the bump; coordinate that with t13.)_
+- [x] **t12** Sky and materials: the sky takes the sun's illuminance in lux and outputs luminance in nits; `Material::SetEmissive` takes nits.
+      _(Done 14 December 2026 on `engine-photometric-units`, commit `200d7fe`; 132/132 tests. `SkyBody` follows the t11 light pattern: `color` becomes a
+      white tint by default and a new `Illuminance illuminance` (lux) carries the light — 0 leaves the body out. `PostProcess::DrawSky` uploads tint ×
+      illuminance pre-multiplied, so `sky.fsh`'s math is unchanged and its CPU twin `src/Sky.cpp` stays in step through a new `BodyLight` helper.
+      `SkyRadiance` is documented as luminance in nits and `LightThroughSky` as illuminance in lux; the gradient colors, stars, cloud color and horizon
+      glow are nits now, values unchanged. `Material::SetEmissiveColor` keeps its `vec3` signature with components documented as nits — the rename to
+      `SetEmissive` rides with step 5. The demo keeps its pre-HDR look: sun 20 lx (atmosphere) / 8 lx warm white (gradient), moon 1 lx / 0.6 lx. New test
+      `Sky.RealSunlightLevelsMakeRealSkyBrightness`: a 100,000 lx sun makes a zenith of thousands of nits and still lights the ground with tens of
+      thousands of lux. The tests' helper `Luminance` was renamed `LuminanceOf` to avoid clashing with the `Luminance` type from `PhotometricUnits.hpp`.)_
+- [x] **t13** Demo and Mechapunk move to physical values (a lamp of 800 lm, the sun at ~100,000 lx, EV100 ≈ 14 for daylight). ⚠️ Needs the matching Mechapunk change.
+      _(Done 14 December 2026 on `engine-photometric-units`, commit `4360cec`, 132/132 tests — the demo half; the Mechapunk half is prepared but not applied, see the
+      resume checklist. The demo is a daylight scene now: the sun is a directional light of 100,000 lx travelling away from the sky sun — both placed by
+      `SunDirection(skySunDegrees_)`, and the sun-height slider now steers the scene light too — the lamps quote lumens through `IntensityFromPower` (800 lm room,
+      100 lm accent), the spot 1000 cd in its beam, the glowing spheres are LED nits, the camera exposes at EV100 14, and the scene tone maps with ACES because a
+      plain clamp overflows. The LDR cubemap skybox is retired — it drew over the atmosphere sky anyway — and the exposure correction slider widens to -8..+16 EV
+      so the lamps (≈ +8 at a metre) and a moonlit scene (≈ +16) can be opened up from the daylight exposure.)_
+- [x] GL tests: a surface lit by a light of known intensity at a known distance shows the expected pre-exposed value; the sun-lit sky stays finite in the half-float target.
+      _(Done 14 December 2026 on `engine-photometric-units`, commit `9277e31`; 134/134 tests. `PointLightAtKnownDistanceShowsTheExpectedPreExposedValue` puts a 4 cd white point
+      light on the cube's face normal, with known solids standing in for the material's textures (white diffuse, flat normal map, black specular), and compares the half-float light
+      target's center pixel against a CPU twin of `DSPointLight.fsh` pre-exposed at EV100 1 — at one metre and two metres, pinning both the absolute value and the quartered ratio.
+      `SunlitSkyStaysFiniteInTheHalfFloatTarget` renders the demo's daylight sky — Atmosphere model, a 100,000 lx sun, EV100 14 — over an empty scene and asserts every texel of the
+      light texture is finite and one is positive: unpre-exposed, the disc's 100,000 nits would overflow the half float. With this bullet, step 4 is complete.)_
 
 ### Step 5 — the PBR switch (one coordinated change; the visible payoff)
 
@@ -171,11 +203,20 @@ Done together, because any one alone leaves a renderer that doesn't work.
 
 ## Resume checklist — do these first
 
-- [x] Build and test each branch of the stack in order — done 14 December 2026: all three build clean, 102/102, 107/107 and 123/123 tests pass (step 3 ran in the `NEE-pbr` worktree).
+- [x] Build and test each branch of the stack in order — done 14 December 2026: all three build clean, 102/102, 107/107 and 123/123 tests pass.
 - [x] Resolve the `app/main.cpp` skybox loose end — resolved by revert; the file matches HEAD and the skybox call is active.
 - [x] Back up the work — pushed 14 December 2026 (the no-push hold was lifted by the user).
 - [x] Open the PRs in stack order — #77 (step 1, base `master`, carries the docs), #78 (step 2), #79 (step 3). The separate docs PR #76 was closed the same day: the docs ride with step 1.
-- [ ] Start step 4 with task t10 using the recipe above (after the stack merges).
+- [x] Merge the stack — #77, #78, #79 merged in order, tail PR #80 onto `master`; CI green (Build `49275285655`, Lint `49275285553`).
+- [x] Clean up branches and worktrees — 42 stale branches deleted, all worktrees removed, `vulkan-backend` kept per the user's decision.
+- [x] Start step 4 with task t10 — done on `engine-photometric-units` (commit `c431c50`, 131/131 tests).
+- [x] Task t11 (lights and camera in physical units) — done (commits `ee41e37` and docs `5c29db0`, 131/131 tests).
+- [x] Task t12 (sky and emissive in lux/nits) — done (code commit `200d7fe`, 132/132 tests).
+- [x] Task t13, demo half (physical values, ACES, atmosphere sky) — done (commit `4360cec`, 132/132 tests).
+- [x] GL tests bullet — done (commit `9277e31`, 134/134 tests); step 4 is complete, the branch is pushed and PR #81 is open against `master`.
+- [ ] Mechapunk submodule bump — prepared, not applied. Push the NEE branch first; the bump breaks `app/CityLights.cpp`, `app/GameRenderer.cpp`
+      and `app/BuildingLab.cpp`: `DirectionalLight` and `SpotLight` gain an intensity argument, `PointLight` takes `LuminousIntensity` with no implicit
+      float conversion, and `kExposure = 1.0F` silently doubles once the tonemap shader switched to `pow(2, exposure)`.
 
 ## Source material
 

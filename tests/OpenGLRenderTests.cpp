@@ -35,6 +35,7 @@
 #include "ModelLoader.hpp"
 #include "ParticleSystem.hpp"
 #include "Pbr.hpp"
+#include "PhotometricUnits.hpp"
 #include "PostProcess.hpp"
 #include "RandomTexture.hpp"
 #include "Screenshot.hpp"
@@ -1111,8 +1112,9 @@ void main() {
 }
 
 TEST_F(OpenGLRender, LightAboveOneSurvivesUntilToneMapping) {
-    // An emissive color of 2 is stored as 2. Halving the exposure brings it
-    // back to full brightness instead of the half a clamped target gives.
+    // An emissive color of 2 is stored as 2. An EV correction of -1 stop
+    // (factor 1/2) brings it back to full brightness instead of the half a
+    // clamped target gives.
     Pipelines pipelines = MakePipelines();
     const auto bright =
         std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
@@ -1127,14 +1129,14 @@ TEST_F(OpenGLRender, LightAboveOneSurvivesUntilToneMapping) {
 
     EXPECT_EQ(pipelines.postProcess->GetToneMapping().op,
               ToneMapOperator::None);
-    EXPECT_EQ(pipelines.postProcess->GetToneMapping().exposure, 1.0F);
+    EXPECT_EQ(pipelines.postProcess->GetToneMapping().exposure, 0.0F);
     const auto clamped = RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
     EXPECT_EQ(clamped[0], 255);
     EXPECT_EQ(clamped[1], 255);
     EXPECT_EQ(clamped[2], 0);
 
     pipelines.postProcess->SetToneMapping(
-        {.op = ToneMapOperator::None, .exposure = 0.5F});
+        {.op = ToneMapOperator::None, .exposure = -1.0F});
     const auto exposed = RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
     EXPECT_EQ(exposed[0], 255);
     EXPECT_NEAR(Linear8(exposed[1]), 128, 1);
@@ -1213,7 +1215,7 @@ TEST_F(OpenGLRender, SkyBlendsToTheZenithAndShowsTheSun) {
                                    .horizon = {1.0F, 0.0F, 0.0F},
                                    .ground = {0.0F, 1.0F, 0.0F},
                                    .sun = {.direction = {0.0F, up, -1.0F},
-                                           .color = glm::vec3(4.0F),
+                                           .illuminance = 4.0_lx,
                                            .radiusDegrees = 4.0F}});
     const auto top = RenderAndRead(pipelines, queue, 4, kSize - 1);
     EXPECT_GT(Linear8(top[2]), 128);
@@ -1261,7 +1263,7 @@ TEST_F(OpenGLRender, AtmosphereDrawsWhatSkyRadianceComputes) {
     const RenderQueue queue;
     SkySettings sky{.enabled = true, .model = SkyModel::Atmosphere};
     sky.ground = {0.05F, 0.05F, 0.05F};
-    sky.sun = {.direction = {0.3F, 0.03F, -1.0F}, .color = glm::vec3(4.0F)};
+    sky.sun = {.direction = {0.3F, 0.03F, -1.0F}, .illuminance = 4.0_lx};
     pipelines.postProcess->SetSky(sky);
     const Image image = RenderAndReadAll(pipelines, queue);
     SaveImage("sky-sunset", image);
@@ -1399,7 +1401,7 @@ TEST_F(OpenGLRender, StarsShowOnlyInADarkClearSky) {
         return count;
     };
     SkySettings sky{.enabled = true, .model = SkyModel::Atmosphere};
-    sky.sun = {.direction = {0.0F, -0.5F, -1.0F}, .color = glm::vec3(20.0F)};
+    sky.sun = {.direction = {0.0F, -0.5F, -1.0F}, .illuminance = 20.0_lx};
     sky.stars = 2.0F;
     pipelines.postProcess->SetSky(sky);
     EXPECT_GT(bright(RenderAndReadAll(pipelines, queue)), 0);
@@ -1651,13 +1653,14 @@ TEST_F(OpenGLRender, SwitchedOffLightsLeaveTransparentMeshesFinite) {
         mesh,
         Transform{.position = {0.0F, 0.0F, -3.0F}, .scale = glm::vec3(0.5F)},
         glass, 0.5F);
-    std::array<SpotLight, 2> spots{SpotLight(0.0F, 2.0F, -3.0F, 0.0F, 0.0F,
-                                             0.0F, 0.0F, 2.0F, -3.0F, 30.0F),
-                                   SpotLight(0.0F, 0.0F, -3.0F, 1.0F, 1.0F,
-                                             1.0F, 0.0F, 2.0F, -3.0F, 30.0F)};
+    std::array<SpotLight, 2> spots{
+        SpotLight(0.0F, 2.0F, -3.0F, 0.0F, 0.0F, 0.0F, 0.0F, 2.0F, -3.0F,
+                  30.0F, 0.0_cd),
+        SpotLight(0.0F, 0.0F, -3.0F, 1.0F, 1.0F, 1.0F, 0.0F, 2.0F, -3.0F,
+                  30.0F, 1.0_cd)};
     std::array<DirectionalLight, 2> directionals{
-        DirectionalLight(0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 1.0F),
-        DirectionalLight(0.0F, -1.0F, -1.0F, 0.0F, 0.0F, 0.0F)};
+        DirectionalLight(0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 1.0F, 1.0_lx),
+        DirectionalLight(0.0F, -1.0F, -1.0F, 0.0F, 0.0F, 0.0F, 0.0_lx)};
     const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
     const SceneView view{.camera = camera,
                          .directionalLights = directionals,
@@ -1669,6 +1672,120 @@ TEST_F(OpenGLRender, SwitchedOffLightsLeaveTransparentMeshesFinite) {
     const auto light =
         ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize, kSize);
     EXPECT_EQ(CountNonFinite(light), 0U);
+}
+
+TEST_F(OpenGLRender, PointLightAtKnownDistanceShowsTheExpectedPreExposedValue) {
+    // A white point light of known candela on the cube's face normal lights
+    // the face at a known distance: the deferred shader's math, pre-exposed
+    // by the camera, and its fall-off with the square of the distance.
+    Pipelines pipelines = MakePipelines();
+    // Known solids stand in for the material's textures — white diffuse, a
+    // flat normal map, no specular — so the expected value is derivable.
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    material->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    material->SetSpecularTexture(SolidTexture({0, 0, 0, 255}));
+    Mesh mesh(gsl_lite::not_null{material},
+              Asset("models/cube2x2x2.obj").string());
+    RenderQueue queue;
+    // The 2x2x2 cube scaled to 0.35 at -3 has its front face at z = -2.65.
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.0F, 0.0F, -3.0F}, .scale = glm::vec3(0.35F)},
+        material);
+
+    Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    // An EV100 of 1 halves the light: the test fails if the shader forgets
+    // the camera's pre-exposure.
+    camera.SetExposure(Exposure(1.0F));
+
+    // The middle pixel's view ray from the camera at the origin meets the
+    // face (2.65 away, normal +Z) at this point; the flat normal map tilts
+    // the stored normal by a few thousandths of a radian, nothing at this
+    // tolerance.
+    const float tangent = glm::tan(glm::radians(30.0F));
+    const float ndc = ((kSize / 2.0F + 0.5F) / kSize) * 2.0F - 1.0F;
+    const glm::vec3 surface = glm::vec3(ndc * tangent, ndc * tangent, -1.0F) *
+                              2.65F;
+    const glm::vec3 normal{0.0F, 0.0F, 1.0F};
+    constexpr float kIntensity = 4.0F;  // candela, white
+    constexpr float kExposureScale = 0.5F;  // 2^(-EV100) at EV100 1
+
+    // What DSPointLight.fsh computes for the light at `lightPos`, mirrored on
+    // the CPU: white diffuse, no specular, over the square of the distance.
+    const auto expected = [&](const glm::vec3& lightPos) {
+        const glm::vec3 toLight = lightPos - surface;
+        const float distanceSquared = glm::dot(toLight, toLight);
+        const glm::vec3 L = toLight / std::sqrt(distanceSquared);
+        // The camera is at the origin, so the view direction is -surface.
+        const glm::vec3 E = glm::normalize(-surface);
+        const glm::vec3 H = glm::normalize(E + L);
+        const float diffuse = std::max(glm::dot(normal, L), 0.0F);
+        const float specular =
+            std::pow(std::max(glm::dot(normal, H), 0.0F), 300.0F);
+        return kIntensity * (diffuse * 1.0F + specular * 0.0F) *
+               kExposureScale / distanceSquared;
+    };
+
+    const auto renderCenter = [&](const glm::vec3& lightPos) {
+        std::array<PointLight, 1> lights{PointLight(lightPos.x, lightPos.y,
+                                                    lightPos.z, 1.0F, 1.0F,
+                                                    1.0F, 4.0_cd)};
+        const SceneView view{.camera = camera,
+                             .pointLights = lights,
+                             .queue = queue};
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+        glClear(GL_COLOR_BUFFER_BIT);
+        pipelines.deferred->Render(view, *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize,
+                                kSize);
+    };
+    const std::size_t center =
+        (static_cast<std::size_t>(kSize / 2) * kSize + kSize / 2) * 4;
+    const std::size_t corner = 4 * kSize + 4;  // off the cube, no light
+
+    const glm::vec3 oneMetrePos{0.0F, 0.0F, -1.65F};  // a metre off the face
+    const auto oneMetre = renderCenter(oneMetrePos);
+    EXPECT_NEAR(oneMetre[center], expected(oneMetrePos), 0.02F);
+    EXPECT_EQ(oneMetre[corner], 0.0F);
+
+    // Twice the distance quarters the light: the inverse-square law.
+    const glm::vec3 twoMetresPos{0.0F, 0.0F, -0.65F};  // two metres off
+    const auto twoMetres = renderCenter(twoMetresPos);
+    EXPECT_NEAR(twoMetres[center], expected(twoMetresPos), 0.01F);
+    EXPECT_NEAR(twoMetres[center] / oneMetre[center], 0.25F, 0.005F);
+}
+
+TEST_F(OpenGLRender, SunlitSkyStaysFiniteInTheHalfFloatTarget) {
+    // The demo's daylight sky: the atmosphere lit by a 100,000 lx sun, the
+    // camera pre-exposing at EV100 14. Every texel of the half-float light
+    // target — the scattered air and the sun's own disc — stays finite.
+    Pipelines pipelines = MakePipelines();
+    const RenderQueue queue;
+    SkySettings sky{.enabled = true, .model = SkyModel::Atmosphere};
+    // The sun 26.6 degrees up straight ahead, its disc in view.
+    sky.sun = {.direction = {0.0F, 0.5F, -1.0F},
+               .illuminance = 100000.0_lx,
+               .radiusDegrees = 4.0F};
+    pipelines.postProcess->SetSky(sky);
+    Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    camera.SetExposure(Exposure(14.0F));  // the demo's daylight exposure
+    const SceneView view{.camera = camera, .queue = queue};
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+    glClear(GL_COLOR_BUFFER_BIT);
+    pipelines.deferred->Render(view, *pipelines.forward);
+    ASSERT_EQ(glGetError(), GL_NO_ERROR);
+    const auto light =
+        ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize, kSize);
+    // The sky drew something, and nothing overflowed the target: unpre-exposed,
+    // the disc's 100,000 would not fit a half float.
+    EXPECT_EQ(CountNonFinite(light), 0U);
+    EXPECT_GT(*std::ranges::max_element(light), 0.0F);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
 }
 
 TEST_F(OpenGLRender, BloomIgnoresNonFiniteLight) {

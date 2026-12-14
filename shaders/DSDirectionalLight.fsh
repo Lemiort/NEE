@@ -13,8 +13,10 @@ in vec4 screenSpacePos;//позиция точки в экранных коор�
 
 
 
-uniform mat4 dirLightColor;//цвет
+uniform vec3 dirLightColor;//цвет
+uniform float dirLightIntensity;//интенсивность, люксы
 uniform vec3 dirLightDirection;//направление света
+uniform float exposureScale;//предэкспозиция камеры, 2^(-EV100)
 
 
 // текстура
@@ -48,7 +50,7 @@ vec2 CalcTexCoord()//считаем позицию света на текуст�
 }
 
 
-vec4 CalcBaseLight(mat4 color)
+vec4 CalcBaseLight(vec3 color)
 {
 	vec2 screenPosUV = CalcTexCoord();
 	vec4 screenPos= texture(gSampler4, screenPosUV);//позиция точки на экране
@@ -60,8 +62,8 @@ vec4 CalcBaseLight(mat4 color)
 	
 	float diffuse_intensity=max(dot(N,L),0.0);
 	float spec_intensity=pow(max(dot(N,H),0.0),300);
-	vec4 result=color*(diffuse_intensity*texture(gSampler5, screenPosUV)+spec_intensity*texture(gSampler8, screenPosUV));
-	return result;
+	vec4 result=vec4(dirLightIntensity*color, 0.0)*(diffuse_intensity*texture(gSampler5, screenPosUV)+spec_intensity*texture(gSampler8, screenPosUV));
+	return result*exposureScale;
 }
 
 void main()

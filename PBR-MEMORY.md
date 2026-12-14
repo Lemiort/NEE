@@ -21,26 +21,46 @@ Plan: `docs/pbr-plan.md`.
 
 ## State (14 December 2026)
 
-- Steps 1–3 are code-complete, **verified** (each branch builds clean and
-  passes its full test suite: 102/102, 107/107, 123/123 via ctest) and
-  **pushed, with PRs open in stack order** (14 December 2026): #77 (step 1,
-  base `master`, carries the docs commits), #78 (step 2), #79 (step 3). A
-  separate docs PR (#76) was closed the same day — the docs ride with step 1.
-  Steps 4–8 not started.
+- Steps 1–3 are **merged into `master`**: stacked PRs #77, #78 and #79 merged
+  in order, tail PR #80 brought steps 2–3 onto the default branch
+  (`origin/master` at `26bff34`); CI green (Build `49275285655`, Lint
+  `49275285553`). The docs ride inside step 1's PR.
+- Step 4 is **complete** on branch `engine-photometric-units` (cut from
+  `origin/master`): **t10 done** — `include/PhotometricUnits.hpp` with strong
+  photometric types, literals and exposure conversions, plus 8 unit tests
+  (commit `c431c50`); **t11 done** — lights quote candela/lux with their RGB
+  tint kept, `vec3` color uniforms, camera `Exposure` pre-exposes light,
+  emissive and sky, tone-mapping exposure becomes an EV correction (commit
+  `ee41e37`); **t12 done** — sky bodies quote lux illuminance with a tint,
+  sky output and emissive colors are nits, `DrawSky` uploads tint ×
+  illuminance pre-multiplied (commit `200d7fe`); **t13 done, demo half** —
+  the demo is a daylight scene: 100,000 lx sun aligned with the sky sun,
+  lamps quoting lumens via `IntensityFromPower`, camera EV100 14, ACES tone
+  mapping, atmosphere sky, LDR cubemap skybox retired (commit `4360cec`);
+  **GL tests done** — a point light of known candela at known distance matches
+  a CPU twin of `DSPointLight.fsh` pre-exposed by the camera, and the demo's
+  daylight sky stays finite in the half-float target (commit `9277e31`); full
+  suite 134/134.
+- Next: PR #81 is open against `master` (CI running); once it merges, the
+  Mechapunk submodule bump (prepared, not applied — see Gotchas). Steps 5–8
+  not started.
 - Step 5 is the first visible change; steps 1–4 are groundwork only.
 
-## Branches (pushed 14 December 2026; PRs open in stack order)
+## Branches (14 December 2026)
 
-- The stack is linear on top of `origin/master` (`0daf97b`); the docs commits
-  ride inside it, so `engine-hdr-frame-path` carries the plan docs plus step 1.
-- `engine-hdr-frame-path` — step 1 + docs; PR #77 → `master`
-- `engine-linear-color` — step 2; PR #78 → `engine-hdr-frame-path`
-- `engine-pbr-reference` — step 3; PR #79 → `engine-linear-color` — checked out
-  in worktree `NEE-pbr`
-- Commit hashes move with every rebase — read them from the branch log instead
-  of recording them here.
-- Local `master` is 27 commits behind `origin/master`; base everything on
-  `origin/master`.
+- The step 1–3 stack is merged; its branches are deleted. `origin/master` is
+  at `26bff34` ("Merge pull request #80").
+- `engine-photometric-units` — step 4, cut from `origin/master`; t10 committed
+  as `c431c50`, t11 as `ee41e37`, t12 as `200d7fe`, t13 (demo) as `4360cec`,
+  GL tests as `9277e31`. Step 4 complete; the branch is pushed and PR #81 is
+  open, so the Mechapunk submodule can point at it once the PR merges.
+- Local `master` is 1 commit **ahead** of `origin/master` (unpushed `928cf0e`
+  "Disable flat skybox"). Base step 4 work on `origin/master`, not local
+  `master`.
+- Cleanup of 14 December 2026: 42 stale branches deleted; `vulkan-backend`
+  kept (recent WIP, unpushed commit); branches of open PRs #49 and #53 kept.
+  All worktrees removed; small WIP from two `agents/*` worktrees backed up
+  under `.git/wip-backup-worktrees/` (deletable once the user confirms).
 
 ## Loose end (resolved)
 
@@ -50,18 +70,26 @@ Plan: `docs/pbr-plan.md`.
 
 ## Next actions (in order)
 
-1. ~~Build + `ctest` each branch of the stack~~ — done 14 December 2026:
-   all three branches build clean; 102/102, 107/107 and 123/123 tests pass
-   (step 3 ran in the `NEE-pbr` worktree).
-2. ~~Resolve the `app/main.cpp` skybox loose end~~ — resolved by revert; the
-   file matches HEAD, skybox call active.
-3. ~~Push the branches~~ — done 14 December 2026 (the no-push hold was lifted
-   by the user).
-4. ~~Open PRs in stack order~~ — done: #77 (step 1, base `master`, carries the
-   docs), #78, #79; the separate docs PR #76 was closed — docs don't need
-   their own review.
-5. Review and merge the stack (#77 first, then #78, #79), then start step 4
-   with task t10 (`include/PhotometricUnits.hpp`).
+1. ~~Build + `ctest` each branch of the stack~~ — done 14 December 2026.
+2. ~~Resolve the `app/main.cpp` skybox loose end~~ — resolved by revert.
+3. ~~Push the branches~~ — done 14 December 2026.
+4. ~~Open PRs in stack order~~ — done; docs PR #76 closed, docs ride with step 1.
+5. ~~Review and merge the stack~~ — done: #77, #78, #79 merged, tail #80 onto
+   `master`; CI green.
+6. ~~Start step 4 with task t10~~ — done on `engine-photometric-units`
+   (commit `c431c50`, 131/131 tests).
+7. ~~Continue step 4 with t11 (lights and camera in physical units)~~ — done
+   on `engine-photometric-units` (commit `ee41e37`, 131/131 tests).
+8. ~~Continue step 4 with t12 (sky and materials in lux/nits)~~ — done on
+   `engine-photometric-units` (code commit `200d7fe`, 132/132 tests).
+9. ~~Continue step 4 with t13 (demo + Mechapunk physical values)~~ — demo
+   half done on `engine-photometric-units` (commit `4360cec`, 132/132 tests);
+   the Mechapunk half is prepared but not applied (see Gotchas).
+10. ~~Continue step 4 with the GL tests bullet~~ — done (commit `9277e31`,
+    134/134 tests). Step 4 is complete.
+11. ~~Push the branch and open step 4's PR~~ — done: PR #81 against `master`.
+    Bump the Mechapunk submodule once it merges (or coordinate with step 5,
+    which also breaks Mechapunk).
 
 ## How the work is executed
 
@@ -74,13 +102,28 @@ pixel-agreement test. One step per stacked branch, one PR per step.
 ## Gotchas
 
 - **Mechapunk** (the game) breaks in steps 4 and 5 (light and material APIs);
-  each needs a matching game change ready when the engine change merges.
+  each needs a matching game change ready when the engine change merges. It
+  consumes NEE as a submodule pinned at `a746b89`, so t11's API changes do not
+  touch it until the pin is bumped — coordinate the bump with step 5. The
+  step 4 breakage, surveyed 14 December 2026: in `app/CityLights.cpp`,
+  `app/GameRenderer.cpp` and `app/BuildingLab.cpp`, `DirectionalLight` and
+  `SpotLight` gain an intensity argument (compile error), `PointLight` takes
+  `LuminousIntensity` with an explicit constructor so a bare float no longer
+  converts (compile error), and `kExposure = 1.0F` (GameRenderer.cpp) silently
+  doubles in brightness once the tonemap shader switched to `pow(2, exposure)`
+  — not a compile error, so watch for it. Mechapunk also has uncommitted WIP
+  in `docs/tasks/S6-inside-view.md`; do not touch the sibling repository
+  without asking.
 - Never rely on NaN/UB in shaders: clamp before `sqrt`, wrap sqrt arguments in
   `max(..., 0.0)`. GL tests run on llvmpipe in CI and on a GPU locally.
 - Pixel tests with literal expectations move at every step; derive them from
   the CPU reference instead of literals.
 - Sunlit values overflow the `RGBA16F` light target (max 65504), so light,
   emissive and sky shaders must pre-expose.
+- **User-defined literals and dots**: a numeric literal followed by `.` lexes
+  as one pp-number, so `400_cd.Get()` is parsed as suffix `_cd.Get`. Put
+  parentheses around the literal before a member access: `(400_cd).Get()`.
+  clang and GCC are both correct here (standard pp-number maximal munch).
 - The main tree's `CMakeUserPresets.json` once had three Conan includes, two of
   which both defined `conan-release` ("Duplicate preset" configure error).
   Fixed on 14 December 2026 by dropping the

@@ -5,6 +5,8 @@
 #include <glm/ext/vector_float3.hpp>
 #include <glm/ext/vector_int2.hpp>
 
+#include "PhotometricUnits.hpp"
+
 class Camera {
 public:
     Camera(int WindowWidth, int WindowHeight, float fov, float znear,
@@ -45,6 +47,13 @@ public:
 
     void SetZFar(float zfar);
 
+    // The scene brightness the camera exposes, quoted as EV100. The light,
+    // emissive and sky shaders pre-expose their HDR output by 2^(-EV100) so
+    // sunlit values stay inside the half-float light target; 0 leaves them
+    // as they are.
+    [[nodiscard]] Exposure GetExposure() const noexcept { return exposure_; }
+    void SetExposure(Exposure exposure) noexcept { exposure_ = exposure; }
+
     void OnViewportResize(int width, int height);
 
     [[nodiscard]] int GetWidth() const;
@@ -55,6 +64,7 @@ private:
     float FOV;
     float zNear;
     float zFar;
+    Exposure exposure_{};
 
     void ResetInteractionState();
     void Update();

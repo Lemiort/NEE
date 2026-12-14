@@ -12,10 +12,12 @@ in vec4 screenSpacePos;//позиция точки в экранных коор�
 //in vec4 pointLightPos;//позиция света в мировых координата
 
 
-uniform mat4 sLightCol;//цвет
+uniform vec3 sLightCol;//цвет
+uniform float sLightIntensity;//интенсивность, кандалы
 uniform vec3 sLightPos;//позиция света
 uniform vec3 sLightDir;//направление света
 uniform float sLightCutoff; //cutoff
+uniform float exposureScale;//предэкспозиция камеры, 2^(-EV100)
 
 
 // текстура
@@ -80,7 +82,7 @@ vec4 CalcPointLight(mat4 lightColor)
 	}
 }*/
 
-vec4 CalcSpotLight(mat4 color)
+vec4 CalcSpotLight(vec3 color)
 {
 
 	vec2 screenPosUV = CalcTexCoord();
@@ -100,8 +102,8 @@ vec4 CalcSpotLight(mat4 color)
 		
 		if(SpotFactor > sLightCutoff)
 		{
-			vec4 result=color*(diffuse_intensity*texture(gSampler5, screenPosUV)+spec_intensity*texture(gSampler8, screenPosUV));
-			return result*(1.0 - (1.0 - SpotFactor) * 1.0/(1.0 - sLightCutoff));
+			vec4 result=vec4(sLightIntensity*color, 0.0)*(diffuse_intensity*texture(gSampler5, screenPosUV)+spec_intensity*texture(gSampler8, screenPosUV));
+			return result*exposureScale*(1.0 - (1.0 - SpotFactor) * 1.0/(1.0 - sLightCutoff));
 		}
 		else
 		{

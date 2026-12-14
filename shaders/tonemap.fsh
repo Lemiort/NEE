@@ -1,13 +1,13 @@
 #version 460 core
 
 // Maps the HDR light of the frame to the screen: add the bloom, scale by
-// exposure, then compress with the tone-mapping operator. 0 clamps, 1 is
-// Reinhard, 2 is the ACES filmic fit by Krzysztof Narkowicz, and finally
-// encode it as sRGB for the window.
+// 2^exposure (the exposure correction in stops), then compress with the
+// tone-mapping operator. 0 clamps, 1 is Reinhard, 2 is the ACES filmic fit by
+// Krzysztof Narkowicz, and finally encode it as sRGB for the window.
 uniform sampler2D hdrSampler;
 uniform sampler2D bloomSampler;
 uniform float bloomStrength;
-uniform float exposure;
+uniform float exposure;  // EV correction in stops, 0 leaves the light as is
 uniform int toneMapOperator;
 
 out vec4 fColor;
@@ -37,7 +37,7 @@ void main()
         vec2 uv = gl_FragCoord.xy / vec2(textureSize(hdrSampler, 0));
         color += texture(bloomSampler, uv).rgb * bloomStrength;
     }
-    color *= exposure;
+    color *= pow(2.0, exposure);
     if (toneMapOperator == 1)
         color = color / (1.0 + color);
     else if (toneMapOperator == 2)
