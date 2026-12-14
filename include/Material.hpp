@@ -49,7 +49,8 @@ public:
     [[nodiscard]] float GetMetallic() const noexcept { return metallic_; }
     [[nodiscard]] float GetRoughness() const noexcept { return roughness_; }
     // Custom texture units, from kFirstCustomTextureUnit up to the emissive
-    // unit, borrow handles; their owners must outlive use.
+    // unit, borrow handles; their owners must outlive use. Any other unit
+    // throws std::out_of_range.
     void SetTexture(const std::shared_ptr<Texture2D>& _map, GLuint num);
     void SetTexture(GLuint _map, GLuint num);
     // Light the surface gives off by itself, added to the lit color whatever
@@ -95,6 +96,7 @@ public:
 protected:
     void BindTextures() const;
     void SetMaterialFactors();
+    void CheckCustomTextureUnit(GLuint num) const;
     gsl_lite::not_null<std::shared_ptr<Shader>> shaderProgram;
     std::shared_ptr<Texture2D> colorMap, normalMap, metallicRoughnessMap;
     std::shared_ptr<Texture2D> shadowMap;

@@ -58,11 +58,11 @@ std::optional<Transform> SpotLightVolumeTransform(const SpotLight& light) {
     // The cone reaches as far as the light does (its range, the slant length
     // to the target's rim), so the forward pipeline, which has no volume,
     // lights the same fragments.
-    const float height = ConeOf(light).range;
-    const float radius = height * glm::tan(glm::radians(light.GetCutoff()));
-    return Transform{.position = position,
-                     .rotationDegrees = glm::vec3(x, 0.0F, z),
-                     .scale = glm::vec3(radius, height, radius)};
+    const SpotLightCone cone = ConeOf(light);
+    return Transform{
+        .position = position,
+        .rotationDegrees = glm::vec3(x, 0.0F, z),
+        .scale = glm::vec3(cone.baseRadius, cone.range, cone.baseRadius)};
 }
 
 // The shader `material` asks the geometry pass to draw it with; null keeps
@@ -347,9 +347,9 @@ void DeferredPipeline::DirectionalLightPass(const DirectionalLight& light,
                 camera.GetPos().x, camera.GetPos().y, camera.GetPos().z);
     SetLightColor(directionalLightShader_->GetUniformLocation("dirLightColor"),
                   light.GetColor());
-    glUniform1f(directionalLightShader_->GetUniformLocation(
-                    "dirLightIntensity"),
-                light.GetIlluminance().Get());
+    glUniform1f(
+        directionalLightShader_->GetUniformLocation("dirLightIntensity"),
+        light.GetIlluminance().Get());
     glUniform1f(directionalLightShader_->GetUniformLocation("exposureScale"),
                 ExposureScale(camera));
     const glm::vec3 direction = light.GetDirection();

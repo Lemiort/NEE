@@ -11,6 +11,7 @@
 #include "FontMetrics.hpp"
 #include "RenderMode.hpp"
 #include "RenderQueue.hpp"
+#include "SpotLightCone.hpp"
 #include "Text2D.hpp"
 #include "TextLayout.hpp"
 #include "Transform.hpp"
@@ -225,6 +226,38 @@ TEST(CameraControls, MoveFliesAtTheMoveSpeed) {
                 kTolerance);
     camera.Move({0.0F, 1.0F, 0.0F}, 0.5F);
     EXPECT_GT(camera.GetPos().y, 0.0F);
+}
+
+TEST(CameraControls, MoveStaysFiniteLookingStraightDown) {
+    // Built looking straight down, before any mouse look clamps the pitch.
+    Camera camera(800, 600, 60, 1, 100, glm::vec3(0), glm::vec3(0, -1, 0),
+                  glm::vec3(0, 0, -1));
+    camera.SetMoveSpeed(1.0F);
+    camera.Move({1.0F, 0.0F, 1.0F}, 1.0F);
+    const glm::vec3 position = camera.GetPos();
+    EXPECT_TRUE(std::isfinite(position.x) && std::isfinite(position.y) &&
+                std::isfinite(position.z));
+    EXPECT_NEAR(glm::length(position), 1.0F, kTolerance);
+    EXPECT_LT(position.y, 0.0F);  // forward is down
+}
+
+TEST(SpotLightCone, ClampsTheCutoffToALightableCone) {
+    for (const float cutoff : {0.0F, -10.0F, 90.0F, 120.0F, 35.0F}) {
+        SCOPED_TRACE(::testing::Message() << "cutoff: " << cutoff);
+        const SpotLight light(0.0F, 0.0F, -2.0F, 1.0F, 1.0F, 1.0F, 0.0F, 0.0F,
+                              0.0F, cutoff, LuminousIntensity(100.0F));
+        const SpotLightCone cone = ConeOf(light);
+        // smoothstep(outerCos, innerCos, x) needs outer strictly below inner.
+        EXPECT_GT(cone.innerCos, cone.outerCos);
+        EXPECT_GT(cone.outerCos, 0.0F);
+        EXPECT_TRUE(std::isfinite(cone.range) &&
+                    std::isfinite(cone.baseRadius));
+        EXPECT_GE(cone.range, 2.0F);
+        EXPECT_LE(
+            cone.range,
+            2.0F / std::cos(glm::radians(kMaxSpotCutoffDegrees)) + kTolerance);
+        EXPECT_GT(cone.baseRadius, 0.0F);
+    }
 }
 
 TEST(CameraControls, MouseTurnsRightAndDown) {

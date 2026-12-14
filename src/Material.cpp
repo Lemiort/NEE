@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstddef>
+#include <format>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -84,15 +85,14 @@ void Material::BindTextures() const {
                              : occlusionMap->GetTextureID();
     const std::array textures{
         colorMap->GetTextureID(), normalMap->GetTextureID(),
-        metallicRoughnessMap->GetTextureID(), shadowMap->GetTextureID(),
-        unit4};
+        metallicRoughnessMap->GetTextureID(), shadowMap->GetTextureID(), unit4};
     glBindTextures(0, static_cast<GLsizei>(textures.size()), textures.data());
     const GLuint emissiveUnit = GetEmissiveTextureUnit();
     if (emissiveUnit > kFirstCustomTextureUnit)
-        glBindTextures(kFirstCustomTextureUnit,
-                       static_cast<GLsizei>(emissiveUnit -
-                                            kFirstCustomTextureUnit),
-                       texturesID.data() + kFirstCustomTextureUnit);
+        glBindTextures(
+            kFirstCustomTextureUnit,
+            static_cast<GLsizei>(emissiveUnit - kFirstCustomTextureUnit),
+            texturesID.data() + kFirstCustomTextureUnit);
     const GLuint emissive = emissiveMap->GetTextureID();
     glBindTextures(emissiveUnit, 1, &emissive);
 }
@@ -195,19 +195,27 @@ void Material::SetEmissiveTexture(std::shared_ptr<Texture2D> _emissiveMap) {
     emissiveMap = std::move(_emissiveMap);
 }
 
-void Material::SetTexture(const std::shared_ptr<Texture2D>& _map, GLuint num) {
+void Material::CheckCustomTextureUnit(GLuint num) const {
+    // Units below kFirstCustomTextureUnit belong to the material's own maps
+    // (unit 4 is the occlusion map since the PBR switch), the last one to
+    // the emissive map. Binding over them would silently drop a texture, so
+    // a wrong unit is a programming error that stops here.
     if (num < kFirstCustomTextureUnit || num >= GetEmissiveTextureUnit()) {
-        spdlog::error("Texture unit {} is outside the available range", num);
-        return;
+        throw std::out_of_range(std::format(
+            "Custom texture unit {} is outside {}..{}; units 0-4 are the "
+            "material's maps and {} is the emissive map",
+            num, kFirstCustomTextureUnit, GetEmissiveTextureUnit() - 1,
+            GetEmissiveTextureUnit()));
     }
+}
+
+void Material::SetTexture(const std::shared_ptr<Texture2D>& _map, GLuint num) {
+    CheckCustomTextureUnit(num);
     texturesID.at(num) = _map->GetTextureID();
 }
 
 void Material::SetTexture(GLuint _map, GLuint num) {
-    if (num < kFirstCustomTextureUnit || num >= GetEmissiveTextureUnit()) {
-        spdlog::error("Texture unit {} is outside the available range", num);
-        return;
-    }
+    CheckCustomTextureUnit(num);
     texturesID.at(num) = _map;
 }
 

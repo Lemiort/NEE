@@ -279,6 +279,16 @@ The three deferred light shaders and two vertex shaders are rewritten:
   `pow(2, exposure)` — not a compile error, so watch for it. Mechapunk also
   has uncommitted WIP in `docs/tasks/S6-inside-view.md`; do not touch the
   sibling repository without asking.
+- **Mechapunk step 5 breakage beyond compile errors** (found in review of
+  PR #82): `InteriorWindowLook.cpp` binds its room atlas with
+  `SetTexture(atlas_, kAtlasUnit)` at unit 4, now the occlusion map, and
+  `SetTexture` throws `std::out_of_range` below unit 5. Move the atlas to
+  unit 5 and read it as `gSampler5` in `InteriorWindow.fsh`. That shader
+  also writes the old six-target G-buffer: specular in `fColor4` now lands
+  in the emissive target (windows would glow). Rewrite its outputs to the
+  five-target layout (base color + AO, normal, metal/rough in `fColor3`,
+  emissive in `fColor4`) and use the material vectors `baseColorFactor` /
+  `metallicRoughnessFactor`.
 - Never rely on NaN/UB in shaders: clamp before `sqrt`, wrap sqrt arguments
   in `max(..., 0.0)`. GL tests run on llvmpipe in CI and on a GPU locally.
 - Pixel tests with literal expectations move at every step; derive them from

@@ -17,18 +17,28 @@ struct SpotLightCone {
     // between it and the outer cone, whose half-angle is the cutoff.
     float innerCos;
     float outerCos;
+    // The radius of the cone's base, at the end of its range: the deferred
+    // light volume's width.
+    float baseRadius;
 };
 
 // The share of the cutoff angle at which the beam starts to fade.
 inline constexpr float kSpotInnerConeFraction = 0.8F;
+// The cutoff is clamped to a cone the shaders can light: at 0 degrees the
+// inner and outer cones meet and smoothstep is undefined, at 90 or more the
+// cone opens into a plane and its range runs to infinity.
+inline constexpr float kMinSpotCutoffDegrees = 0.5F;
+inline constexpr float kMaxSpotCutoffDegrees = 89.0F;
 
 [[nodiscard]] inline SpotLightCone ConeOf(const SpotLight& light) {
-    const float cutoff = glm::radians(light.GetCutoff());
+    const float cutoff = glm::radians(glm::clamp(
+        light.GetCutoff(), kMinSpotCutoffDegrees, kMaxSpotCutoffDegrees));
     const float outerCos = glm::cos(cutoff);
-    const float distance = glm::length(light.GetDirection());
-    return {.range = distance / glm::max(outerCos, 1e-4F),
+    const float range = glm::length(light.GetDirection()) / outerCos;
+    return {.range = range,
             .innerCos = glm::cos(cutoff * kSpotInnerConeFraction),
-            .outerCos = outerCos};
+            .outerCos = outerCos,
+            .baseRadius = range * glm::tan(cutoff)};
 }
 
 #endif  // SPOT_LIGHT_CONE_HPP_INCLUDED

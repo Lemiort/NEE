@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -116,7 +117,7 @@ TEST_F(MaterialTextureOwnership, EmissiveTextureTakesTheLastUnit) {
     Material material(gsl_lite::not_null{std::make_shared<Shader>()});
     EXPECT_EQ(material.GetEmissiveTextureUnit(), 15U);
     material.SetEmissiveTexture(std::make_shared<Texture2D>(emissiveTexture));
-    material.SetTexture(customTexture, 15);
+    EXPECT_THROW(material.SetTexture(customTexture, 15), std::out_of_range);
     material.Use();
     EXPECT_NE(std::ranges::find(
                   textureBindings,
@@ -145,9 +146,11 @@ TEST_F(MaterialTextureOwnership, OcclusionTextureTakesUnitFour) {
     constexpr GLuint occlusionTexture = 10001;
     constexpr GLuint customTexture = 10002;
     Material material(gsl_lite::not_null{std::make_shared<Shader>()});
-    material.SetOcclusionTexture(
-        std::make_shared<Texture2D>(occlusionTexture));
-    material.SetTexture(customTexture, 4);
+    material.SetOcclusionTexture(std::make_shared<Texture2D>(occlusionTexture));
+    EXPECT_THROW(material.SetTexture(customTexture, 4), std::out_of_range);
+    EXPECT_THROW(
+        material.SetTexture(std::make_shared<Texture2D>(customTexture), 0),
+        std::out_of_range);
     material.Use();
     EXPECT_NE(std::ranges::find(
                   textureBindings,
