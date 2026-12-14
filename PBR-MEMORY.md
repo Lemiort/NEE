@@ -112,8 +112,8 @@ pixel-agreement test. One step per stacked branch, one PR per step.
   converts (compile error), and `kExposure = 1.0F` (GameRenderer.cpp) silently
   doubles in brightness once the tonemap shader switched to `pow(2, exposure)`
   — not a compile error, so watch for it. Mechapunk also has uncommitted WIP
-  in `docs/tasks/S6-inside-view.md`; do not touch the sibling repo without
-  asking.
+  in `docs/tasks/S6-inside-view.md`; do not touch the sibling repository
+  without asking.
 - Never rely on NaN/UB in shaders: clamp before `sqrt`, wrap sqrt arguments in
   `max(..., 0.0)`. GL tests run on llvmpipe in CI and on a GPU locally.
 - Pixel tests with literal expectations move at every step; derive them from
