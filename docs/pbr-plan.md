@@ -6,11 +6,12 @@ It consolidates the original proposal and the recovered history of the
 agent transcripts, commit messages, PR bodies) were absorbed into this
 document and then deleted on 14 December 2026; nothing here depends on them.
 
-**Status, 14 December 2026.** Steps 1–3 are code-complete on local branches
-and **verified: each builds clean and passes its full test suite** (102/102,
-107/107, 123/123). They still need pushing and PRs. Steps 4–8 have not been
-started. Nothing on screen changes until step 5. The immediate next action is
-to push steps 1–3 and open their PRs — see *Resume checklist* at the end.
+**Status, 14 December 2026.** Steps 1–3 are code-complete, **verified (each
+builds clean and passes its full test suite: 102/102, 107/107, 123/123)** and
+**pushed with PRs open in stack order** (the stack was rebased onto the plan
+branch before pushing). Steps 4–8 have not been started. Nothing on screen
+changes until step 5. The immediate next action is review and merge of the
+stack — see *Resume checklist* at the end.
 
 ## Goal
 
@@ -20,9 +21,9 @@ deferred and the forward pipeline.
 
 ## Status at a glance
 
-- [x] **Step 1** — one HDR frame path for both pipelines *(code done, build + 102/102 tests pass; push pending)*
-- [x] **Step 2** — linear color: sRGB textures, sRGB-encoded final pass *(code done, build + 107/107 tests pass; push pending)*
-- [x] **Step 3** — shader `#include` support + CPU/GLSL PBR BRDF reference *(code done, build + 123/123 tests pass; push pending)*
+- [x] **Step 1** — one HDR frame path for both pipelines *(code done, build + 102/102 tests pass; pushed, PR in stack)*
+- [x] **Step 2** — linear color: sRGB textures, sRGB-encoded final pass *(code done, build + 107/107 tests pass; pushed, PR in stack)*
+- [x] **Step 3** — shader `#include` support + CPU/GLSL PBR BRDF reference *(code done, build + 123/123 tests pass; pushed, PR in stack)*
 - [ ] **Step 4** — physical units and camera exposure
 - [ ] **Step 5** — the PBR switch *(the first visible change)*
 - [ ] **Step 6** — ambient light from the sky
@@ -62,7 +63,8 @@ One Claude Code session (≈14:00–18:05) did three things:
 > Each of these was written by a coding agent that was told *not to run cmake,
 > the build or git*; the orchestrating session then built and tested them on
 > 14 December 2026. All three branches build clean and pass their full test
-> suites (102/102, 107/107, 123/123). They remain local only — not pushed.
+> suites (102/102, 107/107, 123/123). They are pushed, with PRs open in stack
+> order.
 
 ### Step 1 — one HDR frame path for both pipelines
 
@@ -72,8 +74,8 @@ Branch `engine-hdr-frame-path` (`396150c`, parent `0daf97b`). Tasks t1–t4.
 - [x] Move `app/main.cpp` and the tests onto `PostProcess` (six setter/getter call sites). — t2
 - [x] `ForwardPipeline::Render` draws into the G-buffer's light texture and presents through `PostProcess`, so forward mode gains sky, bloom and tone mapping; parity test `ForwardPipelineDrawsTheSameUnlitFrameAsDeferred`. — t3
 - [x] README sentences that named the old `DeferredPipeline` setters now name `PostProcess`. — t4
-- [ ] Build + `ctest` (never run).
-- [ ] Push + open PR.
+- [x] Build + `ctest` — clean build, 102/102 tests pass (14 December 2026).
+- [x] Push + open PR — pushed 14 December 2026; PR open, base `docs-pbr-plan`.
 
 ### Step 2 — linear color
 
@@ -81,8 +83,8 @@ Branch `engine-linear-color` (`9cd5ec1`, parent `396150c`). Tasks t5–t6.
 
 - [x] `include/ColorSpace.hpp` (`ColorSpace::Srgb/Linear`, `LinearToSrgb`, `SrgbToLinear`); color textures load as `GL_SRGB8_ALPHA8` (base color, billboards, skybox faces, glow), data textures stay linear; `shaders/tonemap.fsh` ends with the exact sRGB transfer function. — t5
 - [x] Render tests decode window pixels with `Linear8` instead of changing expected values; new `tests/ColorSpaceTests.cpp`. — t6
-- [ ] Build + `ctest` (never run).
-- [ ] Push + open PR.
+- [x] Build + `ctest` — clean build, 107/107 tests pass (14 December 2026).
+- [x] Push + open PR — pushed 14 December 2026; PR open, base `engine-hdr-frame-path`.
 
 ### Step 3 — shader includes and the CPU BRDF reference
 
@@ -92,27 +94,26 @@ Branch `engine-pbr-reference` (`e06727b`, parent `9cd5ec1`). Tasks t7–t9.
 - [x] `shaders/pbr.glsl`: the glTF 2.0 metallic-roughness BRDF (GGX, height-correlated Smith visibility, Schlick Fresnel over Lambert; `kMinPbrRoughness = 0.045`, `kDielectricReflectance = 0.04`). — t9
 - [x] `include/Pbr.hpp` + `src/Pbr.cpp`: the same functions in C++; `tests/PbrTests.cpp` checks physics (GGX normalization, Fresnel limits, no light from below, reciprocity, white-furnace bound, roughness clamp). — t8
 - [x] GL test `PbrShaderComputesWhatPbrReflectanceComputes`: renders the BRDF to a 1×1 `RGBA32F` target for 30 cases and compares every channel with the C++ reference. — t9
-- [ ] Build + `ctest` (never run).
-- [ ] Push + open PR.
+- [x] Build + `ctest` — clean build, 123/123 tests pass (14 December 2026).
+- [x] Push + open PR — pushed 14 December 2026; PR open, base `engine-linear-color`.
 - Note: **no light shader includes `pbr.glsl` yet** — nothing draws with the BRDF, no pixel changes ("no visual change yet", per the plan).
 
 ## Where everything lives
 
-Branch stack (all local, none pushed, no PRs open):
+Branch stack — pushed 14 December 2026, PRs open in stack order. The stack was
+rebased onto the plan branch on 14 December 2026, so it is linear on top of it:
 
 ```
 origin/master (0daf97b)
-   └─ engine-hdr-frame-path  (396150c)  step 1
-        └─ engine-linear-color  (9cd5ec1)  step 2
-             └─ engine-pbr-reference  (e06727b)  step 3   ← worktree NEE-pbr
-
-docs-pbr-plan  (6aba2ca)  the plan doc; parent 0daf97b, NOT an ancestor of the stack
+   └─ docs-pbr-plan  the plan doc + session memory (rebase base: dde10f4)
+        └─ engine-hdr-frame-path  (4f19a41)  step 1
+             └─ engine-linear-color  (0a486b6)  step 2
+                  └─ engine-pbr-reference  (f0d2896)  step 3   ← worktree NEE-pbr
 ```
 
-- The plan commit `6aba2ca` is **not** in the step branches, so `docs/pbr-plan.md` is not in their trees. Merge the plan branch first or rebase the stack onto it before opening PRs.
 - `engine-pbr-reference` is checked out in the worktree `C:\Users\lemio.BEHEMOTH\Projects\NEE-pbr`.
 - The local `master` branch is 27 commits behind `origin/master`. Base everything on `origin/master` (`0daf97b`), not local `master`.
-- **Loose end:** `app/main.cpp` has an uncommitted edit (the `scene.SetSkybox(...)` call is commented out) that predates this work. Decide keep or revert before committing.
+- The `app/main.cpp` skybox loose end was resolved by reverting: the file matches HEAD and the skybox call is active.
 
 ## How the work is done (the recipe that worked)
 
@@ -169,9 +170,9 @@ Done together, because any one alone leaves a renderer that doesn't work.
 
 - [x] Build and test each branch of the stack in order — done 14 December 2026: all three build clean, 102/102, 107/107 and 123/123 tests pass (step 3 ran in the `NEE-pbr` worktree).
 - [x] Resolve the `app/main.cpp` skybox loose end — resolved by revert; the file matches HEAD and the skybox call is active.
-- [ ] Back up the work: the four branches are local only. Push them (or `git bundle`) to a remote. *(On hold: user said not to push yet.)*
-- [ ] Open the PRs in stack order: the plan branch first (or rebase the stack onto it), then `engine-hdr-frame-path`, `engine-linear-color`, `engine-pbr-reference`, each targeting the previous branch.
-- [ ] Start step 4 with task t10 using the recipe above.
+- [x] Back up the work — pushed 14 December 2026 (the no-push hold was lifted by the user).
+- [x] Open the PRs in stack order — the stack was rebased onto `docs-pbr-plan` first; PRs: plan branch → `master`, then each step branch targeting the previous one.
+- [ ] Start step 4 with task t10 using the recipe above (after the stack merges).
 
 ## Source material
 
