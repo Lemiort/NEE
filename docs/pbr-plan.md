@@ -8,10 +8,9 @@ document and then deleted on 14 December 2026; nothing here depends on them.
 
 **Status, 14 December 2026.** Steps 1–3 are **merged into `master`**: the
 stacked PRs #77, #78 and #79 merged in order, and the tail PR #80 brought
-steps 2–3 onto the default branch. Step 4 is **complete** on
-`engine-photometric-units` (t10–t13 and the GL tests done; build clean,
-134/134 tests pass; PR #81 open). **Step 5 is mostly done** on the same
-branch: shaders, G-buffer, material API, both pipelines, debug views and
+steps 2–3 onto the default branch. Step 4 is **merged** (PR #81 from
+`engine-photometric-units`, 134/134 tests). **Step 5 is mostly done** on
+branch `engine-pbr-switch`, cut from that branch: shaders, G-buffer, material API, both pipelines, debug views and
 tests and the demo scene with PBR materials are committed (136/136 tests
 pass); only the Mechapunk change remains.
 `PBR-MEMORY.md` records the design decisions — read it before continuing.
@@ -28,8 +27,8 @@ deferred and the forward pipeline.
 - [x] **Step 1** — one HDR frame path for both pipelines _(merged 14 December 2026; PR #77)_
 - [x] **Step 2** — linear color: sRGB textures, sRGB-encoded final pass _(merged 14 December 2026; PR #78, onto `master` via #80)_
 - [x] **Step 3** — shader `#include` support + CPU/GLSL PBR BRDF reference _(merged 14 December 2026; PR #79, onto `master` via #80)_
-- [x] **Step 4** — physical units and camera exposure _(done on `engine-photometric-units`, 134/134 tests pass; PR #81 open)_
-- [ ] **Step 5** — the PBR switch _(done on `engine-photometric-units`, 136/136 tests pass; only the Mechapunk change remains — see `PBR-MEMORY.md`)_
+- [x] **Step 4** — physical units and camera exposure _(merged 14 December 2026; PR #81)_
+- [ ] **Step 5** — the PBR switch _(done on `engine-pbr-switch`, 137/137 tests pass; only the Mechapunk change remains — see `PBR-MEMORY.md`)_
 - [ ] **Step 6** — ambient light from the sky
 - [ ] **Step 7** — materials loaded from model files
 - [ ] **Step 8** — demo grid and documentation
@@ -106,11 +105,11 @@ Branch `engine-pbr-reference`. Tasks t7–t9.
 
 The step 1–3 stack merged into `master` on 14 December 2026: PRs #77, #78
 and #79 in order, then tail PR #80 (the docs ride inside step 1's PR). Step 4
-continues on a new branch cut from `origin/master`:
+merged through PR #81 (`03bcb87`); step 5 continues on a new branch:
 
 ```text
-origin/master (26bff34, steps 1–3 merged)
-   └─ engine-photometric-units    step 4 (t10–t12 done)    PR pending
+origin/master (03bcb87, steps 1–4 merged)
+   └─ engine-pbr-switch    step 5 (engine done, Mechapunk pending)
 ```
 
 - A docs-only PR (#76) was opened first and closed the same day: the docs ride
@@ -174,8 +173,8 @@ origin/master (26bff34, steps 1–3 merged)
 ### Step 5 — the PBR switch (one coordinated change; the visible payoff)
 
 Done together, because any one alone leaves a renderer that doesn't work.
-_Engine change done 14 December 2026 on `engine-photometric-units`
-(136/136 tests pass); every design decision (G-buffer formats, sampler-unit
+_Engine change done 14 December 2026 on `engine-pbr-switch`
+(136/136 tests pass at the engine commit); every design decision (G-buffer formats, sampler-unit
 layout, uniform contracts, test shifts) is recorded in `PBR-MEMORY.md`._
 
 - [x] Material API: `SetBaseColor`, `SetBaseColorTexture`, `SetMetallicRoughnessTexture`, `SetMetallic`, `SetRoughness`, `SetOcclusionTexture`, `SetNormalTexture`; `SetSpecularTexture` and the specular map are removed outright. _(Emissive keeps `SetEmissiveColor`/`SetEmissiveTexture`, in nits; no `SetEmissive` rename.)_
@@ -220,7 +219,7 @@ layout, uniform contracts, test shifts) is recorded in `PBR-MEMORY.md`._
 - [x] Task t11 (lights and camera in physical units) — done (commits `ee41e37` and docs `5c29db0`, 131/131 tests).
 - [x] Task t12 (sky and emissive in lux/nits) — done (code commit `200d7fe`, 132/132 tests).
 - [x] Task t13, demo half (physical values, ACES, atmosphere sky) — done (commit `4360cec`, 132/132 tests).
-- [x] GL tests bullet — done (commit `9277e31`, 134/134 tests); step 4 is complete, the branch is pushed and PR #81 is open against `master`.
+- [x] GL tests bullet — done (commit `9277e31`, 134/134 tests); step 4 is complete; PR #81 merged it into `master` on 14 December 2026.
 - [ ] Mechapunk submodule bump — prepared, not applied. Push the NEE branch first; the bump breaks `app/CityLights.cpp`, `app/GameRenderer.cpp`
       and `app/BuildingLab.cpp`: `DirectionalLight` and `SpotLight` gain an intensity argument, `PointLight` takes `LuminousIntensity` with no implicit
       float conversion, and `kExposure = 1.0F` silently doubles once the tonemap shader switched to `pow(2, exposure)`.

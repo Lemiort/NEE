@@ -23,12 +23,10 @@ Plan: `docs/pbr-plan.md`.
 ## State (14 December 2026)
 
 - Steps 1–3 are **merged into `master`** (PRs #77, #78, #79, tail #80).
-- Step 4 is **complete** on branch `engine-photometric-units` (HEAD `56beec9`):
+- Step 4 is **merged into `master`** through PR #81 (merge `03bcb87`):
   commits `c431c50` (t10), `ee41e37` (t11), `200d7fe` (t12), `4360cec` (t13
-  demo), `9277e31` (GL tests), `52fc0b7`/`56beec9` (docs). 134/134 tests pass.
-  PR #81 is open against `master`.
-- **Step 5's engine change is committed on the same branch**
-  (`engine-photometric-units`): remaining-work items 1–8 below are done,
+  demo), `9277e31` (GL tests), plus docs. 134/134 tests passed.
+- **Step 5's engine change is committed on branch `engine-pbr-switch`**: remaining-work items 1–8 below are done,
   136/136 tests pass and the demo runs. Items 9–10 are done too: 2k
   forest-ground textures (`diff`, `nor_gl` and the packed `arm` map
   instead of separate `rough`/`AO` — `arm` is already glTF's occlusion
@@ -84,8 +82,8 @@ The three deferred light shaders and two vertex shaders are rewritten:
 
 ## Step 5 — settled decisions (do not relitigate)
 
-- **Branch**: stay on `engine-photometric-units` (HEAD `56beec9`). Step 5 is
-  a single coordinated change; do not split.
+- **Branch**: `engine-pbr-switch` (step 5 moved there once PR #81 merged
+  step 4). Step 5 is a single coordinated change; do not split.
 - **BRDF**: reuse `shaders/pbr.glsl`, `include/Pbr.hpp`, `src/Pbr.cpp`
   unchanged. `PbrSurface(baseColor, metallic, roughness)`; roughness clamped
   to `[0.045, 1.0]` (`kMinPbrRoughness`); dielectric F0 = 0.04
