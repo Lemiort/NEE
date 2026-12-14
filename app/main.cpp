@@ -187,10 +187,6 @@ void Application::OnKey(GLFWwindow& window, int key, int action) {
             } else {
                 spdlog::error("Screenshot failed: {}", saved.error());
             }
-        } else {
-            {
-                pGameCamera.OnKeyboard(key);
-            }
         }
     }
 }
@@ -205,11 +201,11 @@ void Application::OnMousePos(double x, double y) {
     mouse.Update(x, y);
     const auto cursorX = static_cast<int>(mouse.posX);
     const auto cursorY = static_cast<int>(mouse.posY);
-    // Mouse look pauses while the cursor is over the UI.
-    if (overlay_ != nullptr && overlay_->WantsMouse()) {
-        pGameCamera.SetMouseReference(cursorX, cursorY);
-    } else {
+    // The camera turns only while the right button holds mouse look on.
+    if (mouseLook_) {
         pGameCamera.OnMouse(cursorX, cursorY);
+    } else {
+        pGameCamera.SetMouseReference(cursorX, cursorY);
     }
 }
 
@@ -217,15 +213,55 @@ void Application::MouseButtonCallback(GLFWwindow* window, int button,
                                       int action, int /*mods*/) {
     auto* app = static_cast<Application*>(glfwGetWindowUserPointer(window));
     if (app != nullptr) {
-        app->OnMouseButton(button, action);
+        app->OnMouseButton(*window, button, action);
     }
 }
 
-void Application::OnMouseButton(int button, int action) {
-    if (button == GLFW_MOUSE_BUTTON_2)  // right button
-    {
-        mouse.rightButtonPressed = action == GLFW_PRESS;
+void Application::OnMouseButton(GLFWwindow& window, int button, int action) {
+    if (button != GLFW_MOUSE_BUTTON_RIGHT) {
+        return;
     }
+    mouse.rightButtonPressed = action == GLFW_PRESS;
+    // A right click on the UI belongs to the UI, not to mouse look.
+    const bool overUi = overlay_ != nullptr && overlay_->WantsMouse();
+    if (action == GLFW_PRESS && !overUi) {
+        mouseLook_ = true;
+        // A hidden, captured cursor turns without limit at the window edges.
+        glfwSetInputMode(&window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+        if (glfwRawMouseMotionSupported() != 0) {
+            glfwSetInputMode(&window, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
+        }
+        double x = 0.0;
+        double y = 0.0;
+        glfwGetCursorPos(&window, &x, &y);
+        mouse.Update(x, y);
+        pGameCamera.SetMouseReference(static_cast<int>(x), static_cast<int>(y));
+    } else if (action == GLFW_RELEASE && mouseLook_) {
+        mouseLook_ = false;
+        glfwSetInputMode(&window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+    }
+}
+
+void Application::UpdateCameraMovement(GLFWwindow& window) {
+    const double now = glfwGetTime();
+    // Clamped so a stalled frame does not throw the camera across the scene.
+    const auto seconds =
+        static_cast<float>(std::min(now - lastCameraMoveTime_, 0.1));
+    lastCameraMoveTime_ = now;
+    if (!mouseLook_) {
+        return;
+    }
+    const auto held = [&window](int key) {
+        return glfwGetKey(&window, key) == GLFW_PRESS ? 1.0F : 0.0F;
+    };
+    const glm::vec3 input{held(GLFW_KEY_D) - held(GLFW_KEY_A),
+                          held(GLFW_KEY_E) - held(GLFW_KEY_Q),
+                          held(GLFW_KEY_W) - held(GLFW_KEY_S)};
+    constexpr float kSprintFactor = 4.0F;
+    const float sprint = glfwGetKey(&window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS
+                             ? kSprintFactor
+                             : 1.0F;
+    pGameCamera.Move(input, seconds * sprint);
 }
 
 void Application::FrameBufferSizeCallback(GLFWwindow* window, int w, int h) {
@@ -299,12 +335,12 @@ void Application::RenderScene() {
                 switch (renderMode) {
                     case RenderMode::PositionBuffer:
                         return GBufferDebugView::Position;
-                    case RenderMode::DiffuseBuffer:
-                        return GBufferDebugView::Diffuse;
+                    case RenderMode::BaseColorBuffer:
+                        return GBufferDebugView::BaseColor;
                     case RenderMode::NormalBuffer:
                         return GBufferDebugView::Normal;
-                    case RenderMode::TextureCoordinateBuffer:
-                        return GBufferDebugView::TextureCoordinates;
+                    case RenderMode::MetallicRoughnessBuffer:
+                        return GBufferDebugView::MetallicRoughness;
                     case RenderMode::EmissiveBuffer:
                         return GBufferDebugView::Emissive;
                     default:
@@ -429,6 +465,39 @@ void Application::InitRender(GLFWwindow& window, std::string message) {
     }
 }
 
+namespace {
+// Loads a demo texture, or returns nullptr (the material keeps its
+// default) when the file is missing.
+std::shared_ptr<Texture2D> LoadDemoTexture(const std::string& path,
+                                           ColorSpace colorSpace) {
+    auto texture = std::make_shared<Texture2D>();
+    if (!texture->Load(path, colorSpace)) {
+        return nullptr;
+    }
+    return texture;
+}
+
+// A plain glTF metallic-roughness material: a white base color and a flat
+// normal map, so the factors alone decide the look.
+std::shared_ptr<Material> MakePlainMaterial(
+    const std::shared_ptr<Shader>& shader,
+    const std::shared_ptr<Texture2D>& white,
+    const std::shared_ptr<Texture2D>& flatNormals, const glm::vec4& baseColor,
+    float metallic, float roughness) {
+    auto material = std::make_shared<Material>(gsl_lite::not_null{shader});
+    if (white) {
+        material->SetBaseColorTexture(white);
+    }
+    if (flatNormals) {
+        material->SetNormalTexture(flatNormals);
+    }
+    material->SetBaseColor(baseColor);
+    material->SetMetallic(metallic);
+    material->SetRoughness(roughness);
+    return material;
+}
+}  // namespace
+
 int Application::InitScene(GLFWwindow& window) {
     initialized = false;
     glfwMakeContextCurrent(&window);
@@ -451,6 +520,9 @@ int Application::InitScene(GLFWwindow& window) {
         InitRender(window, "Main material loading...");
         mainMaterial =
             std::make_shared<Material>(gsl_lite::not_null{meshShader});
+        // The transparent teapot: a smooth, pale blue dielectric.
+        mainMaterial->SetBaseColor({0.7F, 0.85F, 1.0F, 1.0F});
+        mainMaterial->SetRoughness(0.1F);
     }
 
     const MeshHandle transparentTeapot = scene.AddMesh(
@@ -548,13 +620,13 @@ int Application::InitScene(GLFWwindow& window) {
         scene.AddDirectionalLight(DirectionalLight(-towardSun.x, -towardSun.y,
                                                    -towardSun.z,  // direction
                                                    1.0F, 1.0F, 1.0F,  // tint
-                                                   kSunlight));      // illuminance
+                                                   kSunlight));  // illuminance
         // An 800 lumen lamp is 63.66 candela spread over the whole sphere.
         scene.AddPointLight(PointLight(0, 1, -0.2,     // position
                                        1.0, 1.0, 1.0,  // tint
                                        IntensityFromPower(kRoomLamp)));
-        scene.AddPointLight(PointLight(1.5, 0.4, 0.0,   // position
-                                       0.3, 0.3, 1.0,   // tint
+        scene.AddPointLight(PointLight(1.5, 0.4, 0.0,  // position
+                                       0.3, 0.3, 1.0,  // tint
                                        IntensityFromPower(kAccentLamp)));
         // A spotlight is a directional fixture, spec'd in candela in its
         // beam rather than lumens over the whole sphere.
@@ -574,12 +646,56 @@ int Application::InitScene(GLFWwindow& window) {
         scene.AddBillboard(Billboard("textures/monster_hellknight.png"),
                            glm::vec3(0.0F));
 
+        // The ground is Poly Haven's forest ground (CC0): base color,
+        // OpenGL normals, and the packed "arm" map, which already is glTF's
+        // layout (occlusion .r, roughness .g, metal .b). Tiled ten times,
+        // one tile covers 3 m of the 30 m plane.
+        auto groundMaterial =
+            std::make_shared<Material>(gsl_lite::not_null{meshShader});
+        if (auto diffuse = LoadDemoTexture(
+                "textures/forrest_ground_01_diff_2k.jpg", ColorSpace::Srgb)) {
+            groundMaterial->SetBaseColorTexture(diffuse);
+        }
+        if (auto normals =
+                LoadDemoTexture("textures/forrest_ground_01_nor_gl_2k.jpg",
+                                ColorSpace::Linear)) {
+            groundMaterial->SetNormalTexture(normals);
+        }
+        if (auto arm = LoadDemoTexture("textures/forrest_ground_01_arm_2k.jpg",
+                                       ColorSpace::Linear)) {
+            groundMaterial->SetMetallicRoughnessTexture(arm);
+            groundMaterial->SetOcclusionTexture(arm);
+        }
+        groundMaterial->SetMetallic(1.0F);   // the map's .b (zero) decides
+        groundMaterial->SetRoughness(1.0F);  // the map's .g decides
+        groundMaterial->SetVector("uvScale", {10.0F, 10.0F, 1.0F, 1.0F});
         scene.AddMeshInstance(
             plane,
             Transform{.position = glm::vec3(0.0F, -3.0F, 0.0F),
                       .rotationDegrees = glm::vec3(0.0F),
                       .scale = glm::vec3(30.0F)},
-            mainMaterial);
+            groundMaterial);
+        // The spheres show the two ends of the metallic-roughness model:
+        // polished gold and brushed copper metals next to glossy and matte
+        // dielectrics (base colors are linear glTF values).
+        const auto white =
+            LoadDemoTexture("textures/white.png", ColorSpace::Srgb);
+        const auto flat =
+            LoadDemoTexture("textures/normal_up.jpg", ColorSpace::Linear);
+        const std::array sphereMaterials{
+            MakePlainMaterial(meshShader, white, flat,
+                              {1.0F, 0.766F, 0.336F, 1.0F}, 1.0F,
+                              0.2F),  // polished gold
+            MakePlainMaterial(meshShader, white, flat,
+                              {0.955F, 0.638F, 0.538F, 1.0F}, 1.0F,
+                              0.55F),  // brushed copper
+            MakePlainMaterial(meshShader, white, flat,
+                              {0.6F, 0.05F, 0.05F, 1.0F}, 0.0F,
+                              0.15F),  // glossy red plastic
+            MakePlainMaterial(meshShader, white, flat,
+                              {0.8F, 0.8F, 0.75F, 1.0F}, 0.0F,
+                              0.9F),  // matte chalk
+        };
         // Every seventh sphere glows cyan in a checker pattern, for the
         // emissive buffer to show: its color is luminance in nits, bright
         // LEDs that still read against the daylight exposure.
@@ -603,7 +719,10 @@ int Application::InitScene(GLFWwindow& window) {
                             i, static_cast<float>(noise.GetHeight(i, j)), j),
                         .rotationDegrees = glm::vec3(0.0F),
                         .scale = glm::vec3(0.05F)},
-                    (row + column) % 7 == 0 ? glowMaterial : mainMaterial,
+                    (row + column) % 7 == 0
+                        ? glowMaterial
+                        : sphereMaterials.at(static_cast<std::size_t>(
+                              ((row - column) % 4 + 4) % 4)),
                     RenderLayer::Opaque, 1.0F, true);
             }
         }
@@ -713,6 +832,7 @@ void Application::DrawDebugUi() {
         }
         ImGui::EndCombo();
     }
+    DrawCameraControls();
     DrawToneMappingControls();
     DrawRenderStatistics();
 
@@ -720,6 +840,22 @@ void Application::DrawDebugUi() {
         DrawAnimationControls();
     }
     ImGui::End();
+}
+
+void Application::DrawCameraControls() {
+    ImGui::SeparatorText("Camera");
+    ImGui::TextUnformatted(
+        "Hold right mouse: look, WASD move, Q/E down/up, Shift faster");
+    float sensitivity = pGameCamera.GetLookSensitivity();
+    if (ImGui::SliderFloat("Look speed (deg/px)", &sensitivity, 0.02F, 0.6F,
+                           "%.2f")) {
+        pGameCamera.SetLookSensitivity(sensitivity);
+    }
+    float speed = pGameCamera.GetMoveSpeed();
+    if (ImGui::SliderFloat("Move speed (m/s)", &speed, 0.5F, 30.0F, "%.1f",
+                           ImGuiSliderFlags_Logarithmic)) {
+        pGameCamera.SetMoveSpeed(speed);
+    }
 }
 
 void Application::DrawRenderStatistics() {
@@ -750,9 +886,8 @@ void Application::DrawToneMappingControls() {
     // positive stops bring the lamps (about +8 at a metre) and the moonlit
     // scene (about +16) up from their dimness below the sun, the negative
     // ones let the daylight scene be pushed down into dusk.
-    changed |=
-        ImGui::SliderFloat("Exposure correction (EV)", &toneMapping.exposure,
-                           -8.0F, 16.0F, "%+.2f");
+    changed |= ImGui::SliderFloat("Exposure correction (EV)",
+                                  &toneMapping.exposure, -8.0F, 16.0F, "%+.2f");
     if (changed) {
         toneMapping.op = static_cast<ToneMapOperator>(selected);
         postProcess->SetToneMapping(toneMapping);
@@ -803,8 +938,7 @@ void Application::DrawSkyControls() {
         sky.cloudColor = glm::vec3(0.3F);
         postProcess->SetSky(sky);
         // The scene's sun follows the sky's sun: same direction, same lux.
-        if (const auto lights = scene.GetDirectionalLights();
-            !lights.empty()) {
+        if (const auto lights = scene.GetDirectionalLights(); !lights.empty()) {
             lights.front().SetDirection(-toward);
         }
     }
@@ -863,6 +997,7 @@ int Application::Run(GLFWwindow& window) {
                     result = EXIT_FAILURE;
                     break;
                 }
+                UpdateCameraMovement(window);
                 overlay_->BeginFrame();
                 DrawDebugUi();
                 RenderScene();

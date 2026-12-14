@@ -18,12 +18,31 @@ public:
 
     bool OnKeyboard(int key);
 
+    // Turns by the cursor's movement since the last call, at the look
+    // sensitivity in degrees per pixel.
     void OnMouse(int x, int y);
     // Moves the reference point for mouse look without turning, for example
     // while the cursor is over UI, so mouse look does not jump afterwards.
     void SetMouseReference(int x, int y);
 
     void OnRender();
+
+    // Flies the camera for `seconds` at the move speed. `input` is the
+    // wanted direction in view space: x right, y world up, z forward, each
+    // in [-1, 1]; diagonals are no faster than straight lines.
+    void Move(const glm::vec3& input, float seconds);
+
+    [[nodiscard]] float GetLookSensitivity() const noexcept {
+        return lookSensitivity_;
+    }
+    void SetLookSensitivity(float degreesPerPixel) noexcept {
+        lookSensitivity_ = degreesPerPixel;
+    }
+    // Metres per second.
+    [[nodiscard]] float GetMoveSpeed() const noexcept { return moveSpeed_; }
+    void SetMoveSpeed(float metresPerSecond) noexcept {
+        moveSpeed_ = metresPerSecond;
+    }
 
     [[nodiscard]] const glm::vec3& GetPos() const;
 
@@ -65,6 +84,8 @@ private:
     float zNear;
     float zFar;
     Exposure exposure_{};
+    float lookSensitivity_ = 0.15F;
+    float moveSpeed_ = 4.0F;
 
     void ResetInteractionState();
     void Update();

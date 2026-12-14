@@ -22,10 +22,6 @@
 #include "PostProcess.hpp"
 
 namespace {
-void SetLightColor(GLint uniformLocation, const glm::vec3& color) {
-    glUniform3fv(uniformLocation, 1, glm::value_ptr(color));
-}
-
 // The camera's pre-exposure: HDR light written by the shaders is scaled by
 // 2^(-EV100) so sunlit values stay inside the half-float light target.
 float ExposureScale(const Camera& camera) {
@@ -38,22 +34,8 @@ ForwardPipeline::ForwardPipeline(
     : meshShader_(std::move(meshShader)),
       meshBindings_(MeshShaderBindings::FromShader(*meshShader_)) {
     cameraViewProjectionUniform_ = meshShader_->GetUniformLocation("gVC");
-    lightViewProjectionUniform_ = meshShader_->GetUniformLocation("gLightVC");
     cameraPositionUniform_ = meshShader_->GetUniformLocation("s_vCamPos");
-    directionalLightDirectionUniform_ =
-        meshShader_->GetUniformLocation("dLightDir");
-    directionalLightColorUniform_ =
-        meshShader_->GetUniformLocation("dLightCol");
-    directionalLightIntensityUniform_ =
-        meshShader_->GetUniformLocation("dLightInt");
-    pointLightPositionUniform_ = meshShader_->GetUniformLocation("pLightPos");
-    pointLightColorUniform_ = meshShader_->GetUniformLocation("pLightCol");
-    pointLightIntensityUniform_ = meshShader_->GetUniformLocation("pLightInt");
-    spotLightPositionUniform_ = meshShader_->GetUniformLocation("sLightPos");
-    spotLightDirectionUniform_ = meshShader_->GetUniformLocation("sLightDir");
-    spotLightColorUniform_ = meshShader_->GetUniformLocation("sLightCol");
-    spotLightIntensityUniform_ = meshShader_->GetUniformLocation("sLightInt");
-    spotLightCutoffUniform_ = meshShader_->GetUniformLocation("sLightCutoff");
+    lightCountUniform_ = meshShader_->GetUniformLocation("forwardLightCount");
     exposureScaleUniform_ = meshShader_->GetUniformLocation("exposureScale");
 }
 
@@ -90,100 +72,20 @@ void ForwardPipeline::RenderTransparent(const SceneView& scene) {
     RenderTransparentObjects(scene);
 }
 
-namespace {
-// The forward shader lights with one light of each kind. It takes the first
-// one that gives light: a black light, or one with no direction, lights
-// nothing, and normalizing a zero direction in the shader gives NaN.
-bool HasDirection(const glm::vec3& direction) {
-    return glm::dot(direction, direction) > 1e-12F;
-}
-
-template <typename Light, typename Lights, typename Predicate>
-const Light* FirstLit(const Lights& lights, Predicate lit) {
-    const auto found = std::ranges::find_if(lights, lit);
-    return found == lights.end() ? nullptr : &*found;
-}
-}  // namespace
-
 void ForwardPipeline::PrepareLighting(const SceneView& scene) {
     meshShader_->Use();
     const glm::mat4 viewProjection = scene.camera.GetViewProjectionMatrix();
     glUniformMatrix4fv(cameraViewProjectionUniform_, 1, GL_FALSE,
                        glm::value_ptr(viewProjection));
     glUniform1f(exposureScaleUniform_, ExposureScale(scene.camera));
-
-    const auto* directional = FirstLit<DirectionalLight>(
-        scene.directionalLights, [](const DirectionalLight& light) {
-            return light.GetColor() != glm::vec3(0.0F) &&
-                   HasDirection(light.GetDirection());
-        });
-    if (directional != nullptr) {
-        const DirectionalLight& directionalLight = *directional;
-        SetLightColor(directionalLightColorUniform_,
-                      directionalLight.GetColor());
-        glUniform1f(directionalLightIntensityUniform_,
-                    directionalLight.GetIlluminance().Get());
-        const glm::vec3 direction = directionalLight.GetDirection();
-        glUniform3f(directionalLightDirectionUniform_, direction.x, direction.y,
-                    direction.z);
-    } else {
-        constexpr glm::vec3 noLight{0.0F};
-        SetLightColor(directionalLightColorUniform_, noLight);
-    }
-
-    const auto* point =
-        FirstLit<PointLight>(scene.pointLights, [](const PointLight& light) {
-            return light.GetColor() != glm::vec3(0.0F) &&
-                   light.GetIntensity().Get() > 0.0F;
-        });
-    if (point != nullptr) {
-        const PointLight& pointLight = *point;
-        SetLightColor(pointLightColorUniform_, pointLight.GetColor());
-        const glm::vec3 pointPosition = pointLight.GetPosition();
-        glUniform3f(pointLightPositionUniform_, pointPosition.x,
-                    pointPosition.y, pointPosition.z);
-        glUniform1f(pointLightIntensityUniform_,
-                    pointLight.GetIntensity().Get());
-    } else {
-        constexpr glm::vec3 noLight{0.0F};
-        SetLightColor(pointLightColorUniform_, noLight);
-        glUniform1f(pointLightIntensityUniform_, 0.0F);
-    }
-
-    const auto* spot =
-        FirstLit<SpotLight>(scene.spotLights, [](const SpotLight& light) {
-            return light.GetColor() != glm::vec3(0.0F) &&
-                   HasDirection(light.GetDirection());
-        });
-    if (spot != nullptr) {
-        const SpotLight& spotLight = *spot;
-        const glm::vec3 spotDirection = spotLight.GetDirection();
-        SetLightColor(spotLightColorUniform_, spotLight.GetColor());
-        glUniform1f(spotLightIntensityUniform_,
-                    spotLight.GetIntensity().Get());
-        glUniform3f(spotLightDirectionUniform_, spotDirection.x,
-                    spotDirection.y, spotDirection.z);
-        glUniform1f(spotLightCutoffUniform_,
-                    glm::cos(glm::radians(spotLight.GetCutoff())));
-        const glm::vec3 spotPosition = spotLight.GetPosition();
-        glUniform3f(spotLightPositionUniform_, spotPosition.x, spotPosition.y,
-                    spotPosition.z);
-
-        const Camera lightCamera(scene.camera.GetWidth(),
-                                 scene.camera.GetHeight(),
-                                 scene.camera.GetFov(), scene.camera.GetZNear(),
-                                 scene.camera.GetZFar(), spotPosition,
-                                 spotDirection, glm::vec3(0.0F, 1.0F, 0.0F));
-        const glm::mat4 lightViewProjection =
-            lightCamera.GetViewProjectionMatrix();
-        glUniformMatrix4fv(lightViewProjectionUniform_, 1, GL_FALSE,
-                           glm::value_ptr(lightViewProjection));
-    } else {
-        constexpr glm::vec3 noLight{0.0F};
-        SetLightColor(spotLightColorUniform_, noLight);
-    }
     glUniform3f(cameraPositionUniform_, scene.camera.GetPos().x,
                 scene.camera.GetPos().y, scene.camera.GetPos().z);
+    // Every light that gives light, of every kind, as the deferred pipeline
+    // lights them.
+    const std::vector<ForwardLightData> lights = GatherForwardLights(
+        scene.directionalLights, scene.pointLights, scene.spotLights);
+    lightBuffer_.Upload(lights);
+    glUniform1i(lightCountUniform_, static_cast<GLint>(lights.size()));
 }
 
 void ForwardPipeline::RenderMeshes(std::span<const MeshRenderCommand> commands,

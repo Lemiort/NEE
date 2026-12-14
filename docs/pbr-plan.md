@@ -8,11 +8,13 @@ document and then deleted on 14 December 2026; nothing here depends on them.
 
 **Status, 14 December 2026.** Steps 1–3 are **merged into `master`**: the
 stacked PRs #77, #78 and #79 merged in order, and the tail PR #80 brought
-steps 2–3 onto the default branch. Step 4 continues on
-`engine-photometric-units`: **t10–t12 are done** (build clean, 132/132
-tests pass). Steps 5–8 have not been started. Nothing on screen changes
-until step 5. The immediate next action is task t13 — see _Resume checklist_
-at the end.
+steps 2–3 onto the default branch. Step 4 is **merged** (PR #81 from
+`engine-photometric-units`, 134/134 tests). **Step 5 is mostly done** on
+branch `engine-pbr-switch`, cut from that branch: shaders, G-buffer, material API, both pipelines, debug views and
+tests and the demo scene with PBR materials are committed (136/136 tests
+pass); only the Mechapunk change remains.
+`PBR-MEMORY.md` records the design decisions — read it before continuing.
+Steps 6–8 have not been started.
 
 ## Goal
 
@@ -25,8 +27,8 @@ deferred and the forward pipeline.
 - [x] **Step 1** — one HDR frame path for both pipelines _(merged 14 December 2026; PR #77)_
 - [x] **Step 2** — linear color: sRGB textures, sRGB-encoded final pass _(merged 14 December 2026; PR #78, onto `master` via #80)_
 - [x] **Step 3** — shader `#include` support + CPU/GLSL PBR BRDF reference _(merged 14 December 2026; PR #79, onto `master` via #80)_
-- [ ] **Step 4** — physical units and camera exposure _(t10–t12 done on `engine-photometric-units`, 132/132 tests pass)_
-- [ ] **Step 5** — the PBR switch _(the first visible change)_
+- [x] **Step 4** — physical units and camera exposure _(merged 14 December 2026; PR #81)_
+- [ ] **Step 5** — the PBR switch _(done on `engine-pbr-switch`, 137/137 tests pass; only the Mechapunk change remains — see `PBR-MEMORY.md`)_
 - [ ] **Step 6** — ambient light from the sky
 - [ ] **Step 7** — materials loaded from model files
 - [ ] **Step 8** — demo grid and documentation
@@ -103,11 +105,11 @@ Branch `engine-pbr-reference`. Tasks t7–t9.
 
 The step 1–3 stack merged into `master` on 14 December 2026: PRs #77, #78
 and #79 in order, then tail PR #80 (the docs ride inside step 1's PR). Step 4
-continues on a new branch cut from `origin/master`:
+merged through PR #81 (`03bcb87`); step 5 continues on a new branch:
 
 ```text
-origin/master (26bff34, steps 1–3 merged)
-   └─ engine-photometric-units    step 4 (t10–t12 done)    PR pending
+origin/master (03bcb87, steps 1–4 merged)
+   └─ engine-pbr-switch    step 5 (engine done, Mechapunk pending)
 ```
 
 - A docs-only PR (#76) was opened first and closed the same day: the docs ride
@@ -171,13 +173,17 @@ origin/master (26bff34, steps 1–3 merged)
 ### Step 5 — the PBR switch (one coordinated change; the visible payoff)
 
 Done together, because any one alone leaves a renderer that doesn't work.
+_Engine change done 14 December 2026 on `engine-pbr-switch`
+(136/136 tests pass at the engine commit); every design decision (G-buffer formats, sampler-unit
+layout, uniform contracts, test shifts) is recorded in `PBR-MEMORY.md`._
 
-- [ ] Material API: `SetBaseColor`, `SetBaseColorTexture`, `SetMetallicRoughnessTexture`, `SetMetallic`, `SetRoughness`, `SetOcclusionTexture`, `SetNormalTexture`, `SetEmissive`; `SetSpecularTexture` and the specular map are removed outright.
-- [ ] G-buffer rebuilt to five targets, ~44 bytes a pixel instead of 96: world position (`RGBA32F`), base color + occlusion (`SRGB8_ALPHA8`), normal (`RGBA16F`), metallic + roughness (`RGBA8`), exposed emissive (`RGBA16F`); debug views and `RenderMode` entries follow.
-- [ ] Deferred lights: Cook-Torrance from `pbr.glsl`, smooth radius falloff (inverse square times a smooth window), inner and outer spot cones.
-- [ ] Forward: same lighting, all lights from a storage buffer instead of the first of each kind.
+- [x] Material API: `SetBaseColor`, `SetBaseColorTexture`, `SetMetallicRoughnessTexture`, `SetMetallic`, `SetRoughness`, `SetOcclusionTexture`, `SetNormalTexture`; `SetSpecularTexture` and the specular map are removed outright. _(Emissive keeps `SetEmissiveColor`/`SetEmissiveTexture`, in nits; no `SetEmissive` rename.)_
+- [x] G-buffer rebuilt to five targets, ~44 bytes a pixel instead of 96: world position (`RGBA32F`), base color + occlusion (`SRGB8_ALPHA8`), normal (`RGBA16F`), metallic + roughness (`RGBA8`), exposed emissive (`RGBA16F`); debug views and `RenderMode` entries follow.
+- [x] Deferred lights: Cook-Torrance from `pbr.glsl`, smooth radius falloff (inverse square times a smooth window), inner and outer spot cones. _(Spot range is the slant length `distance / cos(cutoff)`, and the stencil cone is that long; the inner cone is at 0.8 × cutoff.)_
+- [x] Forward: same lighting, all lights from a storage buffer instead of the first of each kind. _(`ForwardLightBuffer`, std430 at binding 0.)_
+- [x] Demo scene: distinct PBR materials (gold, copper, red plastic, chalk spheres; a pale blue teapot), Poly Haven `forrest_ground_01` (2k, CC0: `diff`, `nor_gl` and the packed `arm` map, which is already glTF's occlusion/roughness/metal layout) tiled ten times on the ground via `uvScale`. _(Unlit sides stay black until step 6 brings sky light.)_
 - [ ] Mechapunk updated in a matching change. ⚠️
-- [ ] Tests: one sphere under one light compared with `Pbr.cpp` at several pixels (dielectric and metal, low and high roughness) in both pipelines; forward-vs-deferred parity with lights; on llvmpipe and on a GPU.
+- [x] Tests: one sphere under one light compared with `Pbr.cpp` at several pixels (dielectric and metal, low and high roughness) in both pipelines; forward-vs-deferred parity with lights; on llvmpipe and on a GPU.
 
 ### Step 6 — ambient light from the sky
 
@@ -213,7 +219,7 @@ Done together, because any one alone leaves a renderer that doesn't work.
 - [x] Task t11 (lights and camera in physical units) — done (commits `ee41e37` and docs `5c29db0`, 131/131 tests).
 - [x] Task t12 (sky and emissive in lux/nits) — done (code commit `200d7fe`, 132/132 tests).
 - [x] Task t13, demo half (physical values, ACES, atmosphere sky) — done (commit `4360cec`, 132/132 tests).
-- [x] GL tests bullet — done (commit `9277e31`, 134/134 tests); step 4 is complete, the branch is pushed and PR #81 is open against `master`.
+- [x] GL tests bullet — done (commit `9277e31`, 134/134 tests); step 4 is complete; PR #81 merged it into `master` on 14 December 2026.
 - [ ] Mechapunk submodule bump — prepared, not applied. Push the NEE branch first; the bump breaks `app/CityLights.cpp`, `app/GameRenderer.cpp`
       and `app/BuildingLab.cpp`: `DirectionalLight` and `SpotLight` gain an intensity argument, `PointLight` takes `LuminousIntensity` with no implicit
       float conversion, and `kExposure = 1.0F` silently doubles once the tonemap shader switched to `pow(2, exposure)`.

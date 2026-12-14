@@ -182,7 +182,7 @@ private:
 
 TEST_F(OpenGLRender, AssetLoadersReadRepositoryTexturesAndModels) {
     for (const auto* path : {"textures/checker.tga", "textures/normal_map.tga",
-                             "textures/specular.tga", "textures/white.png",
+                             "textures/white.png",
                              "textures/monster_hellknight.png"}) {
         SCOPED_TRACE(path);
         Texture2D texture;
@@ -589,12 +589,12 @@ TEST_F(OpenGLRender, PassShaderPreservesPerInstanceSurfaceMaterials) {
         uniform float attributeWeight;
         uniform sampler2D colTexSampler;
         uniform sampler2D normTexSampler;
-        uniform sampler2D specTexSampler;
+        uniform sampler2D metalRoughTexSampler;
         out vec4 color;
         void main() {
             vec3 surface = vec3(texture(colTexSampler, UV).r,
                                 texture(normTexSampler, UV).g,
-                                texture(specTexSampler, UV).b);
+                                texture(metalRoughTexSampler, UV).b);
             color = vec4(surface + attributeWeight * (fN + Tangent), 1.0);
         })";
     auto passShader = std::make_shared<Shader>();
@@ -612,9 +612,9 @@ TEST_F(OpenGLRender, PassShaderPreservesPerInstanceSurfaceMaterials) {
     for (const auto& [material, texture] :
          {std::pair{leftMaterial, leftTexture},
           std::pair{rightMaterial, rightTexture}}) {
-        material->SetColorTexture(texture);
+        material->SetBaseColorTexture(texture);
         material->SetNormalTexture(texture);
-        material->SetSpecularTexture(texture);
+        material->SetMetallicRoughnessTexture(texture);
     }
 
     Mesh mesh(gsl_lite::not_null{leftMaterial},
@@ -953,15 +953,13 @@ layout(location = 1) out vec4 fColor1;
 layout(location = 2) out vec4 fColor2;
 layout(location = 3) out vec4 fColor3;
 layout(location = 4) out vec4 fColor4;
-layout(location = 5) out vec4 fColor5;
 void main() {
     fColor0 = Position;
     fColor1 = vec4(0.0, 0.0, 0.0, 1.0);
     fColor2 = vec4(normalize(fN), 1.0);
-    fColor3 = vec4(UV, 0.0, 1.0);
-    fColor4 = vec4(0.0, 0.0, 0.0, 1.0);
+    fColor3 = vec4(0.0, 1.0, 0.0, 1.0);
     float near = clamp(1.0 - distance(Position.xyz, cameraPosition) / 10.0, 0.0, 1.0);
-    fColor5 = vec4(tint.rgb * near, 1.0);
+    fColor4 = vec4(tint.rgb * near, 1.0);
 })",
                       ShaderType::Fragment);
     shader->Link();
@@ -1679,13 +1677,14 @@ TEST_F(OpenGLRender, PointLightAtKnownDistanceShowsTheExpectedPreExposedValue) {
     // the face at a known distance: the deferred shader's math, pre-exposed
     // by the camera, and its fall-off with the square of the distance.
     Pipelines pipelines = MakePipelines();
-    // Known solids stand in for the material's textures — white diffuse, a
-    // flat normal map, no specular — so the expected value is derivable.
+    // Known solids and factors stand in for the material — a white rough
+    // dielectric, a flat normal map — so the expected value is derivable.
     const auto material =
         std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
-    material->SetColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    material->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
     material->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
-    material->SetSpecularTexture(SolidTexture({0, 0, 0, 255}));
+    material->SetMetallic(0.0F);
+    material->SetRoughness(0.8F);
     Mesh mesh(gsl_lite::not_null{material},
               Asset("models/cube2x2x2.obj").string());
     RenderQueue queue;
@@ -1713,19 +1712,25 @@ TEST_F(OpenGLRender, PointLightAtKnownDistanceShowsTheExpectedPreExposedValue) {
     constexpr float kExposureScale = 0.5F;  // 2^(-EV100) at EV100 1
 
     // What DSPointLight.fsh computes for the light at `lightPos`, mirrored on
-    // the CPU: white diffuse, no specular, over the square of the distance.
+    // the CPU: the BRDF of PbrReflectance, over the square of the distance,
+    // through the smooth window at the light's radius.
     const auto expected = [&](const glm::vec3& lightPos) {
+        const PointLight light(lightPos.x, lightPos.y, lightPos.z, 1.0F, 1.0F,
+                               1.0F, LuminousIntensity(kIntensity));
         const glm::vec3 toLight = lightPos - surface;
         const float distanceSquared = glm::dot(toLight, toLight);
-        const glm::vec3 L = toLight / std::sqrt(distanceSquared);
+        const float distance = std::sqrt(distanceSquared);
+        const glm::vec3 L = toLight / distance;
         // The camera is at the origin, so the view direction is -surface.
         const glm::vec3 E = glm::normalize(-surface);
-        const glm::vec3 H = glm::normalize(E + L);
-        const float diffuse = std::max(glm::dot(normal, L), 0.0F);
-        const float specular =
-            std::pow(std::max(glm::dot(normal, H), 0.0F), 300.0F);
-        return kIntensity * (diffuse * 1.0F + specular * 0.0F) *
-               kExposureScale / distanceSquared;
+        const float ratio = std::clamp(distance / light.GetRadius(), 0.0F, 1.0F);
+        const float window = std::pow(1.0F - std::pow(ratio, 4.0F), 2.0F);
+        const glm::vec3 reflectance = PbrReflectance(
+            PbrSurface{.baseColor = glm::vec3(1.0F), .metallic = 0.0F,
+                       .roughness = 0.8F},
+            normal, E, L);
+        return reflectance.r * kIntensity * window * kExposureScale /
+               distanceSquared;
     };
 
     const auto renderCenter = [&](const glm::vec3& lightPos) {
@@ -1757,6 +1762,67 @@ TEST_F(OpenGLRender, PointLightAtKnownDistanceShowsTheExpectedPreExposedValue) {
     const auto twoMetres = renderCenter(twoMetresPos);
     EXPECT_NEAR(twoMetres[center], expected(twoMetresPos), 0.01F);
     EXPECT_NEAR(twoMetres[center] / oneMetre[center], 0.25F, 0.005F);
+}
+
+TEST_F(OpenGLRender, ForwardAndDeferredLightASurfaceAlike) {
+    // The same rough metal-free and metallic surfaces, lit by a point, a spot
+    // and a directional light: the forward shader's light loop and the
+    // deferred light passes compute the same BRDF, so the lit cube reads the
+    // same in both, up to the 8-bit storage of the G-buffer.
+    Pipelines pipelines = MakePipelines();
+    for (const float metallic : {0.0F, 1.0F}) {
+        SCOPED_TRACE(metallic);
+        const auto material = std::make_shared<Material>(
+            gsl_lite::not_null{pipelines.meshShader});
+        material->SetBaseColorTexture(SolidSrgbTexture({200, 120, 60, 255}));
+        material->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+        material->SetMetallic(metallic);
+        material->SetRoughness(0.6F);
+        Mesh mesh(gsl_lite::not_null{material},
+                  Asset("models/cube2x2x2.obj").string());
+        RenderQueue queue;
+        queue.SubmitOpaqueMesh(mesh,
+                               Transform{.position = {0.0F, 0.0F, -3.0F},
+                                         .scale = glm::vec3(0.35F)},
+                               material);
+        std::array<PointLight, 1> points{
+            PointLight(0.3F, 0.2F, -1.65F, 1.0F, 0.9F, 0.8F, 4.0_cd)};
+        std::array<SpotLight, 1> spots{SpotLight(0.0F, 0.0F, -2.65F, 0.6F,
+                                                 0.8F, 1.0F, -0.4F, 0.3F,
+                                                 -1.2F, 40.0F, 6.0_cd)};
+        std::array<DirectionalLight, 1> directionals{
+            DirectionalLight(0.2F, -0.3F, -1.0F, 1.0F, 1.0F, 1.0F, 2.0_lx)};
+        const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+        const SceneView view{.camera = camera,
+                             .directionalLights = directionals,
+                             .pointLights = points,
+                             .spotLights = spots,
+                             .queue = queue};
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        pipelines.deferred->Render(view, *pipelines.forward);
+        ASSERT_EQ(glGetError(), GL_NO_ERROR);
+        const auto deferred = ReadFloatTexture(
+            pipelines.gBuffer->GetLightTexture(), kSize, kSize);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        pipelines.forward->Render(view, *pipelines.gBuffer,
+                                  *pipelines.postProcess);
+        ASSERT_EQ(glGetError(), GL_NO_ERROR);
+        const auto forward = ReadFloatTexture(
+            pipelines.gBuffer->GetLightTexture(), kSize, kSize);
+        for (const int offset : {-6, 0, 6}) {
+            const std::size_t pixel =
+                (static_cast<std::size_t>(kSize / 2 + offset) * kSize +
+                 kSize / 2 - offset) *
+                4;
+            for (std::size_t channel = 0; channel < 3; ++channel) {
+                const float reference = forward[pixel + channel];
+                EXPECT_GT(reference, 0.0F);
+                EXPECT_NEAR(deferred[pixel + channel], reference,
+                            0.03F * reference + 1e-4F)
+                    << "pixel offset " << offset << ", channel " << channel;
+            }
+        }
+    }
 }
 
 TEST_F(OpenGLRender, SunlitSkyStaysFiniteInTheHalfFloatTarget) {

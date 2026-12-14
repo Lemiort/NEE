@@ -8,11 +8,16 @@
 class GBuffer {
 public:
     enum GBUFFER_TEXTURE_TYPE {
+        // World position, RGBA32F.
         GBUFFER_TEXTURE_TYPE_POSITION,
-        GBUFFER_TEXTURE_TYPE_DIFFUSE,
+        // Linear base color in .rgb (stored sRGB-encoded, SRGB8_ALPHA8) and
+        // ambient occlusion in .a.
+        GBUFFER_TEXTURE_TYPE_BASECOLOR,
+        // World normal, RGBA16F.
         GBUFFER_TEXTURE_TYPE_NORMAL,
-        GBUFFER_TEXTURE_TYPE_TEXCOORD,
-        GBUFFER_TEXTURE_TYPE_SPECULAR,
+        // Metallic in .r, roughness in .g, RGBA8.
+        GBUFFER_TEXTURE_TYPE_METALLIC_ROUGHNESS,
+        // Pre-exposed emissive light, RGBA16F.
         GBUFFER_TEXTURE_TYPE_EMISSIVE,
         GBUFFER_NUM_TEXTURES
     };

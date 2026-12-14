@@ -14,12 +14,12 @@ void GBufferDebugPass::Render(GBuffer& gBuffer, const Camera& camera,
         switch (view) {
             case GBufferDebugView::Position:
                 return GBuffer::GBUFFER_TEXTURE_TYPE_POSITION;
-            case GBufferDebugView::Diffuse:
-                return GBuffer::GBUFFER_TEXTURE_TYPE_DIFFUSE;
+            case GBufferDebugView::BaseColor:
+                return GBuffer::GBUFFER_TEXTURE_TYPE_BASECOLOR;
             case GBufferDebugView::Normal:
                 return GBuffer::GBUFFER_TEXTURE_TYPE_NORMAL;
-            case GBufferDebugView::TextureCoordinates:
-                return GBuffer::GBUFFER_TEXTURE_TYPE_TEXCOORD;
+            case GBufferDebugView::MetallicRoughness:
+                return GBuffer::GBUFFER_TEXTURE_TYPE_METALLIC_ROUGHNESS;
             case GBufferDebugView::Emissive:
                 return GBuffer::GBUFFER_TEXTURE_TYPE_EMISSIVE;
         }

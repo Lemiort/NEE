@@ -108,8 +108,8 @@ void Camera::OnMouse(int x, int y) {
     m_mousePos.x = x;
     m_mousePos.y = y;
 
-    m_AngleH += static_cast<float>(DeltaX) / 20.0F;
-    m_AngleV -= static_cast<float>(DeltaY) / 20.0F;
+    m_AngleH += static_cast<float>(DeltaX) * lookSensitivity_;
+    m_AngleV -= static_cast<float>(DeltaY) * lookSensitivity_;
     m_AngleV = std::clamp(m_AngleV, -89.0F, 89.0F);
 
     if (DeltaX == 0) {
@@ -137,6 +137,27 @@ void Camera::OnMouse(int x, int y) {
     }
 
     Update();
+}
+
+void Camera::Move(const glm::vec3& input, float seconds) {
+    if (glm::dot(input, input) == 0.0F) {
+        return;
+    }
+    // Looking straight up or down, the view has no horizontal part to take
+    // "right" from, so it comes from the heading (yaw) instead.
+    const glm::vec3 across = glm::cross(m_target, glm::vec3(0.0F, 1.0F, 0.0F));
+    const float yaw = glm::radians(m_AngleH);
+    const glm::vec3 right = glm::dot(across, across) > 1e-8F
+                                ? glm::normalize(across)
+                                : glm::vec3(std::cos(yaw), 0.0F, std::sin(yaw));
+    const glm::vec3 direction = (right * input.x) +
+                                (glm::vec3(0.0F, 1.0F, 0.0F) * input.y) +
+                                (m_target * input.z);
+    const float length = glm::length(direction);
+    if (length == 0.0F) {
+        return;
+    }
+    m_pos += direction / std::max(length, 1.0F) * moveSpeed_ * seconds;
 }
 
 void Camera::OnRender() {
