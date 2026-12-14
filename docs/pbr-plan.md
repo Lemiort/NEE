@@ -135,7 +135,16 @@ origin/master (26bff34, steps 1–3 merged)
 
 - [x] **t10** `include/PhotometricUnits.hpp`: strong types with user-defined literals — `LuminousPower` (`_lm`), `LuminousIntensity` (`_cd`), `Illuminance` (`_lx`), `Luminance` (`_nit`), `Exposure` (EV100 / aperture / shutter / ISO) — and conversions. Hand-written, not mp-units. Tests: 800 lm = 63.66 cd, lux ↔ foot-candles, EV100 ↔ aperture/shutter/ISO round trips.
   _(Done 14 December 2026 on `engine-photometric-units`, commit `c431c50`; 8/8 new tests, 131/131 total. Note for later tasks: a numeric literal followed by a dot lexes as one pp-number, so member access on a literal needs parentheses — `(800.0_lm).Get()`, not `800.0_lm.Get()`.)_
-- [ ] **t11** Lights and camera: point/spot lights store candela, directional lux; light colors become `vec3` uniforms instead of the `mat4` scale matrix; the camera holds an `Exposure`; light, emissive and sky shaders **pre-expose** (sunlit values overflow the half-float target otherwise); the tone-mapping exposure setting becomes EV compensation.
+- [x] **t11** Lights and camera: point/spot lights store candela, directional lux; light colors become `vec3` uniforms instead of the `mat4` scale matrix; the camera holds an `Exposure`; light, emissive and sky shaders **pre-expose** (sunlit values overflow the half-float target otherwise); the tone-mapping exposure setting becomes EV compensation.
+  _(Done 14 December 2026 on `engine-photometric-units`, commit `ee41e37`; 131/131 tests. Lights keep their RGB tint as a multiplier and
+  gain a photometric intensity — point and spot in candela, directional in lux — and `radius_` is recomputed from it for the deferred
+  stencil volume. Light color uniforms are `vec3` now, with new intensity uniforms in both pipelines. The camera's `Exposure` (EV100,
+  default 0) drives `2^(-EV100)`, which pre-exposes the forward light sum, each deferred light, the geometry-pass emissive term and the
+  sky, keeping sunlit values inside the half-float target. `ToneMapping.exposure` is an EV correction in stops (default 0, factor 1, so
+  nothing changes visually yet); the tonemap shader scales by `2^exposure`, so the net factor on radiance is `2^(EVcorr - EV100)`. The
+  demo keeps its pre-HDR look — tints unchanged, lights quoted at 1.0 cd / 1.0 lx, the exposure slider now spans -4..+4 EV. The exposure
+  test was rewritten in EV semantics; `ToneMappingOperatorsCompressLight` needed no change because the new default factor `2^0` equals
+  the old linear `1.0`. Mechapunk pins the submodule at `a746b89`, so it is unaffected until the bump; coordinate that with t13.)_
 - [ ] **t12** Sky and materials: the sky takes the sun's illuminance in lux and outputs luminance in nits; `Material::SetEmissive` takes nits.
 - [ ] **t13** Demo and Mechapunk move to physical values (a lamp of 800 lm, the sun at ~100,000 lx, EV100 ≈ 14 for daylight). ⚠️ Needs the matching Mechapunk change.
 - [ ] GL tests: a surface lit by a light of known intensity at a known distance shows the expected pre-exposed value; the sun-lit sky stays finite in the half-float target.

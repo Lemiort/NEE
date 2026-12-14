@@ -28,9 +28,12 @@ Plan: `docs/pbr-plan.md`.
 - Step 4 is in progress on branch `engine-photometric-units` (cut from
   `origin/master`): **t10 done** — `include/PhotometricUnits.hpp` with strong
   photometric types, literals and exposure conversions, plus 8 unit tests
-  (commit `c431c50`); full suite 131/131.
-- Next: t11 (lights and camera in physical units), then t12, t13. Steps 5–8
-  not started.
+  (commit `c431c50`); **t11 done** — lights quote candela/lux with their RGB
+  tint kept, `vec3` color uniforms, camera `Exposure` pre-exposes light,
+  emissive and sky, tone-mapping exposure becomes an EV correction (commit
+  `ee41e37`); full suite 131/131.
+- Next: t12 (sky and materials in lux/nits), then t13 (demo + Mechapunk
+  physical values). Steps 5–8 not started.
 - Step 5 is the first visible change; steps 1–4 are groundwork only.
 
 ## Branches (14 December 2026)
@@ -38,7 +41,7 @@ Plan: `docs/pbr-plan.md`.
 - The step 1–3 stack is merged; its branches are deleted. `origin/master` is
   at `26bff34` ("Merge pull request #80").
 - `engine-photometric-units` — step 4, cut from `origin/master`; t10 committed
-  as `c431c50`. PR not opened yet.
+  as `c431c50`, t11 as `ee41e37`. PR not opened yet.
 - Local `master` is 1 commit **ahead** of `origin/master` (unpushed `928cf0e`
   "Disable flat skybox"). Base step 4 work on `origin/master`, not local
   `master`.
@@ -63,10 +66,12 @@ Plan: `docs/pbr-plan.md`.
    `master`; CI green.
 6. ~~Start step 4 with task t10~~ — done on `engine-photometric-units`
    (commit `c431c50`, 131/131 tests).
-7. Continue step 4 with t11 (lights and camera in physical units), then t12
-   (sky and materials), t13 (demo + Mechapunk physical values). Same recipe:
-   one tightly scoped task per batch, build + `ctest` after each, docs ride
-   inside the step's branch.
+7. ~~Continue step 4 with t11 (lights and camera in physical units)~~ — done
+   on `engine-photometric-units` (commit `ee41e37`, 131/131 tests).
+8. Continue step 4 with t12 (sky and materials in lux/nits), then t13 (demo +
+   Mechapunk physical values; needs the matching Mechapunk submodule change).
+   Same recipe: one tightly scoped task per batch, build + `ctest` after each,
+   docs ride inside the step's branch.
 
 ## How the work is executed
 
@@ -79,7 +84,9 @@ pixel-agreement test. One step per stacked branch, one PR per step.
 ## Gotchas
 
 - **Mechapunk** (the game) breaks in steps 4 and 5 (light and material APIs);
-  each needs a matching game change ready when the engine change merges.
+  each needs a matching game change ready when the engine change merges. It
+  consumes NEE as a submodule pinned at `a746b89`, so t11's API changes do not
+  touch it until the pin is bumped — coordinate the bump with t13/step 5.
 - Never rely on NaN/UB in shaders: clamp before `sqrt`, wrap sqrt arguments in
   `max(..., 0.0)`. GL tests run on llvmpipe in CI and on a GPU locally.
 - Pixel tests with literal expectations move at every step; derive them from
