@@ -29,8 +29,11 @@ Plan: `docs/pbr-plan.md`.
   PR #81 is open against `master`.
 - **Step 5's engine change is committed on the same branch**
   (`engine-photometric-units`): remaining-work items 1–8 below are done,
-  136/136 tests pass and the demo runs. Left: items 9–10 (2k forest-ground
-  textures, demo materials), screenshots, and the Mechapunk change.
+  136/136 tests pass and the demo runs. Items 9–10 are done too: 2k
+  forest-ground textures (`diff`, `nor_gl` and the packed `arm` map
+  instead of separate `rough`/`AO` — `arm` is already glTF's occlusion
+  .r / roughness .g / metal .b) and demo materials. Left: the Mechapunk
+  change.
 - Deviations from the plan below, made while implementing:
   - Spot range is the slant length `distance / cos(cutoff)`
     (`include/SpotLightCone.hpp`, `ConeOf`), not `distance * tan(cutoff)`;

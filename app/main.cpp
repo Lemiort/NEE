@@ -429,6 +429,39 @@ void Application::InitRender(GLFWwindow& window, std::string message) {
     }
 }
 
+namespace {
+// Loads a demo texture, or returns nullptr (the material keeps its
+// default) when the file is missing.
+std::shared_ptr<Texture2D> LoadDemoTexture(const std::string& path,
+                                           ColorSpace colorSpace) {
+    auto texture = std::make_shared<Texture2D>();
+    if (!texture->Load(path, colorSpace)) {
+        return nullptr;
+    }
+    return texture;
+}
+
+// A plain glTF metallic-roughness material: a white base color and a flat
+// normal map, so the factors alone decide the look.
+std::shared_ptr<Material> MakePlainMaterial(
+    const std::shared_ptr<Shader>& shader,
+    const std::shared_ptr<Texture2D>& white,
+    const std::shared_ptr<Texture2D>& flatNormals, const glm::vec4& baseColor,
+    float metallic, float roughness) {
+    auto material = std::make_shared<Material>(gsl_lite::not_null{shader});
+    if (white) {
+        material->SetBaseColorTexture(white);
+    }
+    if (flatNormals) {
+        material->SetNormalTexture(flatNormals);
+    }
+    material->SetBaseColor(baseColor);
+    material->SetMetallic(metallic);
+    material->SetRoughness(roughness);
+    return material;
+}
+}  // namespace
+
 int Application::InitScene(GLFWwindow& window) {
     initialized = false;
     glfwMakeContextCurrent(&window);
@@ -451,6 +484,9 @@ int Application::InitScene(GLFWwindow& window) {
         InitRender(window, "Main material loading...");
         mainMaterial =
             std::make_shared<Material>(gsl_lite::not_null{meshShader});
+        // The transparent teapot: a smooth, pale blue dielectric.
+        mainMaterial->SetBaseColor({0.7F, 0.85F, 1.0F, 1.0F});
+        mainMaterial->SetRoughness(0.1F);
     }
 
     const MeshHandle transparentTeapot = scene.AddMesh(
@@ -548,13 +584,13 @@ int Application::InitScene(GLFWwindow& window) {
         scene.AddDirectionalLight(DirectionalLight(-towardSun.x, -towardSun.y,
                                                    -towardSun.z,  // direction
                                                    1.0F, 1.0F, 1.0F,  // tint
-                                                   kSunlight));      // illuminance
+                                                   kSunlight));  // illuminance
         // An 800 lumen lamp is 63.66 candela spread over the whole sphere.
         scene.AddPointLight(PointLight(0, 1, -0.2,     // position
                                        1.0, 1.0, 1.0,  // tint
                                        IntensityFromPower(kRoomLamp)));
-        scene.AddPointLight(PointLight(1.5, 0.4, 0.0,   // position
-                                       0.3, 0.3, 1.0,   // tint
+        scene.AddPointLight(PointLight(1.5, 0.4, 0.0,  // position
+                                       0.3, 0.3, 1.0,  // tint
                                        IntensityFromPower(kAccentLamp)));
         // A spotlight is a directional fixture, spec'd in candela in its
         // beam rather than lumens over the whole sphere.
@@ -574,12 +610,56 @@ int Application::InitScene(GLFWwindow& window) {
         scene.AddBillboard(Billboard("textures/monster_hellknight.png"),
                            glm::vec3(0.0F));
 
+        // The ground is Poly Haven's forest ground (CC0): base color,
+        // OpenGL normals, and the packed "arm" map, which already is glTF's
+        // layout (occlusion .r, roughness .g, metal .b). Tiled ten times,
+        // one tile covers 3 m of the 30 m plane.
+        auto groundMaterial =
+            std::make_shared<Material>(gsl_lite::not_null{meshShader});
+        if (auto diffuse = LoadDemoTexture(
+                "textures/forrest_ground_01_diff_2k.jpg", ColorSpace::Srgb)) {
+            groundMaterial->SetBaseColorTexture(diffuse);
+        }
+        if (auto normals =
+                LoadDemoTexture("textures/forrest_ground_01_nor_gl_2k.jpg",
+                                ColorSpace::Linear)) {
+            groundMaterial->SetNormalTexture(normals);
+        }
+        if (auto arm = LoadDemoTexture("textures/forrest_ground_01_arm_2k.jpg",
+                                       ColorSpace::Linear)) {
+            groundMaterial->SetMetallicRoughnessTexture(arm);
+            groundMaterial->SetOcclusionTexture(arm);
+        }
+        groundMaterial->SetMetallic(1.0F);   // the map's .b (zero) decides
+        groundMaterial->SetRoughness(1.0F);  // the map's .g decides
+        groundMaterial->SetVector("uvScale", {10.0F, 10.0F, 1.0F, 1.0F});
         scene.AddMeshInstance(
             plane,
             Transform{.position = glm::vec3(0.0F, -3.0F, 0.0F),
                       .rotationDegrees = glm::vec3(0.0F),
                       .scale = glm::vec3(30.0F)},
-            mainMaterial);
+            groundMaterial);
+        // The spheres show the two ends of the metallic-roughness model:
+        // polished gold and brushed copper metals next to glossy and matte
+        // dielectrics (base colors are linear glTF values).
+        const auto white =
+            LoadDemoTexture("textures/white.png", ColorSpace::Srgb);
+        const auto flat =
+            LoadDemoTexture("textures/normal_up.jpg", ColorSpace::Linear);
+        const std::array sphereMaterials{
+            MakePlainMaterial(meshShader, white, flat,
+                              {1.0F, 0.766F, 0.336F, 1.0F}, 1.0F,
+                              0.2F),  // polished gold
+            MakePlainMaterial(meshShader, white, flat,
+                              {0.955F, 0.638F, 0.538F, 1.0F}, 1.0F,
+                              0.55F),  // brushed copper
+            MakePlainMaterial(meshShader, white, flat,
+                              {0.6F, 0.05F, 0.05F, 1.0F}, 0.0F,
+                              0.15F),  // glossy red plastic
+            MakePlainMaterial(meshShader, white, flat,
+                              {0.8F, 0.8F, 0.75F, 1.0F}, 0.0F,
+                              0.9F),  // matte chalk
+        };
         // Every seventh sphere glows cyan in a checker pattern, for the
         // emissive buffer to show: its color is luminance in nits, bright
         // LEDs that still read against the daylight exposure.
@@ -603,7 +683,10 @@ int Application::InitScene(GLFWwindow& window) {
                             i, static_cast<float>(noise.GetHeight(i, j)), j),
                         .rotationDegrees = glm::vec3(0.0F),
                         .scale = glm::vec3(0.05F)},
-                    (row + column) % 7 == 0 ? glowMaterial : mainMaterial,
+                    (row + column) % 7 == 0
+                        ? glowMaterial
+                        : sphereMaterials.at(static_cast<std::size_t>(
+                              ((row - column) % 4 + 4) % 4)),
                     RenderLayer::Opaque, 1.0F, true);
             }
         }
@@ -750,9 +833,8 @@ void Application::DrawToneMappingControls() {
     // positive stops bring the lamps (about +8 at a metre) and the moonlit
     // scene (about +16) up from their dimness below the sun, the negative
     // ones let the daylight scene be pushed down into dusk.
-    changed |=
-        ImGui::SliderFloat("Exposure correction (EV)", &toneMapping.exposure,
-                           -8.0F, 16.0F, "%+.2f");
+    changed |= ImGui::SliderFloat("Exposure correction (EV)",
+                                  &toneMapping.exposure, -8.0F, 16.0F, "%+.2f");
     if (changed) {
         toneMapping.op = static_cast<ToneMapOperator>(selected);
         postProcess->SetToneMapping(toneMapping);
@@ -803,8 +885,7 @@ void Application::DrawSkyControls() {
         sky.cloudColor = glm::vec3(0.3F);
         postProcess->SetSky(sky);
         // The scene's sun follows the sky's sun: same direction, same lux.
-        if (const auto lights = scene.GetDirectionalLights();
-            !lights.empty()) {
+        if (const auto lights = scene.GetDirectionalLights(); !lights.empty()) {
             lights.front().SetDirection(-toward);
         }
     }
