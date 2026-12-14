@@ -8,9 +8,9 @@
 enum class RenderMode {
     DeferredShading,
     PositionBuffer,
-    DiffuseBuffer,
+    BaseColorBuffer,
     NormalBuffer,
-    TextureCoordinateBuffer,
+    MetallicRoughnessBuffer,
     EmissiveBuffer,
     ForwardRendering
 };
@@ -23,10 +23,10 @@ struct RenderModeDescriptor {
 inline constexpr std::array kRenderModes{
     RenderModeDescriptor{RenderMode::DeferredShading, "Deferred shading"},
     RenderModeDescriptor{RenderMode::PositionBuffer, "Position buffer"},
-    RenderModeDescriptor{RenderMode::DiffuseBuffer, "Diffuse buffer"},
+    RenderModeDescriptor{RenderMode::BaseColorBuffer, "Base color buffer"},
     RenderModeDescriptor{RenderMode::NormalBuffer, "Normal buffer"},
-    RenderModeDescriptor{RenderMode::TextureCoordinateBuffer,
-                         "Texture-coordinate buffer"},
+    RenderModeDescriptor{RenderMode::MetallicRoughnessBuffer,
+                         "Metallic-roughness buffer"},
     RenderModeDescriptor{RenderMode::EmissiveBuffer, "Emissive buffer"},
     RenderModeDescriptor{RenderMode::ForwardRendering, "Forward rendering"},
 };

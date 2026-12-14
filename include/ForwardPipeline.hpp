@@ -8,6 +8,7 @@
 #include <span>
 
 #include "Camera.hpp"
+#include "ForwardLightBuffer.hpp"
 #include "Light.hpp"
 #include "Mesh.hpp"
 #include "MeshInstanceRenderer.hpp"
@@ -46,20 +47,10 @@ private:
     MeshInstanceRenderer instanceRenderer_;
     RenderStatistics statistics_;
     GLint cameraViewProjectionUniform_{};
-    GLint lightViewProjectionUniform_{};
     GLint cameraPositionUniform_{};
-    GLint directionalLightDirectionUniform_{};
-    GLint directionalLightColorUniform_{};
-    GLint directionalLightIntensityUniform_{};
-    GLint pointLightPositionUniform_{};
-    GLint pointLightColorUniform_{};
-    GLint pointLightIntensityUniform_{};
-    GLint spotLightPositionUniform_{};
-    GLint spotLightDirectionUniform_{};
-    GLint spotLightColorUniform_{};
-    GLint spotLightIntensityUniform_{};
-    GLint spotLightCutoffUniform_{};
+    GLint lightCountUniform_{};
     GLint exposureScaleUniform_{};
+    ForwardLightBuffer lightBuffer_;
 };
 
 #endif  // FORWARD_PIPELINE_HPP_INCLUDED

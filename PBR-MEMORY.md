@@ -2,9 +2,10 @@
 
 > Quick ramp-up context for a future agent session continuing NEE's physically
 > based rendering (PBR) migration. The full plan and status are in
-> `docs/pbr-plan.md`. This file is the short version — read the plan for detail.
+> `docs/pbr-plan.md`. This file is the working handoff — **step 5 is in
+> progress**; read it top to bottom before touching anything.
 
-_Last updated: 14 December 2026._
+_Last updated: 14 December 2026 (step 5 engine change committed)._
 
 ## Project
 
@@ -21,101 +22,264 @@ Plan: `docs/pbr-plan.md`.
 
 ## State (14 December 2026)
 
-- Steps 1–3 are **merged into `master`**: stacked PRs #77, #78 and #79 merged
-  in order, tail PR #80 brought steps 2–3 onto the default branch
-  (`origin/master` at `26bff34`); CI green (Build `49275285655`, Lint
-  `49275285553`). The docs ride inside step 1's PR.
-- Step 4 is **complete** on branch `engine-photometric-units` (cut from
-  `origin/master`): **t10 done** — `include/PhotometricUnits.hpp` with strong
-  photometric types, literals and exposure conversions, plus 8 unit tests
-  (commit `c431c50`); **t11 done** — lights quote candela/lux with their RGB
-  tint kept, `vec3` color uniforms, camera `Exposure` pre-exposes light,
-  emissive and sky, tone-mapping exposure becomes an EV correction (commit
-  `ee41e37`); **t12 done** — sky bodies quote lux illuminance with a tint,
-  sky output and emissive colors are nits, `DrawSky` uploads tint ×
-  illuminance pre-multiplied (commit `200d7fe`); **t13 done, demo half** —
-  the demo is a daylight scene: 100,000 lx sun aligned with the sky sun,
-  lamps quoting lumens via `IntensityFromPower`, camera EV100 14, ACES tone
-  mapping, atmosphere sky, LDR cubemap skybox retired (commit `4360cec`);
-  **GL tests done** — a point light of known candela at known distance matches
-  a CPU twin of `DSPointLight.fsh` pre-exposed by the camera, and the demo's
-  daylight sky stays finite in the half-float target (commit `9277e31`); full
-  suite 134/134.
-- Next: PR #81 is open against `master` (CI running); once it merges, the
-  Mechapunk submodule bump (prepared, not applied — see Gotchas). Steps 5–8
-  not started.
-- Step 5 is the first visible change; steps 1–4 are groundwork only.
+- Steps 1–3 are **merged into `master`** (PRs #77, #78, #79, tail #80).
+- Step 4 is **complete** on branch `engine-photometric-units` (HEAD `56beec9`):
+  commits `c431c50` (t10), `ee41e37` (t11), `200d7fe` (t12), `4360cec` (t13
+  demo), `9277e31` (GL tests), `52fc0b7`/`56beec9` (docs). 134/134 tests pass.
+  PR #81 is open against `master`.
+- **Step 5's engine change is committed on the same branch**
+  (`engine-photometric-units`): remaining-work items 1–8 below are done,
+  136/136 tests pass and the demo runs. Left: items 9–10 (2k forest-ground
+  textures, demo materials), screenshots, and the Mechapunk change.
+- Deviations from the plan below, made while implementing:
+  - Spot range is the slant length `distance / cos(cutoff)`
+    (`include/SpotLightCone.hpp`, `ConeOf`), not `distance * tan(cutoff)`;
+    the deferred stencil cone is that long too. Otherwise forward and
+    deferred differed by up to 15 %. Inner cone = `cos(0.8 * cutoff)`.
+  - `uvScale` is a `vec4` (`.xy` used, default 1), because
+    `SetVector` sends `vec4`s.
+  - The forward varying is `Tangent` (as in the geometry pass), not
+    `fT`/`fB`; the bitangent is rebuilt in the fragment shader. Tangents
+    are not normalized in the vertex shader (zero tangents would give NaN).
+  - Factors are material vectors: `baseColorFactor`,
+    `metallicRoughnessFactor` (`.x` metal, `.y` roughness).
+  - Emissive keeps `SetEmissiveColor`/`SetEmissiveTexture` (nits).
+  - The G-buffer textures reach light materials through the private
+    `Material::SetGBufferTexture` (friend `DeferredPipeline`), since
+    `SetTexture` rejects units below 5.
+  - `include/ShadowMapFBO.hpp`'s old enum is still used for its texture
+    array, so it stays.
+- Untracked and to be left alone: `.zed/`, `docs/particle-system.drawio`.
+  Branch `vulkan-backend` and branches of PRs #49/#53 are kept.
 
-## Branches (14 December 2026)
+## Step 5 — what is done (on disk, uncommitted)
 
-- The step 1–3 stack is merged; its branches are deleted. `origin/master` is
-  at `26bff34` ("Merge pull request #80").
-- `engine-photometric-units` — step 4, cut from `origin/master`; t10 committed
-  as `c431c50`, t11 as `ee41e37`, t12 as `200d7fe`, t13 (demo) as `4360cec`,
-  GL tests as `9277e31`. Step 4 complete; the branch is pushed and PR #81 is
-  open, so the Mechapunk submodule can point at it once the PR merges.
-- Local `master` is 1 commit **ahead** of `origin/master` (unpushed `928cf0e`
-  "Disable flat skybox"). Base step 4 work on `origin/master`, not local
-  `master`.
-- Cleanup of 14 December 2026: 42 stale branches deleted; `vulkan-backend`
-  kept (recent WIP, unpushed commit); branches of open PRs #49 and #53 kept.
-  All worktrees removed; small WIP from two `agents/*` worktrees backed up
-  under `.git/wip-backup-worktrees/` (deletable once the user confirms).
+The three deferred light shaders and two vertex shaders are rewritten:
 
-## Loose end (resolved)
+- `shaders/DSPointLight.fsh`, `shaders/DSSpotLight.fsh`,
+  `shaders/DSDirectionalLight.fsh` — full Cook-Torrance via
+  `#include "pbr.glsl"`; G-buffer samplers hardwired to units 4–7; Russian
+  comments preserved; UV reconstruction from `screenSpacePos` + discard
+  guards; output `fColor0` only. Verified uniform contracts (the C++ side
+  must match exactly):
+  - Point: `pointLightColor`, `pointLightIntensity` (cd), `s_vPointLightPos`,
+    `pointLightRadius`, `exposureScale`. Smooth `1-d^4` window at radius,
+    inverse-square, denominator clamped at 1e-4.
+  - Spot: `sLightPos`, `sLightDir`, `sLightCol`, `sLightIntensity` (cd),
+    `sLightRadius`, `sLightInnerCos`, `sLightOuterCos`, `exposureScale`.
+    Cone uses `smoothstep(outerCos, innerCos, beamCos)`.
+  - Directional: `dirLightColor`, `dirLightIntensity` (lux),
+    `dirLightDirection`, `exposureScale`.
+  - All three read `gSampler4` (position), `gSampler5` (base color + AO in
+    `.a`), `gSampler6` (normal), `gSampler7` (metal `.r`, roughness `.g`);
+    discard empty pixels (zero normal) and degenerate viewer/light vectors.
+- `shaders/vertexShader.vsh`, `shaders/DSGeometryPass.vsh` — world matrix is
+  `instanceWorld` alone for instanced draws, `gWorld` otherwise (never
+  `gWorld * instanceWorld`); `mRotate` is the normal matrix and applies to
+  normals only; new `uvScale` (vec4, `.xy` used) uniform
+  tiles UVs (`UV = s_vUV * uvScale.xy`).
 
-- The `app/main.cpp` skybox edit was resolved by reverting: the file is
-  byte-identical to HEAD and the `scene.SetSkybox(...)` call (line 533) is
-  active again. Nothing pending.
+## Step 5 — settled decisions (do not relitigate)
 
-## Next actions (in order)
+- **Branch**: stay on `engine-photometric-units` (HEAD `56beec9`). Step 5 is
+  a single coordinated change; do not split.
+- **BRDF**: reuse `shaders/pbr.glsl`, `include/Pbr.hpp`, `src/Pbr.cpp`
+  unchanged. `PbrSurface(baseColor, metallic, roughness)`; roughness clamped
+  to `[0.045, 1.0]` (`kMinPbrRoughness`); dielectric F0 = 0.04
+  (`kDielectricReflectance`). Pixel tests derive expectations from
+  `PbrReflectance(...)`, never literals.
+- **G-buffer: five targets**, enum order POSITION, BASECOLOR, NORMAL,
+  METALLIC_ROUGHNESS, EMISSIVE (replaces TEXCOORD/SPECULAR). Per-attachment
+  formats (currently all `GL_RGBA32F` + `GL_LINEAR` in `src/GBuffer.cpp`
+  lines 66–75):
 
-1. ~~Build + `ctest` each branch of the stack~~ — done 14 December 2026.
-2. ~~Resolve the `app/main.cpp` skybox loose end~~ — resolved by revert.
-3. ~~Push the branches~~ — done 14 December 2026.
-4. ~~Open PRs in stack order~~ — done; docs PR #76 closed, docs ride with step 1.
-5. ~~Review and merge the stack~~ — done: #77, #78, #79 merged, tail #80 onto
-   `master`; CI green.
-6. ~~Start step 4 with task t10~~ — done on `engine-photometric-units`
-   (commit `c431c50`, 131/131 tests).
-7. ~~Continue step 4 with t11 (lights and camera in physical units)~~ — done
-   on `engine-photometric-units` (commit `ee41e37`, 131/131 tests).
-8. ~~Continue step 4 with t12 (sky and materials in lux/nits)~~ — done on
-   `engine-photometric-units` (code commit `200d7fe`, 132/132 tests).
-9. ~~Continue step 4 with t13 (demo + Mechapunk physical values)~~ — demo
-   half done on `engine-photometric-units` (commit `4360cec`, 132/132 tests);
-   the Mechapunk half is prepared but not applied (see Gotchas).
-10. ~~Continue step 4 with the GL tests bullet~~ — done (commit `9277e31`,
-    134/134 tests). Step 4 is complete.
-11. ~~Push the branch and open step 4's PR~~ — done: PR #81 against `master`.
-    Bump the Mechapunk submodule once it merges (or coordinate with step 5,
-    which also breaks Mechapunk).
+  | Target             | Format            | Filter                  | Notes                                                                                                    |
+  | ------------------ | ----------------- | ----------------------- | -------------------------------------------------------------------------------------------------------- |
+  | POSITION           | `GL_RGBA32F`      | `GL_LINEAR`             | world position                                                                                           |
+  | BASECOLOR          | `GL_SRGB8_ALPHA8` | `GL_LINEAR`             | needs `GL_FRAMEBUFFER_SRGB` **enabled around geometry-pass draws only**; sampling auto-decodes to linear |
+  | NORMAL             | `GL_RGBA16F`      | `GL_LINEAR`             | raw storage, no encoding; filterable per GLES3/EGL so FBO stays complete                                 |
+  | METALLIC_ROUGHNESS | `GL_RGBA8`        | `GL_NEAREST` acceptable | metal `.r`, roughness `.g`                                                                               |
+  | EMISSIVE           | `GL_RGBA16F`      | `GL_LINEAR`             | pre-exposed, linear                                                                                      |
 
-## How the work is executed
+- Light target stays `RGBA16F` at index `m_textures.size()` (now 5).
+  `CopyEmissiveToLight` is a straight blit (RGBA16F linear → RGBA16F
+  linear; no sRGB conversion).
+- `GL_FRAMEBUFFER_SRGB` does not affect non-sRGB attachments, so enabling
+  it during the geometry pass only is safe for the other four targets.
 
-Scoped task prompts go to a coding agent; each carried an exact file list
-("no others"), exact formulas/API, exact tests with tolerances, and "do not run
-cmake, the build, or Git". The orchestrating session reviews, builds, runs
-`ctest`, and commits. Every shader formula gets a C++ twin and a GL
-pixel-agreement test. One step per stacked branch, one PR per step.
+- **Material sampler units** (hardwired in `Material`):
+  unit 0 `colTexSampler`, 1 `normTexSampler`, 2 metallic-roughness sampler
+  (rename `specTexSampler` → `metalRoughTexSampler`), 3 `shadowTexSampler`,
+  4 `occlusionTexSampler` (hardwired), custom units 5 up to
+  `GetEmissiveTextureUnit() - 1`, emissive at `max_texture_units - 1`
+  (= 15 in the ownership tests' mocked 16-unit context).
+- **`SetTexture` validation**: reject `num <= 4` (was `num <= 3`). The
+  G-buffer recording path (`DeferredPipeline::BindGBufferTextures`, which
+  records G-buffer textures into `texturesID[4..8]`) bypasses that rejection
+  for unit 4 by writing `texturesID` directly or via a private helper.
+- **Unit-4 conflict resolution**: unit 4 holds both the occlusion map
+  (geometry materials) and the G-buffer position texture (light materials).
+  `BindTextures()` binds unit 4 from `texturesID[4]` when non-zero (light
+  materials record the G-buffer position there), otherwise from
+  `occlusionMap` (geometry materials). `BindGBufferTextures` loops
+  `GBUFFER_NUM_TEXTURES` (now 5) recording units 4..8.
+- **Required default textures** (`Material` constructor, lines 30–40):
+  `textures/checker.tga` (Srgb), `textures/normal_map.tga` (Linear),
+  `textures/white.png` (Linear) — **drop `textures/specular.tga`** from the
+  required set; `white.png` doubles as default occlusion and emissive map.
+  Ownership tests run with `WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}`, render
+  tests with `${CMAKE_BINARY_DIR}`.
+- **Texture color spaces**: base color loaded `ColorSpace::Srgb` (stored
+  `GL_SRGB8_ALPHA8`, sampling decodes); normal / metallic-roughness / AO
+  loaded `ColorSpace::Linear`.
+- **Geometry-pass emissive**: writes
+  `texture(emissiveTexSampler, UV).rgb * emissiveColor * exposureScale` to
+  the EMISSIVE attachment (RGBA16F, linear, pre-exposed).
+- **Geometry pass outputs become 5** (locations 0–4): position,
+  basecolor+AO in `.a`, bumped world normal, metal.roughness packed,
+  pre-exposed emissive. `uvScale` arrives as a material vector.
+- **Uniform contract for `Material::Use`**: the ownership tests mock only
+  `glProgramUniform1i/1f/3f` and `Shader::SetMaterialVectors`. New vec4
+  uniforms (e.g. `uvScale`, base-color factor) must go through
+  `Material::SetVector` (the vec4 mechanism). `Material::Use()` calls
+  `shaderProgram->SetMaterialVectors(vectors_)` (Shader.cpp line 547,
+  `glProgramUniform4fv`); unset vectors are reset to linked defaults
+  (Shader.cpp lines 562–570), so any new uniform with a non-default value
+  must either be registered at link time or set per material.
+- **Forward rewrite**: replace the `FirstLit` template and per-kind uniform
+  members with a **storage-buffer (SSBO) array** of lights consumed by both
+  forward shaders; CPU-side filtering replaces the `HasDirection` guard.
+  The `gLightVC` uniform setup in `ForwardPipeline` is dead code — remove it.
+  There is **no existing SSBO pattern** in the codebase; create
+  `include/ForwardLightBuffer.hpp` + `src/ForwardLightBuffer.cpp`.
+- **Spot cone**: `SpotLight` has one `cutoff` angle in degrees
+  (`GetCutoff()`); derive inner/outer cosines CPU-side; the spot window
+  radius is `distance * tan(cutoff)` in `DeferredPipeline`
+  (`PointLight::GetRadius()` already exists; stencil volume transform
+  already computes the same radius at line 57).
+- **Light API** (verified in `include/Light.hpp`):
+  `DirectionalLight::GetDirection/GetIlluminance/GetColor`;
+  `PointLight::GetRadius/GetIntensity/GetColor`;
+  `SpotLight::GetPos/GetDirection/GetTarget/GetCutoff/GetIntensity/GetColor`;
+  `SetColorValue` is protected — pipelines only read color/intensity.
+- **Old radius formula** (`src/Light.cpp` `CalculateLightRadius`):
+  `((8.0F * sqrt(length(tint)) * intensity) + 1.0F) / 2.0F`.
+- **Transform convention**: `mRotate` uniform = `NormalMatrix`
+  (inverse-scale rotation), normals only. `Mesh::Draw` (line 108) sets
+  `mRotate`/`gWorld`, instance attributes, then `material.UseWithShader(...)`
+  or `material.Use(...)` (lines 116/118) and
+  `glUniform1i(bindings.instanced, instanceBuffer != 0)` (line 119).
+- **Exposure**: `ExposureScale(camera) = 2^(-EV100)` pre-scales each deferred
+  light, emissive, the forward sum and the sky. Demo: 100,000 lx sun,
+  800 lm room lamp, 100 lm accent, 1000 cd spot, EV100 14.
+- **Occlusion**: stored in base-color `.a` only; it affects background/ambient
+  light (step 6), not direct light — the light shaders say so in comments.
+- **Mechapunk** breaks in steps 4 and 5 (light/material APIs); it consumes
+  NEE as a submodule pinned at `a746b89`, so nothing breaks until the pin is
+  bumped. The bump must be coordinated/prepared but **not applied without
+  confirmation**. Do not touch the sibling repository without asking.
+- **PowerShell** on this system does not accept `&&`; use `;`.
+
+## Step 5 — remaining work (in order)
+
+1. **Rewrite `shaders/DSGeometryPass.fsh`**: reduce 6 outputs to 5 (drop
+   texCoord; repurpose the specular slot for packed metal.roughness); write
+   PBR data with Russian comments — base color sRGB-decoded by the sampler
+   into `.rgb` + AO in `.a`; packed metal/roughness; pre-exposed emissive;
+   add `occlusionTexSampler` at unit 4. Current file is still the
+   Blinn-Phong-era 6-output version.
+2. **Redesign the G-buffer** (`include/GBuffer.hpp`, `src/GBuffer.cpp`):
+   five targets with the per-attachment formats/filters above; update the
+   enum (drop TEXCOORD/SPECULAR, add BASECOLOR/METALLIC_ROUGHNESS), draw
+   buffers, and keep `CopyEmissiveToLight` working. Note:
+   `include/ShadowMapFBO.hpp` lines 25–29 also contain a stale
+   `GBUFFER_TEXTURE_TYPE` enum (POSITION/DIFFUSE/NORMAL/TEXCOORD) — check
+   whether it is dead code and clean it up if so.
+3. **Enable `GL_FRAMEBUFFER_SRGB` around geometry-pass draws only**
+   (`DeferredPipeline::GeometryPass`, line 147; enable before the draw loop,
+   disable after).
+4. **Material glTF API** (`include/Material.hpp`, `src/Material.cpp`):
+   `SetBaseColor`, `SetBaseColorTexture`, `SetMetallicRoughnessTexture`,
+   `SetMetallic`, `SetRoughness`, `SetOcclusionTexture`, `SetNormalTexture`,
+   `SetEmissive`; remove `SetSpecularTexture` and the specular map outright;
+   hardwire `occlusionTexSampler` to unit 4; shift custom units to
+   5..emissive-1; fix required defaults (drop `specular.tga`); add
+   metallic/roughness factor uniforms (via `SetVector` or dedicated
+   uniforms — watch the mocked-uniform constraint); update `SetTexture`
+   validation to reject `num <= 4`; rework `BindTextures()` per the
+   unit-4 conflict resolution above. Current validation is at lines
+   148–161 (`num <= 3`), `BindTextures` at lines 70–81, `UseWithShader` at
+   line 93 (it re-queries sampler locations per draw — keep in sync).
+5. **Deferred uniform plumbing** (`src/DeferredPipeline.cpp`): send
+   `pointLightRadius` in `PointLightPass` (line 254, currently missing);
+   replace `sLightCutoff` with `sLightRadius`, `sLightInnerCos`,
+   `sLightOuterCos` in `SpotLightPass` (lines 314–315). `BindGBufferTextures`
+   (line 248) already loops `GBUFFER_NUM_TEXTURES` and adapts by itself.
+6. **Forward rewrite**: create `include/ForwardLightBuffer.hpp` (+ src) with
+   an SSBO light array; update `src/ForwardPipeline.cpp` (constructor lines
+   36–58 queries per-kind uniforms; `PrepareLighting` lines 108–187 uses
+   `FirstLit`) and `include/ForwardPipeline.hpp` (uniform members lines
+   48–62); rewrite `shaders/fragmentShader.fsh` (currently old Blinn-Phong
+   with `fL`/`pL`/`sR` varyings and `dLightCol`/`pLightCol`/`sLightCol`
+   uniforms) to Cook-Torrance over storage-buffer lights — keep the
+   `opacity` output, emissive handling, and TBN from `fN`/`fT`/`fB`. Remove
+   dead `gLightVC` setup.
+7. **Debug views / RenderMode**: `include/RenderMode.hpp` (enum lines 8–16,
+   `kRenderModes` lines 23–32 — replace `TextureCoordinateBuffer` /
+   `DiffuseBuffer` naming, add `MetallicRoughnessBuffer`);
+   `include/GBufferDebugPass.hpp` + `src/GBufferDebugPass.cpp` (view→texture
+   mapping lines 13–27 — replace `TextureCoordinates` with
+   `MetallicRoughness`); `app/main.cpp` switch at lines 298–313.
+8. **Tests**:
+   - `tests/MaterialTextureOwnershipTests.cpp`: mocks return 16 texture units
+     (`glGetIntegerv`), so emissive unit = 15 and custom units become 5..14.
+     Shift the tests at units 4/5 to 5/6 (lines 81–82, 102, 119, 136); unit-15
+     rejection stays; update `SetTexture` validation expectations
+     (`num <= 4` rejected).
+   - `tests/OpenGLRenderTests.cpp`: asset loader list (lines 184–186) drops
+     `textures/specular.tga`; `PassShaderPreservesPerInstanceSurfaceMaterials`
+     (~line 573; its inline shader at line 592 declares `specTexSampler`,
+     line 597 reads it, line 617 calls `SetSpecularTexture`) — rename to
+     `metalRoughTexSampler` / new API; pixel tests (line 1677+,
+     `SetSpecularTexture` at line 1688, `pow(..., 300.0F)` Blinn-Phong
+     expectation) — rewrite for Cook-Torrance with expectations derived from
+     `PbrReflectance`; `SrgbTexelShowsAsTheSameValue` and
+     `SwitchedOffLightsLeaveTransparentMeshesFinite` (line 1642) affected by
+     the forward rewrite; parity tests for forward-vs-deferred with lights;
+     keep `PbrShaderComputesWhatPbrReflectanceComputes` (line 1289) in sync
+     if `pbr.glsl`/`Pbr.cpp` are ever touched (they should not be).
+9. **Textures**: download Poly Haven `forrest_ground_01` (CC0) into
+   `textures/`: `diff`, `nor_gl`, `rough`, `AO` at 2k/4k/8k from
+   `https://dl.polyhaven.org/file/ph-assets/Textures/jpg/{res}/forrest_ground_01/forrest_ground_01_{type}_{res}.jpg`
+   (API validated; all four types exist at all three resolutions).
+10. **Demo scene** (`app/main.cpp`): distinct PBR materials for ground,
+    spheres and teapot; UV tiling on the 30×30 m ground via the material's
+    `uvScale` vector (`SetVector("uvScale", ...)`); `InitScene` at line 432+,
+    demo scene at lines 449–615, `SetEmissiveColor` at line 592.
+11. **Build + test + iterate**: `cmake --build build/build/Release`;
+    `ctest --test-dir build/build/Release --output-on-failure`; executable
+    `build/build/Release/NEE.exe`. Expect a fix-iterate cycle on the pixel
+    tests. Capture screenshots of deferred + forward + debug views.
+12. **Docs on completion**: update `docs/pbr-plan.md` (step 5 checkboxes)
+    and this file.
 
 ## Gotchas
 
 - **Mechapunk** (the game) breaks in steps 4 and 5 (light and material APIs);
   each needs a matching game change ready when the engine change merges. It
-  consumes NEE as a submodule pinned at `a746b89`, so t11's API changes do not
+  consumes NEE as a submodule pinned at `a746b89`, so API changes do not
   touch it until the pin is bumped — coordinate the bump with step 5. The
   step 4 breakage, surveyed 14 December 2026: in `app/CityLights.cpp`,
   `app/GameRenderer.cpp` and `app/BuildingLab.cpp`, `DirectionalLight` and
   `SpotLight` gain an intensity argument (compile error), `PointLight` takes
   `LuminousIntensity` with an explicit constructor so a bare float no longer
-  converts (compile error), and `kExposure = 1.0F` (GameRenderer.cpp) silently
-  doubles in brightness once the tonemap shader switched to `pow(2, exposure)`
-  — not a compile error, so watch for it. Mechapunk also has uncommitted WIP
-  in `docs/tasks/S6-inside-view.md`; do not touch the sibling repository
-  without asking.
-- Never rely on NaN/UB in shaders: clamp before `sqrt`, wrap sqrt arguments in
-  `max(..., 0.0)`. GL tests run on llvmpipe in CI and on a GPU locally.
+  converts (compile error), and `kExposure = 1.0F` (GameRenderer.cpp)
+  silently doubles in brightness once the tonemap shader switched to
+  `pow(2, exposure)` — not a compile error, so watch for it. Mechapunk also
+  has uncommitted WIP in `docs/tasks/S6-inside-view.md`; do not touch the
+  sibling repository without asking.
+- Never rely on NaN/UB in shaders: clamp before `sqrt`, wrap sqrt arguments
+  in `max(..., 0.0)`. GL tests run on llvmpipe in CI and on a GPU locally.
 - Pixel tests with literal expectations move at every step; derive them from
   the CPU reference instead of literals.
 - Sunlit values overflow the `RGBA16F` light target (max 65504), so light,
@@ -124,12 +288,21 @@ pixel-agreement test. One step per stacked branch, one PR per step.
   as one pp-number, so `400_cd.Get()` is parsed as suffix `_cd.Get`. Put
   parentheses around the literal before a member access: `(400_cd).Get()`.
   clang and GCC are both correct here (standard pp-number maximal munch).
-- The main tree's `CMakeUserPresets.json` once had three Conan includes, two of
-  which both defined `conan-release` ("Duplicate preset" configure error).
+- The main tree's `CMakeUserPresets.json` once had three Conan includes, two
+  of which both defined `conan-release` ("Duplicate preset" configure error).
   Fixed on 14 December 2026 by dropping the
   `build/vulkan/build/Release/generators/CMakePresets.json` include (the file
   is ignored by Git). A future `conan install` may rewrite it and bring the
   duplicate back; the fix is documented in `AGENTS.md`.
+- Shader comments in DS* shaders are Russian; preserve existing comments.
+
+## How the work is executed
+
+Scoped task prompts go to a coding agent; each carried an exact file list
+("no others"), exact formulas/API, exact tests with tolerances, and "do not
+run cmake, the build, or Git". The orchestrating session reviews, builds,
+runs `ctest`, and commits. Every shader formula gets a C++ twin and a GL
+pixel-agreement test. One step per stacked branch, one PR per step.
 
 ## Where the raw history went
 

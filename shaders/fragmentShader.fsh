@@ -1,109 +1,107 @@
 #version 460 core
 
+// Прямой проход: Cook-Torrance (pbr.glsl) по всем источникам из буфера
+// ForwardLights, те же формулы, что и в отложенных шейдерах света.
 
-in vec3 fN;//направление нормали
-in vec3 fL;//направление направленного света
-in vec3 fE;//направление взгляда
+in vec3 fN;  // нормаль
+in vec3 Tangent;  // тангенс
 in vec2 UV;
+in vec3 fE;  // вектор от точки к камере
+in vec3 fPosition;  // позиция в мировых координатах
 
- in vec3 pL;//направление точечного света
- in float power;//сила точечного света
- in vec3 sR;//направление прожектора
- //in vec3 sLD;
+#include "pbr.glsl"
 
- in vec3 Tangent;
-// текстура
-uniform sampler2D colTexSampler;
-uniform sampler2D normTexSampler;
-uniform sampler2D specTexSampler;
-uniform vec3 dLightCol;
-uniform vec3 pLightCol;
-uniform vec3 sLightCol;
-uniform vec3 sLightDir;
+uniform sampler2D colTexSampler;         // 0: базовый цвет, sRGB
+uniform sampler2D normTexSampler;        // 1: карта нормалей
+uniform sampler2D metalRoughTexSampler;  // 2: glTF: roughness в .g, metal в .b
+uniform sampler2D emissiveTexSampler;    // последняя единица
 
-uniform float dLightInt;
-uniform float sLightInt;
-uniform float sLightCutoff;
-uniform float opacity;
-// The camera's pre-exposure: every light and emissive term below is scaled by
-// 2^(-EV100) so the frame's HDR light stays inside the half-float target.
-uniform float exposureScale;
-uniform sampler2D emissiveTexSampler;
+uniform vec4 baseColorFactor = vec4(1.0);
+uniform vec4 metallicRoughnessFactor = vec4(0.0, 0.5, 0.0, 0.0);
 uniform vec3 emissiveColor;
+uniform float opacity;
+// Предэкспозиция камеры, 2^(-EV100): HDR-свет остаётся в half-float цели.
+uniform float exposureScale;
+
+// Источник света, как его раскладывает ForwardLightBuffer (std430).
+const int kDirectionalLight = 0;
+const int kPointLight = 1;
+const int kSpotLight = 2;
+struct ForwardLight
+{
+    vec4 positionType;    // xyz позиция, w тип
+    vec4 directionRange;  // xyz направление луча (единичное), w радиус
+    vec4 colorIntensity;  // rgb оттенок, a кандалы или люксы
+    vec4 cone;            // x cos внутреннего, y cos внешнего конуса
+};
+layout(std430, binding = 0) readonly buffer ForwardLights
+{
+    ForwardLight lights[];
+};
+uniform int forwardLightCount;
 
 out vec4 fColor;
 
-// normalize() of a zero vector is NaN; a zero direction lights nothing.
-vec3 SafeNormalize(vec3 v)
-{
-	float len = length(v);
-	return len > 1e-6 ? v / len : vec3(0.0);
-}
-
-vec4 CalcBaseLight(vec3 dir,vec3 Normal, vec3 color)
-{
-	vec3 N=(Normal);
-	vec3 L=SafeNormalize(dir);
-	vec3 E=SafeNormalize(-fE);
-	vec3 H=SafeNormalize(E+L);
-	float diffuse_intensity=max(dot(N,L),0.0);
-	float spec_intensity=pow(max(dot(N,H),0.0),300);
-	vec4 result=vec4(color, 0.0)*(diffuse_intensity*texture(colTexSampler, UV)+spec_intensity*texture(specTexSampler, UV));
-	
-	return result;
-}
-
-vec4 CalcSpotLight(vec3 dir,vec3 Normal, vec3 color)
-{
-	if(length(dir) <= 1e-6 || length(sR) <= 1e-6)
-		return vec4(0.0);
-	vec3 N=(Normal);
-	vec3 R=normalize(sR);
-	vec3 L=-R;
-	vec3 E=SafeNormalize(-fE);
-	vec3 H=SafeNormalize(E+L);
-	float diffuse_intensity=max(dot(N,L),0.0);
-	float spec_intensity=pow(max(dot(N,H),0.0),300);
-	float SpotFactor=dot(R,normalize(dir));
-	if(SpotFactor <= sLightCutoff)
-		return vec4(0.0);
-	vec4 result=vec4(sLightInt*color, 0.0)*(diffuse_intensity*texture(colTexSampler, UV)+spec_intensity*texture(specTexSampler, UV));
-	return result*(1.0 - (1.0 - SpotFactor) * 1.0/(1.0 - sLightCutoff));
-}
-
 vec3 CalcBumpedNormal()
 {
-	vec3 Normal = normalize(fN);
-	vec3 Tangent1 = normalize(Tangent);
-	Tangent1 = normalize(Tangent1 - dot(Tangent1, Normal) * Normal);
-	vec3 Bitangent = cross(Tangent1, Normal);
-	vec3 BumpMapNormal = texture(normTexSampler, UV).xyz;
-	BumpMapNormal = 2.0 * BumpMapNormal - vec3(1.0, 1.0, 1.0);
-	vec3 NewNormal;
-	mat3 TBN = mat3(Tangent1, Bitangent, Normal);
-	NewNormal = TBN * BumpMapNormal;
-	NewNormal = normalize(NewNormal);
-	return NewNormal;
+    vec3 N = normalize(fN);
+    vec3 tangent = Tangent - dot(Tangent, N) * N;
+    // Без тангенса карта нормалей не применима: остаётся нормаль вершины.
+    if (dot(tangent, tangent) < 1e-12)
+        return N;
+    vec3 T = normalize(tangent);
+    vec3 B = cross(T, N);
+    vec3 bump = 2.0 * texture(normTexSampler, UV).xyz - vec3(1.0);
+    return normalize(mat3(T, B, N) * bump);
 }
 
+// Smooth-окно у границы радиуса, как в DSPointLight.fsh.
+float RangeWindow(float distanceToLight, float radius)
+{
+    float w = clamp(distanceToLight / max(radius, 1e-4), 0.0, 1.0);
+    w = 1.0 - w * w * w * w;
+    return w * w;
+}
 
 void main()
 {
-	vec3 Normal=CalcBumpedNormal();
-	//vec3 Normal=normalize(fN);
-	//направленный свет
-	vec4 dirLightColor=CalcBaseLight(fL,Normal,dLightCol)*dLightInt;
-	//точечный свет
-	vec4 pointLightColor=CalcBaseLight(pL,Normal,pLightCol)*power;
-	//свет прожектора
-	vec4 spotLightColor=CalcSpotLight(sLightDir,Normal,sLightCol);
-	fColor=pointLightColor+dirLightColor+spotLightColor;
-	fColor.rgb+=texture(emissiveTexSampler, UV).rgb*emissiveColor;
-	fColor.rgb*=exposureScale;
-	fColor.a=opacity;
-	//fColor=vec4(Tangent,1.0);
-	/*if(fColor.x==0 && fColor.y==0 && fColor.z==0) 
-	{
-		fColor=vec4(1.0,0.01,0.01,0.5);
-	}*/
+    vec3 normal = CalcBumpedNormal();
+    float viewerDistance = length(fE);
+    vec3 toViewer = viewerDistance > 1e-6 ? fE / viewerDistance : normal;
+    vec4 metalRough = texture(metalRoughTexSampler, UV);
+    PbrSurface surface = PbrSurface(
+        texture(colTexSampler, UV).rgb * baseColorFactor.rgb,
+        clamp(metalRough.b * metallicRoughnessFactor.x, 0.0, 1.0),
+        clamp(metalRough.g * metallicRoughnessFactor.y, 0.0, 1.0));
+
+    vec3 radiance = vec3(0.0);
+    for (int i = 0; i < forwardLightCount; ++i) {
+        ForwardLight light = lights[i];
+        int type = int(light.positionType.w + 0.5);
+        vec3 tint = light.colorIntensity.rgb;
+        float intensity = light.colorIntensity.a;
+        vec3 toLight;
+        float illuminance;
+        if (type == kDirectionalLight) {
+            toLight = -light.directionRange.xyz;
+            illuminance = intensity;
+        } else {
+            vec3 toLightVec = light.positionType.xyz - fPosition;
+            float distanceToLight = length(toLightVec);
+            if (distanceToLight < 1e-6)
+                continue;
+            toLight = toLightVec / distanceToLight;
+            float distanceSquared = max(distanceToLight * distanceToLight, 1e-4);
+            illuminance = intensity / distanceSquared *
+                          RangeWindow(distanceToLight, light.directionRange.w);
+            if (type == kSpotLight) {
+                float beamCos = dot(-toLight, light.directionRange.xyz);
+                illuminance *= smoothstep(light.cone.y, light.cone.x, beamCos);
+            }
+        }
+        radiance += PbrReflectance(surface, normal, toViewer, toLight) * tint *
+                    illuminance;
+    }
+    radiance += texture(emissiveTexSampler, UV).rgb * emissiveColor;
+    fColor = vec4(radiance * exposureScale, opacity);
 }

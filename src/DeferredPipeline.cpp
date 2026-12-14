@@ -17,6 +17,7 @@
 #include "Light.hpp"
 #include "Mesh.hpp"
 #include "RenderQueue.hpp"
+#include "SpotLightCone.hpp"
 
 namespace {
 // A light with zero color adds nothing to the light accumulation buffer, so
@@ -54,10 +55,14 @@ std::optional<Transform> SpotLightVolumeTransform(const SpotLight& light) {
     const float z = glm::abs(unit.z) >= 1.0F - 1e-6F
                         ? 0.0F
                         : glm::degrees(glm::atan(-unit.x, unit.y));
-    const float radius = distance * glm::tan(glm::radians(light.GetCutoff()));
+    // The cone reaches as far as the light does (its range, the slant length
+    // to the target's rim), so the forward pipeline, which has no volume,
+    // lights the same fragments.
+    const float height = ConeOf(light).range;
+    const float radius = height * glm::tan(glm::radians(light.GetCutoff()));
     return Transform{.position = position,
                      .rotationDegrees = glm::vec3(x, 0.0F, z),
-                     .scale = glm::vec3(radius, distance, radius)};
+                     .scale = glm::vec3(radius, height, radius)};
 }
 
 // The shader `material` asks the geometry pass to draw it with; null keeps
@@ -146,6 +151,9 @@ void DeferredPipeline::RenderDebug(const SceneView& scene,
 
 void DeferredPipeline::GeometryPass(const SceneView& scene) {
     gBuffer_->BindForGeomPass();
+    // The base-color target is sRGB: the shader writes linear color and the
+    // hardware encodes it. Other targets are not sRGB, so this leaves them be.
+    glEnable(GL_FRAMEBUFFER_SRGB);
     glDepthMask(GL_TRUE);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glEnable(GL_DEPTH_TEST);
@@ -223,6 +231,7 @@ void DeferredPipeline::GeometryPass(const SceneView& scene) {
         statistics_ += MeshInstanceRenderer::RenderBatches(
             drawBatches, bindings, frustum, &shader);
     }
+    glDisable(GL_FRAMEBUFFER_SRGB);
     glDepthMask(GL_FALSE);
     glDisable(GL_DEPTH_TEST);
 }
@@ -247,7 +256,7 @@ void DeferredPipeline::StencilPass(const Mesh& volume,
 
 void DeferredPipeline::BindGBufferTextures(Material& material) {
     for (unsigned index = 0; index < GBuffer::GBUFFER_NUM_TEXTURES; ++index) {
-        material.SetTexture(gBuffer_->GetTexture(index), index + 4);
+        material.SetGBufferTexture(gBuffer_->GetTexture(index), index + 4);
     }
 }
 
@@ -275,6 +284,8 @@ void DeferredPipeline::PointLightPass(const PointLight& light,
                 position.x, position.y, position.z);
     glUniform1f(pointLightShader_->GetUniformLocation("pointLightIntensity"),
                 light.GetIntensity().Get());
+    glUniform1f(pointLightShader_->GetUniformLocation("pointLightRadius"),
+                light.GetRadius());
     glUniform1f(pointLightShader_->GetUniformLocation("exposureScale"),
                 ExposureScale(camera));
     pointLightVolume_.Draw(volume, *pointLightMaterial_, pointLightBindings_);
@@ -311,8 +322,13 @@ void DeferredPipeline::SpotLightPass(const SpotLight& light,
     const glm::vec3 direction = light.GetDirection();
     glUniform3f(spotLightShader_->GetUniformLocation("sLightDir"), direction.x,
                 direction.y, direction.z);
-    glUniform1f(spotLightShader_->GetUniformLocation("sLightCutoff"),
-                glm::cos(glm::radians(light.GetCutoff())));
+    const SpotLightCone cone = ConeOf(light);
+    glUniform1f(spotLightShader_->GetUniformLocation("sLightRadius"),
+                cone.range);
+    glUniform1f(spotLightShader_->GetUniformLocation("sLightInnerCos"),
+                cone.innerCos);
+    glUniform1f(spotLightShader_->GetUniformLocation("sLightOuterCos"),
+                cone.outerCos);
     spotLightVolume_.Draw(volume, *spotLightMaterial_, spotLightBindings_);
     glCullFace(GL_BACK);
     glDisable(GL_BLEND);

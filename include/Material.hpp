@@ -13,17 +13,43 @@
 #include "Shader.hpp"
 #include "Texture.hpp"
 
+class DeferredPipeline;
+
 class Material {
 public:
+    // Fixed texture units: base color, normal, metallic-roughness, shadow,
+    // occlusion; custom textures start after them.
+    static constexpr GLuint kOcclusionTextureUnit = 4;
+    static constexpr GLuint kFirstCustomTextureUnit = 5;
+
     explicit Material(gsl_lite::not_null<std::shared_ptr<Shader>> shader);
     virtual ~Material();
     void Use(float drawOpacity = 1.0F) const;
     void UseWithShader(Shader& shader, float drawOpacity = 1.0F) const;
-    void SetColorTexture(std::shared_ptr<Texture2D> _colorMap);
+    // The glTF 2.0 metallic-roughness material. The base color texture is
+    // sRGB color (load it with ColorSpace::Srgb); the others are linear data.
+    // Each texture is multiplied by its factor; by default the textures are
+    // a checker, a flat normal and white, and the factors make a white
+    // dielectric of roughness 0.5.
+    void SetBaseColorTexture(std::shared_ptr<Texture2D> _colorMap);
+    // Linear RGBA multiplier of the base color texture; alpha is unused.
+    void SetBaseColor(const glm::vec4& color);
+    // glTF layout: roughness in the green channel, metallic in the blue one.
+    void SetMetallicRoughnessTexture(
+        std::shared_ptr<Texture2D> _metallicRoughnessMap);
+    void SetMetallic(float metallic);
+    void SetRoughness(float roughness);
+    // Ambient occlusion in the red channel; it dims sky light, not lamps.
+    void SetOcclusionTexture(std::shared_ptr<Texture2D> _occlusionMap);
     void SetNormalTexture(std::shared_ptr<Texture2D> _normalMap);
-    void SetSpecularTexture(std::shared_ptr<Texture2D> _specularMap);
     void SetShadowTexture(std::shared_ptr<Texture2D> _shadowMap);
-    // Custom texture units borrow handles; their owners must outlive use.
+    [[nodiscard]] const glm::vec4& GetBaseColor() const noexcept {
+        return baseColor_;
+    }
+    [[nodiscard]] float GetMetallic() const noexcept { return metallic_; }
+    [[nodiscard]] float GetRoughness() const noexcept { return roughness_; }
+    // Custom texture units, from kFirstCustomTextureUnit up to the emissive
+    // unit, borrow handles; their owners must outlive use.
     void SetTexture(const std::shared_ptr<Texture2D>& _map, GLuint num);
     void SetTexture(GLuint _map, GLuint num);
     // Light the surface gives off by itself, added to the lit color whatever
@@ -38,7 +64,8 @@ public:
     }
     void SetEmissiveTexture(std::shared_ptr<Texture2D> _emissiveMap);
     // The emissive texture takes the last texture unit, so custom units
-    // (SetTexture) run from 4 up to, but not including, this one.
+    // (SetTexture) run from kFirstCustomTextureUnit up to, but not
+    // including, this one.
     [[nodiscard]] GLuint GetEmissiveTextureUnit() const noexcept {
         return static_cast<GLuint>(max_texture_units - 1);
     }
@@ -67,14 +94,16 @@ public:
 
 protected:
     void BindTextures() const;
+    void SetMaterialFactors();
     gsl_lite::not_null<std::shared_ptr<Shader>> shaderProgram;
-    std::shared_ptr<Texture2D> colorMap, normalMap, specularMap;
+    std::shared_ptr<Texture2D> colorMap, normalMap, metallicRoughnessMap;
     std::shared_ptr<Texture2D> shadowMap;
+    std::shared_ptr<Texture2D> occlusionMap;
     std::shared_ptr<Texture2D> emissiveMap;
     GLint colTexID{}, normSamplerID{};
     GLuint texBufferID{}, normBufferID{};
-    GLuint specBufferID{};
-    GLint specSamplerID{};
+    GLint metalRoughSamplerID{};
+    GLint occlusionSamplerID{};
     std::vector<GLint> abstractSamplersID;
     GLint shadowSamplerID{};
     GLint opacityID{-1};
@@ -85,6 +114,16 @@ protected:
     std::vector<GLuint> texturesID;
     std::shared_ptr<Shader> geometryPassShader_;
     std::vector<std::pair<std::string, glm::vec4>> vectors_;
+    glm::vec4 baseColor_{1.0F};
+    float metallic_{0.0F};
+    float roughness_{0.5F};
+
+private:
+    // The deferred pipeline hands its G-buffer to the light materials at
+    // units 4 and up, unit 4 included: light shaders have no occlusion map,
+    // so the position texture takes that unit.
+    friend class DeferredPipeline;
+    void SetGBufferTexture(GLuint texture, GLuint num);
 };
 
 #endif  // MATERIAL_H

@@ -19,6 +19,21 @@ std::array<GLenum, GBuffer::GBUFFER_NUM_TEXTURES> GeometryDrawBuffers() {
     }
     return buffers;
 }
+
+struct AttachmentFormat {
+    GLenum internalFormat;
+    GLint filter;
+};
+
+// The storage of each G-buffer texture, in enum order.
+constexpr std::array<AttachmentFormat, GBuffer::GBUFFER_NUM_TEXTURES>
+    kAttachmentFormats{{
+        {.internalFormat = GL_RGBA32F, .filter = GL_LINEAR},     // position
+        {.internalFormat = GL_SRGB8_ALPHA8, .filter = GL_LINEAR},  // base color
+        {.internalFormat = GL_RGBA16F, .filter = GL_LINEAR},     // normal
+        {.internalFormat = GL_RGBA8, .filter = GL_NEAREST},      // metal/rough
+        {.internalFormat = GL_RGBA16F, .filter = GL_LINEAR},     // emissive
+    }};
 }  // namespace
 
 GBuffer::GBuffer(GLsizei windowWidth, GLsizei windowHeight) {
@@ -65,9 +80,11 @@ bool GBuffer::Resize(GLsizei windowWidth, GLsizei windowHeight) {
                      m_textures.data());
     for (std::size_t i = 0; i < m_textures.size(); ++i) {
         const GLuint texture = m_textures.at(i);
-        glTextureStorage2D(texture, 1, GL_RGBA32F, windowWidth, windowHeight);
-        glTextureParameteri(texture, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTextureParameteri(texture, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        const AttachmentFormat format = kAttachmentFormats.at(i);
+        glTextureStorage2D(texture, 1, format.internalFormat, windowWidth,
+                           windowHeight);
+        glTextureParameteri(texture, GL_TEXTURE_MIN_FILTER, format.filter);
+        glTextureParameteri(texture, GL_TEXTURE_MAG_FILTER, format.filter);
         glTextureParameteri(texture, GL_TEXTURE_WRAP_S, GL_REPEAT);
         glTextureParameteri(texture, GL_TEXTURE_WRAP_T, GL_REPEAT);
         glNamedFramebufferTexture(

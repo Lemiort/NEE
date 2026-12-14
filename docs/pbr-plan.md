@@ -8,11 +8,14 @@ document and then deleted on 14 December 2026; nothing here depends on them.
 
 **Status, 14 December 2026.** Steps 1–3 are **merged into `master`**: the
 stacked PRs #77, #78 and #79 merged in order, and the tail PR #80 brought
-steps 2–3 onto the default branch. Step 4 continues on
-`engine-photometric-units`: **t10–t12 are done** (build clean, 132/132
-tests pass). Steps 5–8 have not been started. Nothing on screen changes
-until step 5. The immediate next action is task t13 — see _Resume checklist_
-at the end.
+steps 2–3 onto the default branch. Step 4 is **complete** on
+`engine-photometric-units` (t10–t13 and the GL tests done; build clean,
+134/134 tests pass; PR #81 open). **Step 5 is mostly done** on the same
+branch: shaders, G-buffer, material API, both pipelines, debug views and
+tests are committed (136/136 tests pass, the demo runs); the forest-ground
+textures, the demo materials, screenshots and the Mechapunk change remain.
+`PBR-MEMORY.md` records the design decisions — read it before continuing.
+Steps 6–8 have not been started.
 
 ## Goal
 
@@ -25,8 +28,8 @@ deferred and the forward pipeline.
 - [x] **Step 1** — one HDR frame path for both pipelines _(merged 14 December 2026; PR #77)_
 - [x] **Step 2** — linear color: sRGB textures, sRGB-encoded final pass _(merged 14 December 2026; PR #78, onto `master` via #80)_
 - [x] **Step 3** — shader `#include` support + CPU/GLSL PBR BRDF reference _(merged 14 December 2026; PR #79, onto `master` via #80)_
-- [ ] **Step 4** — physical units and camera exposure _(t10–t12 done on `engine-photometric-units`, 132/132 tests pass)_
-- [ ] **Step 5** — the PBR switch _(the first visible change)_
+- [x] **Step 4** — physical units and camera exposure _(done on `engine-photometric-units`, 134/134 tests pass; PR #81 open)_
+- [ ] **Step 5** — the PBR switch _(engine change done on `engine-photometric-units`, 136/136 tests pass; demo materials, textures and Mechapunk remain — see `PBR-MEMORY.md`)_
 - [ ] **Step 6** — ambient light from the sky
 - [ ] **Step 7** — materials loaded from model files
 - [ ] **Step 8** — demo grid and documentation
@@ -171,13 +174,17 @@ origin/master (26bff34, steps 1–3 merged)
 ### Step 5 — the PBR switch (one coordinated change; the visible payoff)
 
 Done together, because any one alone leaves a renderer that doesn't work.
+_Engine change done 14 December 2026 on `engine-photometric-units`
+(136/136 tests pass); every design decision (G-buffer formats, sampler-unit
+layout, uniform contracts, test shifts) is recorded in `PBR-MEMORY.md`._
 
-- [ ] Material API: `SetBaseColor`, `SetBaseColorTexture`, `SetMetallicRoughnessTexture`, `SetMetallic`, `SetRoughness`, `SetOcclusionTexture`, `SetNormalTexture`, `SetEmissive`; `SetSpecularTexture` and the specular map are removed outright.
-- [ ] G-buffer rebuilt to five targets, ~44 bytes a pixel instead of 96: world position (`RGBA32F`), base color + occlusion (`SRGB8_ALPHA8`), normal (`RGBA16F`), metallic + roughness (`RGBA8`), exposed emissive (`RGBA16F`); debug views and `RenderMode` entries follow.
-- [ ] Deferred lights: Cook-Torrance from `pbr.glsl`, smooth radius falloff (inverse square times a smooth window), inner and outer spot cones.
-- [ ] Forward: same lighting, all lights from a storage buffer instead of the first of each kind.
+- [x] Material API: `SetBaseColor`, `SetBaseColorTexture`, `SetMetallicRoughnessTexture`, `SetMetallic`, `SetRoughness`, `SetOcclusionTexture`, `SetNormalTexture`; `SetSpecularTexture` and the specular map are removed outright. _(Emissive keeps `SetEmissiveColor`/`SetEmissiveTexture`, in nits; no `SetEmissive` rename.)_
+- [x] G-buffer rebuilt to five targets, ~44 bytes a pixel instead of 96: world position (`RGBA32F`), base color + occlusion (`SRGB8_ALPHA8`), normal (`RGBA16F`), metallic + roughness (`RGBA8`), exposed emissive (`RGBA16F`); debug views and `RenderMode` entries follow.
+- [x] Deferred lights: Cook-Torrance from `pbr.glsl`, smooth radius falloff (inverse square times a smooth window), inner and outer spot cones. _(Spot range is the slant length `distance / cos(cutoff)`, and the stencil cone is that long; the inner cone is at 0.8 × cutoff.)_
+- [x] Forward: same lighting, all lights from a storage buffer instead of the first of each kind. _(`ForwardLightBuffer`, std430 at binding 0.)_
+- [ ] Demo scene: distinct PBR materials, Poly Haven `forrest_ground_01` (2k) tiled on the ground via `uvScale`; screenshots of deferred, forward and debug views.
 - [ ] Mechapunk updated in a matching change. ⚠️
-- [ ] Tests: one sphere under one light compared with `Pbr.cpp` at several pixels (dielectric and metal, low and high roughness) in both pipelines; forward-vs-deferred parity with lights; on llvmpipe and on a GPU.
+- [x] Tests: one sphere under one light compared with `Pbr.cpp` at several pixels (dielectric and metal, low and high roughness) in both pipelines; forward-vs-deferred parity with lights; on llvmpipe and on a GPU.
 
 ### Step 6 — ambient light from the sky
 

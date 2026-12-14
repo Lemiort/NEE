@@ -299,12 +299,12 @@ void Application::RenderScene() {
                 switch (renderMode) {
                     case RenderMode::PositionBuffer:
                         return GBufferDebugView::Position;
-                    case RenderMode::DiffuseBuffer:
-                        return GBufferDebugView::Diffuse;
+                    case RenderMode::BaseColorBuffer:
+                        return GBufferDebugView::BaseColor;
                     case RenderMode::NormalBuffer:
                         return GBufferDebugView::Normal;
-                    case RenderMode::TextureCoordinateBuffer:
-                        return GBufferDebugView::TextureCoordinates;
+                    case RenderMode::MetallicRoughnessBuffer:
+                        return GBufferDebugView::MetallicRoughness;
                     case RenderMode::EmissiveBuffer:
                         return GBufferDebugView::Emissive;
                     default:

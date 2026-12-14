@@ -6,9 +6,9 @@ class GBuffer;
 
 enum class GBufferDebugView {
     Position,
-    Diffuse,
+    BaseColor,
     Normal,
-    TextureCoordinates,
+    MetallicRoughness,
     Emissive
 };
 

@@ -78,16 +78,16 @@ TEST_F(MaterialTextureOwnership, DestructionPreservesBorrowedAttachments) {
     constexpr GLuint normalTexture = 10002;
     {
         Material material(gsl_lite::not_null{std::make_shared<Shader>()});
-        material.SetTexture(positionTexture, 4);
-        material.SetTexture(normalTexture, 5);
+        material.SetTexture(positionTexture, 5);
+        material.SetTexture(normalTexture, 6);
         material.Use();
         EXPECT_NE(std::ranges::find(
                       textureBindings,
-                      std::pair<GLenum, GLuint>{GL_TEXTURE4, positionTexture}),
+                      std::pair<GLenum, GLuint>{GL_TEXTURE5, positionTexture}),
                   textureBindings.end());
         EXPECT_NE(std::ranges::find(
                       textureBindings,
-                      std::pair<GLenum, GLuint>{GL_TEXTURE5, normalTexture}),
+                      std::pair<GLenum, GLuint>{GL_TEXTURE6, normalTexture}),
                   textureBindings.end());
     }
     EXPECT_FALSE(WasDeleted(positionTexture));
@@ -99,9 +99,9 @@ TEST_F(MaterialTextureOwnership, RebindingPreservesOldAndNewAttachments) {
     constexpr GLuint newTexture = 10002;
     {
         Material material(gsl_lite::not_null{std::make_shared<Shader>()});
-        material.SetTexture(oldTexture, 4);
+        material.SetTexture(oldTexture, 5);
         material.Use();
-        material.SetTexture(newTexture, 4);
+        material.SetTexture(newTexture, 5);
         material.Use();
     }
     EXPECT_FALSE(WasDeleted(oldTexture));
@@ -133,11 +133,29 @@ TEST_F(MaterialTextureOwnership, BorrowedSharedTextureRemainsOwnedByCaller) {
     auto texture = std::make_shared<Texture2D>(textureId);
     {
         Material material(gsl_lite::not_null{std::make_shared<Shader>()});
-        material.SetTexture(texture, 4);
+        material.SetTexture(texture, 5);
         material.Use();
     }
     EXPECT_FALSE(WasDeleted(textureId));
     texture.reset();
     EXPECT_EQ(std::ranges::count(deletedTextures, textureId), 1);
+}
+TEST_F(MaterialTextureOwnership, OcclusionTextureTakesUnitFour) {
+    // Unit 4 belongs to the occlusion map: custom textures may not use it.
+    constexpr GLuint occlusionTexture = 10001;
+    constexpr GLuint customTexture = 10002;
+    Material material(gsl_lite::not_null{std::make_shared<Shader>()});
+    material.SetOcclusionTexture(
+        std::make_shared<Texture2D>(occlusionTexture));
+    material.SetTexture(customTexture, 4);
+    material.Use();
+    EXPECT_NE(std::ranges::find(
+                  textureBindings,
+                  std::pair<GLenum, GLuint>{GL_TEXTURE4, occlusionTexture}),
+              textureBindings.end());
+    EXPECT_EQ(std::ranges::find(
+                  textureBindings,
+                  std::pair<GLenum, GLuint>{GL_TEXTURE4, customTexture}),
+              textureBindings.end());
 }
 }  // namespace

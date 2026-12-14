@@ -29,14 +29,15 @@ std::shared_ptr<Texture2D> LoadRequiredTexture(const std::string& path,
 
 Material::Material(gsl_lite::not_null<std::shared_ptr<Shader>> shader)
     : shaderProgram(std::move(shader)) {
-    // The base color is a color image stored sRGB-encoded; normals, the
-    // specular mask and the white shadow mask are linear data.
+    // The base color is a color image stored sRGB-encoded; normals and the
+    // white masks are linear data. White leaves the metallic-roughness,
+    // occlusion and emissive factors as they are.
     colorMap = LoadRequiredTexture("textures/checker.tga", ColorSpace::Srgb);
     normalMap =
         LoadRequiredTexture("textures/normal_map.tga", ColorSpace::Linear);
-    specularMap =
-        LoadRequiredTexture("textures/specular.tga", ColorSpace::Linear);
     shadowMap = LoadRequiredTexture("textures/white.png", ColorSpace::Linear);
+    metallicRoughnessMap = shadowMap;
+    occlusionMap = shadowMap;
     emissiveMap = shadowMap;
 
     shaderProgram->Link();
@@ -46,18 +47,26 @@ Material::Material(gsl_lite::not_null<std::shared_ptr<Shader>> shader)
     const GLuint program = shaderProgram->GetShaderProgramId();
     colTexID = shaderProgram->GetUniformLocation("colTexSampler");
     normSamplerID = shaderProgram->GetUniformLocation("normTexSampler");
-    specSamplerID = shaderProgram->GetUniformLocation("specTexSampler");
+    metalRoughSamplerID =
+        shaderProgram->GetUniformLocation("metalRoughTexSampler");
+    occlusionSamplerID =
+        shaderProgram->GetUniformLocation("occlusionTexSampler");
     shadowSamplerID = shaderProgram->GetUniformLocation("shadowTexSampler");
     glProgramUniform1i(program, colTexID, 0);
     glProgramUniform1i(program, normSamplerID, 1);
-    glProgramUniform1i(program, specSamplerID, 2);
+    glProgramUniform1i(program, metalRoughSamplerID, 2);
     glProgramUniform1i(program, shadowSamplerID, 3);
+    glProgramUniform1i(program, occlusionSamplerID,
+                       static_cast<GLint>(kOcclusionTextureUnit));
     opacityID = shaderProgram->GetUniformLocation("opacity");
     emissiveID = shaderProgram->GetUniformLocation("emissiveColor");
     emissiveSamplerID = shaderProgram->GetUniformLocation("emissiveTexSampler");
     glProgramUniform1i(program, emissiveSamplerID,
                        static_cast<GLint>(GetEmissiveTextureUnit()));
-    for (GLint unit = 4; unit < max_texture_units - 1; ++unit) {
+    // Light materials read the G-buffer as gSampler4 and up (see
+    // SetGBufferTexture), so the names start at the occlusion unit.
+    for (GLint unit = kOcclusionTextureUnit; unit < max_texture_units - 1;
+         ++unit) {
         auto& location = abstractSamplersID.at(static_cast<std::size_t>(unit));
         location = shaderProgram->GetUniformLocation("gSampler" +
                                                      ConvertToString(unit));
@@ -68,14 +77,22 @@ Material::Material(gsl_lite::not_null<std::shared_ptr<Shader>> shader)
 Material::~Material() = default;
 
 void Material::BindTextures() const {
+    // Unit 4 holds the occlusion map, unless the material was handed a
+    // G-buffer texture there (light materials, which have no occlusion).
+    const GLuint unit4 = texturesID.at(kOcclusionTextureUnit) != 0
+                             ? texturesID.at(kOcclusionTextureUnit)
+                             : occlusionMap->GetTextureID();
     const std::array textures{
         colorMap->GetTextureID(), normalMap->GetTextureID(),
-        specularMap->GetTextureID(), shadowMap->GetTextureID()};
+        metallicRoughnessMap->GetTextureID(), shadowMap->GetTextureID(),
+        unit4};
     glBindTextures(0, static_cast<GLsizei>(textures.size()), textures.data());
     const GLuint emissiveUnit = GetEmissiveTextureUnit();
-    if (emissiveUnit > 4)
-        glBindTextures(4, static_cast<GLsizei>(emissiveUnit - 4),
-                       texturesID.data() + 4);
+    if (emissiveUnit > kFirstCustomTextureUnit)
+        glBindTextures(kFirstCustomTextureUnit,
+                       static_cast<GLsizei>(emissiveUnit -
+                                            kFirstCustomTextureUnit),
+                       texturesID.data() + kFirstCustomTextureUnit);
     const GLuint emissive = emissiveMap->GetTextureID();
     glBindTextures(emissiveUnit, 1, &emissive);
 }
@@ -96,16 +113,21 @@ void Material::UseWithShader(Shader& shader, float drawOpacity) const {
     const GLuint program = shader.GetShaderProgramId();
     glProgramUniform1i(program, shader.GetUniformLocation("colTexSampler"), 0);
     glProgramUniform1i(program, shader.GetUniformLocation("normTexSampler"), 1);
-    glProgramUniform1i(program, shader.GetUniformLocation("specTexSampler"), 2);
+    glProgramUniform1i(program,
+                       shader.GetUniformLocation("metalRoughTexSampler"), 2);
     glProgramUniform1i(program, shader.GetUniformLocation("shadowTexSampler"),
                        3);
+    glProgramUniform1i(program,
+                       shader.GetUniformLocation("occlusionTexSampler"),
+                       static_cast<GLint>(kOcclusionTextureUnit));
     glProgramUniform1f(program, shader.GetUniformLocation("opacity"),
                        drawOpacity);
     glProgramUniform3f(program, shader.GetUniformLocation("emissiveColor"),
                        emissiveColor_.r, emissiveColor_.g, emissiveColor_.b);
     glProgramUniform1i(program, shader.GetUniformLocation("emissiveTexSampler"),
                        static_cast<GLint>(GetEmissiveTextureUnit()));
-    for (GLint unit = 4; unit < max_texture_units - 1; ++unit) {
+    for (GLint unit = kOcclusionTextureUnit; unit < max_texture_units - 1;
+         ++unit) {
         if (texturesID.at(static_cast<std::size_t>(unit)) == 0) continue;
         glProgramUniform1i(
             program,
@@ -125,16 +147,44 @@ void Material::SetVector(const std::string& name, const glm::vec4& value) {
     vectors_.emplace_back(name, value);
 }
 
-void Material::SetColorTexture(std::shared_ptr<Texture2D> _colorMap) {
+void Material::SetBaseColorTexture(std::shared_ptr<Texture2D> _colorMap) {
     colorMap = std::move(_colorMap);
+}
+
+void Material::SetBaseColor(const glm::vec4& color) {
+    baseColor_ = color;
+    SetMaterialFactors();
+}
+
+void Material::SetMetallicRoughnessTexture(
+    std::shared_ptr<Texture2D> _metallicRoughnessMap) {
+    metallicRoughnessMap = std::move(_metallicRoughnessMap);
+}
+
+void Material::SetMetallic(float metallic) {
+    metallic_ = metallic;
+    SetMaterialFactors();
+}
+
+void Material::SetRoughness(float roughness) {
+    roughness_ = roughness;
+    SetMaterialFactors();
+}
+
+void Material::SetOcclusionTexture(std::shared_ptr<Texture2D> _occlusionMap) {
+    occlusionMap = std::move(_occlusionMap);
+}
+
+// The factors reach the shaders as material vectors, so they follow the
+// material to whichever shader draws it.
+void Material::SetMaterialFactors() {
+    SetVector("baseColorFactor", baseColor_);
+    SetVector("metallicRoughnessFactor",
+              glm::vec4(metallic_, roughness_, 0.0F, 0.0F));
 }
 
 void Material::SetNormalTexture(std::shared_ptr<Texture2D> _normalMap) {
     normalMap = std::move(_normalMap);
-}
-
-void Material::SetSpecularTexture(std::shared_ptr<Texture2D> _specularMap) {
-    specularMap = std::move(_specularMap);
 }
 
 void Material::SetShadowTexture(std::shared_ptr<Texture2D> _shadowMap) {
@@ -146,7 +196,7 @@ void Material::SetEmissiveTexture(std::shared_ptr<Texture2D> _emissiveMap) {
 }
 
 void Material::SetTexture(const std::shared_ptr<Texture2D>& _map, GLuint num) {
-    if (num <= 3 || num >= GetEmissiveTextureUnit()) {
+    if (num < kFirstCustomTextureUnit || num >= GetEmissiveTextureUnit()) {
         spdlog::error("Texture unit {} is outside the available range", num);
         return;
     }
@@ -154,9 +204,18 @@ void Material::SetTexture(const std::shared_ptr<Texture2D>& _map, GLuint num) {
 }
 
 void Material::SetTexture(GLuint _map, GLuint num) {
-    if (num <= 3 || num >= GetEmissiveTextureUnit()) {
+    if (num < kFirstCustomTextureUnit || num >= GetEmissiveTextureUnit()) {
         spdlog::error("Texture unit {} is outside the available range", num);
         return;
     }
     texturesID.at(num) = _map;
+}
+
+void Material::SetGBufferTexture(GLuint texture, GLuint num) {
+    if (num < kOcclusionTextureUnit || num >= GetEmissiveTextureUnit()) {
+        spdlog::error("G-buffer texture unit {} is outside the available range",
+                      num);
+        return;
+    }
+    texturesID.at(num) = texture;
 }
