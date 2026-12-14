@@ -3,7 +3,7 @@
 
 #include <glm/ext/vector_float3.hpp>
 
-// The sky DeferredPipeline::SetSky draws wherever no surface covers the
+// The sky PostProcess::SetSky draws wherever no surface covers the
 // screen, behind transparent meshes and particles. Colors are HDR light, like
 // emissive colors, so a sun brighter than 1 blooms. The engine has no clock:
 // the application moves the sun and moon and sets the rest.

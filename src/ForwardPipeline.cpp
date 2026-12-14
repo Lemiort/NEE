@@ -14,9 +14,11 @@
 #include <vector>
 
 #include "Billboard.hpp"
+#include "GBuffer.hpp"
 #include "Material.hpp"
 #include "Mesh.hpp"
 #include "ParticleSystem.hpp"
+#include "PostProcess.hpp"
 
 namespace {
 void SetLightColor(GLint uniformLocation, const glm::vec3& color) {
@@ -46,22 +48,32 @@ ForwardPipeline::ForwardPipeline(
     spotLightCutoffUniform_ = meshShader_->GetUniformLocation("sLightCutoff");
 }
 
-void ForwardPipeline::Render(const SceneView& scene) {
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    if (scene.skybox != nullptr) {
-        scene.skybox->Draw(scene.camera);
-    }
+void ForwardPipeline::Render(const SceneView& scene, GBuffer& target,
+                             PostProcess& postProcess) {
+    target.StartFrame();
+    // The light target's depth and stencil buffers start each frame cleared.
+    glDepthMask(GL_TRUE);
+    glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
     PrepareLighting(scene);
     glDisable(GL_BLEND);
     glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_TRUE);
     const Frustum frustum =
         Frustum::FromViewProjection(scene.camera.GetViewProjectionMatrix());
     statistics_ = instanceRenderer_.Render(scene.queue.GetOpaqueMeshes(),
                                            meshBindings_, frustum);
     statistics_ += MeshInstanceRenderer::RenderBatches(
         scene.queue.GetOpaqueBatches(), meshBindings_, frustum);
-    RenderTransparentObjects(scene);
+    // The sky and the transparent objects draw over the meshes without
+    // writing depth.
+    glDepthMask(GL_FALSE);
+    postProcess.DrawSky(scene.camera);
+    if (scene.skybox != nullptr) {
+        scene.skybox->Draw(scene.camera);
+    }
+    // The sky and skybox passes bound their own shaders; RenderTransparent
+    // binds the mesh shader again.
+    RenderTransparent(scene);
+    postProcess.Present(target.GetLightTexture(), scene.camera);
 }
 
 void ForwardPipeline::RenderTransparent(const SceneView& scene) {

@@ -275,7 +275,7 @@ void Application::RenderScene() {
     const SceneView sceneView = scene.CreateView(pGameCamera, renderQueue);
     switch (renderMode) {
         case RenderMode::ForwardRendering:
-            forwardPipeline->Render(sceneView);
+            forwardPipeline->Render(sceneView, *gBuffer1, *postProcess);
             break;
         case RenderMode::DeferredShading:
             deferredPipeline->Render(sceneView, *forwardPipeline);
@@ -617,6 +617,20 @@ int Application::InitScene(GLFWwindow& window) {
                         .stretch = 0.03F,
                         .additive = true});
     lastParticleTime_ = glfwGetTime();
+    postProcess = std::make_shared<PostProcess>(PostProcessResources{
+        .toneMapShader = gsl_lite::not_null{CreateShader(
+            {{"shaders/tonemap.vsh", ShaderType::Vertex},
+             {"shaders/tonemap.fsh", ShaderType::Fragment}})},
+        .bloomDownsampleShader = gsl_lite::not_null{CreateShader(
+            {{"shaders/fullscreen.vsh", ShaderType::Vertex},
+             {"shaders/bloom_downsample.fsh", ShaderType::Fragment}})},
+        .bloomUpsampleShader = gsl_lite::not_null{CreateShader(
+            {{"shaders/fullscreen.vsh", ShaderType::Vertex},
+             {"shaders/bloom_upsample.fsh", ShaderType::Fragment}})},
+        .skyShader = gsl_lite::not_null{CreateShader(
+            {{"shaders/sky.vsh", ShaderType::Vertex},
+             {"shaders/sky.fsh", ShaderType::Fragment}})},
+    });
     deferredPipeline =
         std::make_unique<DeferredPipeline>(DeferredPipelineResources{
             .gBuffer = gsl_lite::not_null{gBuffer1},
@@ -626,18 +640,7 @@ int Application::InitScene(GLFWwindow& window) {
             .spotLightShader = gsl_lite::not_null{DSSpotLightShader},
             .directionalLightShader =
                 gsl_lite::not_null{DSDirectionalLightShader},
-            .toneMapShader = gsl_lite::not_null{CreateShader(
-                {{"shaders/tonemap.vsh", ShaderType::Vertex},
-                 {"shaders/tonemap.fsh", ShaderType::Fragment}})},
-            .bloomDownsampleShader = gsl_lite::not_null{CreateShader(
-                {{"shaders/fullscreen.vsh", ShaderType::Vertex},
-                 {"shaders/bloom_downsample.fsh", ShaderType::Fragment}})},
-            .bloomUpsampleShader = gsl_lite::not_null{CreateShader(
-                {{"shaders/fullscreen.vsh", ShaderType::Vertex},
-                 {"shaders/bloom_upsample.fsh", ShaderType::Fragment}})},
-            .skyShader = gsl_lite::not_null{CreateShader(
-                {{"shaders/sky.vsh", ShaderType::Vertex},
-                 {"shaders/sky.fsh", ShaderType::Fragment}})},
+            .postProcess = gsl_lite::not_null{postProcess},
             .stencilMaterial = gsl_lite::not_null{DSStencilPassMaterial},
             .pointLightMaterial = gsl_lite::not_null{DSPointLightMaterial},
             .spotLightMaterial = gsl_lite::not_null{DSSpotLightMaterial},
@@ -699,7 +702,7 @@ void Application::DrawRenderStatistics() {
 
 void Application::DrawToneMappingControls() {
     ImGui::SeparatorText("Tone mapping");
-    ToneMapping toneMapping = deferredPipeline->GetToneMapping();
+    ToneMapping toneMapping = postProcess->GetToneMapping();
     constexpr std::array<const char*, 3> kOperators{"None (clamp)", "Reinhard",
                                                     "ACES"};
     int selected = static_cast<int>(toneMapping.op);
@@ -709,9 +712,9 @@ void Application::DrawToneMappingControls() {
                                   "%.2f", ImGuiSliderFlags_Logarithmic);
     if (changed) {
         toneMapping.op = static_cast<ToneMapOperator>(selected);
-        deferredPipeline->SetToneMapping(toneMapping);
+        postProcess->SetToneMapping(toneMapping);
     }
-    BloomSettings bloom = deferredPipeline->GetBloom();
+    BloomSettings bloom = postProcess->GetBloom();
     bool bloomChanged =
         ImGui::SliderFloat("Bloom", &bloom.strength, 0.0F, 1.0F, "%.3f");
     bloomChanged |= ImGui::SliderFloat("Bloom threshold", &bloom.threshold,
@@ -719,7 +722,7 @@ void Application::DrawToneMappingControls() {
     bloomChanged |=
         ImGui::SliderFloat("Bloom radius", &bloom.radius, 0.5F, 3.0F, "%.2f");
     if (bloomChanged) {
-        deferredPipeline->SetBloom(bloom);
+        postProcess->SetBloom(bloom);
     }
     DrawSkyControls();
 }
@@ -728,7 +731,7 @@ void Application::DrawSkyControls() {
     // The procedural sky shows where the cubemap skybox does not cover the
     // screen; turn the skybox off in the scene to see all of it.
     ImGui::SeparatorText("Sky");
-    SkySettings sky = deferredPipeline->GetSky();
+    SkySettings sky = postProcess->GetSky();
     bool changed = ImGui::Checkbox("Procedural sky", &sky.enabled);
     bool atmosphere = sky.model == SkyModel::Atmosphere;
     ImGui::SameLine();
@@ -754,7 +757,7 @@ void Application::DrawSkyControls() {
                     .radiusDegrees = 1.0F};
         sky.glowColor = glm::vec3(0.6F, 0.4F, 0.2F);
         sky.cloudColor = glm::vec3(0.3F);
-        deferredPipeline->SetSky(sky);
+        postProcess->SetSky(sky);
     }
 }
 

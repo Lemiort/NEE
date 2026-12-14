@@ -17,11 +17,18 @@
 #include "Shader.hpp"
 #include "Skybox.hpp"
 
+class GBuffer;
+class PostProcess;
+
 class ForwardPipeline {
 public:
     explicit ForwardPipeline(
         gsl_lite::not_null<std::shared_ptr<Shader>> meshShader);
-    void Render(const SceneView& scene);
+    // Lights the scene into `target`'s light texture, using its depth
+    // buffer, then lets `postProcess` add the sky and present the frame, as
+    // the deferred pipeline does.
+    void Render(const SceneView& scene, GBuffer& target,
+                PostProcess& postProcess);
     void RenderTransparent(const SceneView& scene);
     // What the last Render drew and culled of the opaque meshes and batches.
     [[nodiscard]] const RenderStatistics& GetStatistics() const noexcept {

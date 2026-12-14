@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <glm/ext/matrix_clip_space.hpp>
@@ -32,6 +33,7 @@
 #include "MeshInstanceRenderer.hpp"
 #include "ModelLoader.hpp"
 #include "ParticleSystem.hpp"
+#include "PostProcess.hpp"
 #include "RandomTexture.hpp"
 #include "Screenshot.hpp"
 #include "Shader.hpp"
@@ -636,6 +638,7 @@ TEST_F(OpenGLRender, GBufferCreationAndResizeAreComplete) {
 struct Pipelines {
     std::shared_ptr<Shader> meshShader;
     std::shared_ptr<GBuffer> gBuffer;
+    std::shared_ptr<PostProcess> postProcess;
     std::unique_ptr<DeferredPipeline> deferred;
     std::unique_ptr<ForwardPipeline> forward;
 };
@@ -659,6 +662,15 @@ Pipelines MakePipelines() {
     const auto spot = shader("DSSpotLight.vsh", "DSSpotLight.fsh");
     const auto directional =
         shader("DSDirectionalLight.vsh", "DSDirectionalLight.fsh");
+    pipelines.postProcess = std::make_shared<PostProcess>(PostProcessResources{
+        .toneMapShader =
+            gsl_lite::not_null{shader("tonemap.vsh", "tonemap.fsh")},
+        .bloomDownsampleShader = gsl_lite::not_null{shader(
+            "fullscreen.vsh", "bloom_downsample.fsh")},
+        .bloomUpsampleShader =
+            gsl_lite::not_null{shader("fullscreen.vsh", "bloom_upsample.fsh")},
+        .skyShader = gsl_lite::not_null{shader("sky.vsh", "sky.fsh")},
+    });
     pipelines.deferred =
         std::make_unique<DeferredPipeline>(DeferredPipelineResources{
             .gBuffer = gsl_lite::not_null{pipelines.gBuffer},
@@ -668,13 +680,7 @@ Pipelines MakePipelines() {
             .pointLightShader = gsl_lite::not_null{point},
             .spotLightShader = gsl_lite::not_null{spot},
             .directionalLightShader = gsl_lite::not_null{directional},
-            .toneMapShader =
-                gsl_lite::not_null{shader("tonemap.vsh", "tonemap.fsh")},
-            .bloomDownsampleShader = gsl_lite::not_null{shader(
-                "fullscreen.vsh", "bloom_downsample.fsh")},
-            .bloomUpsampleShader = gsl_lite::not_null{shader(
-                "fullscreen.vsh", "bloom_upsample.fsh")},
-            .skyShader = gsl_lite::not_null{shader("sky.vsh", "sky.fsh")},
+            .postProcess = gsl_lite::not_null{pipelines.postProcess},
             .stencilMaterial = material(stencil),
             .pointLightMaterial = material(point),
             .spotLightMaterial = material(spot),
@@ -771,6 +777,78 @@ TEST_F(OpenGLRender, DeferredPipelineAddsEmissiveLightWithoutLights) {
     EXPECT_EQ(background[1], 0);
     EXPECT_EQ(background[2], 0);
     EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
+TEST_F(OpenGLRender, ForwardPipelineDrawsTheSameUnlitFrameAsDeferred) {
+    // With no lights both pipelines show only emissive light, the sky and the
+    // post-processing they share, so their frames should match.
+    Pipelines pipelines = MakePipelines();
+    const auto& meshShader = pipelines.meshShader;
+    const auto glowing =
+        std::make_shared<Material>(gsl_lite::not_null{meshShader});
+    glowing->SetEmissiveColor({0.2F, 0.6F, 1.0F});
+    const auto textured =
+        std::make_shared<Material>(gsl_lite::not_null{meshShader});
+    textured->SetEmissiveTexture(SolidTexture({255, 128, 0, 255}));
+    textured->SetEmissiveColor({1.0F, 0.5F, 1.0F});
+    Mesh mesh(gsl_lite::not_null{glowing},
+              Asset("models/cube2x2x2.obj").string());
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {-0.8F, 0.0F, -3.0F}, .scale = glm::vec3(0.35F)},
+        glowing);
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.8F, 0.0F, -3.0F}, .scale = glm::vec3(0.35F)},
+        textured);
+    // The shared sky and tone mapping passes must run in both frames.
+    pipelines.postProcess->SetSky({.enabled = true});
+    pipelines.postProcess->SetToneMapping({.op = ToneMapOperator::Reinhard});
+
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    const SceneView view{.camera = camera, .queue = queue};
+    const auto frame = [](const auto& render) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+        glClear(GL_COLOR_BUFFER_BIT);
+        render();
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        glReadBuffer(GL_BACK);
+        Image image(kSize * kSize * 4);
+        glReadPixels(0, 0, kSize, kSize, GL_RGBA, GL_UNSIGNED_BYTE,
+                     image.data());
+        return image;
+    };
+    const Image deferredFrame =
+        frame([&] { pipelines.deferred->Render(view, *pipelines.forward); });
+    ASSERT_EQ(glGetError(), GL_NO_ERROR);
+    const Image forwardFrame = frame([&] {
+        pipelines.forward->Render(view, *pipelines.gBuffer,
+                                  *pipelines.postProcess);
+    });
+    ASSERT_EQ(glGetError(), GL_NO_ERROR);
+
+    std::size_t differing = 0;
+    for (std::size_t pixel = 0; pixel < deferredFrame.size(); pixel += 4) {
+        for (int channel = 0; channel < 3; ++channel) {
+            if (std::abs(static_cast<int>(deferredFrame.at(pixel + channel)) -
+                         static_cast<int>(forwardFrame.at(pixel + channel))) >
+                2) {
+                ++differing;
+                break;
+            }
+        }
+    }
+    EXPECT_EQ(differing, 0U);
+    const auto red = [](const Image& image, int x, int y) {
+        return image.at(static_cast<std::size_t>((y * kSize + x) * 4));
+    };
+    // The forward frame drew the left cube, and the sky covers the top of
+    // the screen.
+    EXPECT_GT(red(forwardFrame, 34, kSize / 2), 0);
+    EXPECT_GT(red(forwardFrame, 0, kSize - 1), 0);
+    EXPECT_EQ(pipelines.forward->GetStatistics().meshesDrawn, 2U);
 }
 
 // A geometry-pass shader for a material: it writes its `tint` uniform,
@@ -962,14 +1040,15 @@ TEST_F(OpenGLRender, LightAboveOneSurvivesUntilToneMapping) {
         Transform{.position = {0.0F, 0.0F, -3.0F}, .scale = glm::vec3(0.35F)},
         bright);
 
-    EXPECT_EQ(pipelines.deferred->GetToneMapping().op, ToneMapOperator::None);
-    EXPECT_EQ(pipelines.deferred->GetToneMapping().exposure, 1.0F);
+    EXPECT_EQ(pipelines.postProcess->GetToneMapping().op,
+              ToneMapOperator::None);
+    EXPECT_EQ(pipelines.postProcess->GetToneMapping().exposure, 1.0F);
     const auto clamped = RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
     EXPECT_EQ(clamped[0], 255);
     EXPECT_EQ(clamped[1], 255);
     EXPECT_EQ(clamped[2], 0);
 
-    pipelines.deferred->SetToneMapping(
+    pipelines.postProcess->SetToneMapping(
         {.op = ToneMapOperator::None, .exposure = 0.5F});
     const auto exposed = RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
     EXPECT_EQ(exposed[0], 255);
@@ -991,10 +1070,10 @@ TEST_F(OpenGLRender, ToneMappingOperatorsCompressLight) {
         Transform{.position = {0.0F, 0.0F, -3.0F}, .scale = glm::vec3(0.35F)},
         white);
 
-    pipelines.deferred->SetToneMapping({.op = ToneMapOperator::Reinhard});
+    pipelines.postProcess->SetToneMapping({.op = ToneMapOperator::Reinhard});
     const auto reinhard = RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
     EXPECT_NEAR(reinhard[0], 128, 1);
-    pipelines.deferred->SetToneMapping({.op = ToneMapOperator::Aces});
+    pipelines.postProcess->SetToneMapping({.op = ToneMapOperator::Aces});
     const auto aces = RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
     EXPECT_NEAR(aces[0], 205, 1);
     // The background stays black whatever the operator.
@@ -1016,9 +1095,9 @@ TEST_F(OpenGLRender, SkyFillsOnlyWhatNoSurfaceCovers) {
         Transform{.position = {0.0F, 0.0F, -3.0F}, .scale = glm::vec3(0.35F)},
         plain);
 
-    EXPECT_FALSE(pipelines.deferred->GetSky().enabled);
+    EXPECT_FALSE(pipelines.postProcess->GetSky().enabled);
     const glm::vec3 blue{0.2F, 0.4F, 0.6F};
-    pipelines.deferred->SetSky(
+    pipelines.postProcess->SetSky(
         {.enabled = true, .zenith = blue, .horizon = blue, .ground = blue});
     const auto cube = RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
     EXPECT_EQ(cube[0], 0);
@@ -1029,7 +1108,7 @@ TEST_F(OpenGLRender, SkyFillsOnlyWhatNoSurfaceCovers) {
     EXPECT_NEAR(sky[1], 102, 1);
     EXPECT_NEAR(sky[2], 153, 1);
 
-    pipelines.deferred->SetSky({});
+    pipelines.postProcess->SetSky({});
     const auto off = RenderAndRead(pipelines, queue, 4, kSize - 4);
     EXPECT_EQ(off[0], 0);
     EXPECT_EQ(off[1], 0);
@@ -1044,13 +1123,13 @@ TEST_F(OpenGLRender, SkyBlendsToTheZenithAndShowsTheSun) {
     // The sun 10 degrees up straight ahead, 4 degrees wide: about 19 pixels
     // above the middle of the screen.
     const float up = glm::tan(glm::radians(10.0F));
-    pipelines.deferred->SetSky({.enabled = true,
-                                .zenith = {0.0F, 0.0F, 1.0F},
-                                .horizon = {1.0F, 0.0F, 0.0F},
-                                .ground = {0.0F, 1.0F, 0.0F},
-                                .sun = {.direction = {0.0F, up, -1.0F},
-                                        .color = glm::vec3(4.0F),
-                                        .radiusDegrees = 4.0F}});
+    pipelines.postProcess->SetSky({.enabled = true,
+                                   .zenith = {0.0F, 0.0F, 1.0F},
+                                   .horizon = {1.0F, 0.0F, 0.0F},
+                                   .ground = {0.0F, 1.0F, 0.0F},
+                                   .sun = {.direction = {0.0F, up, -1.0F},
+                                           .color = glm::vec3(4.0F),
+                                           .radiusDegrees = 4.0F}});
     const auto top = RenderAndRead(pipelines, queue, 4, kSize - 1);
     EXPECT_GT(top[2], 128);
     EXPECT_GT(top[2], top[0]);
@@ -1071,9 +1150,9 @@ TEST_F(OpenGLRender, SkyBlendsToTheZenithAndShowsTheSun) {
     EXPECT_LT(beside[1], 30);
 
     // Below the horizon the ground hides the sun.
-    auto sky = pipelines.deferred->GetSky();
+    auto sky = pipelines.postProcess->GetSky();
     sky.sun.direction = {0.0F, -up, -1.0F};
-    pipelines.deferred->SetSky(sky);
+    pipelines.postProcess->SetSky(sky);
     const auto hidden =
         RenderAndRead(pipelines, queue, kSize / 2, (kSize / 2) - 19);
     EXPECT_EQ(hidden[0], 0);
@@ -1098,7 +1177,7 @@ TEST_F(OpenGLRender, AtmosphereDrawsWhatSkyRadianceComputes) {
     SkySettings sky{.enabled = true, .model = SkyModel::Atmosphere};
     sky.ground = {0.05F, 0.05F, 0.05F};
     sky.sun = {.direction = {0.3F, 0.03F, -1.0F}, .color = glm::vec3(4.0F)};
-    pipelines.deferred->SetSky(sky);
+    pipelines.postProcess->SetSky(sky);
     const Image image = RenderAndReadAll(pipelines, queue);
     SaveImage("sky-sunset", image);
     const float tangent = glm::tan(glm::radians(30.0F));
@@ -1133,19 +1212,19 @@ TEST_F(OpenGLRender, StarsShowOnlyInADarkClearSky) {
     SkySettings sky{.enabled = true, .model = SkyModel::Atmosphere};
     sky.sun = {.direction = {0.0F, -0.5F, -1.0F}, .color = glm::vec3(20.0F)};
     sky.stars = 2.0F;
-    pipelines.deferred->SetSky(sky);
+    pipelines.postProcess->SetSky(sky);
     EXPECT_GT(bright(RenderAndReadAll(pipelines, queue)), 0);
     sky.cloudColor = glm::vec3(0.0F);
     sky.cloudCover = 1.0F;
-    pipelines.deferred->SetSky(sky);
+    pipelines.postProcess->SetSky(sky);
     EXPECT_EQ(bright(RenderAndReadAll(pipelines, queue)), 0);
     // By day the sky hides them.
     sky.cloudCover = 0.0F;
     sky.sun.direction = {0.0F, 1.0F, -0.2F};
-    pipelines.deferred->SetSky(sky);
+    pipelines.postProcess->SetSky(sky);
     const Image withStars = RenderAndReadAll(pipelines, queue);
     sky.stars = 0.0F;
-    pipelines.deferred->SetSky(sky);
+    pipelines.postProcess->SetSky(sky);
     EXPECT_EQ(withStars, RenderAndReadAll(pipelines, queue));
 }
 
@@ -1175,9 +1254,9 @@ TEST_F(OpenGLRender, BloomSpillsBrightLightOnlyWhenEnabled) {
     const RenderQueue dimQueue = queueOf(dim);
     constexpr int kNear = (kSize / 2) + 12;
 
-    EXPECT_EQ(pipelines.deferred->GetBloom().strength, 0.0F);
+    EXPECT_EQ(pipelines.postProcess->GetBloom().strength, 0.0F);
     EXPECT_EQ(RenderAndRead(pipelines, brightQueue, kNear, kSize / 2)[0], 0);
-    pipelines.deferred->SetBloom({.strength = 1.0F});
+    pipelines.postProcess->SetBloom({.strength = 1.0F});
     const auto near = RenderAndRead(pipelines, brightQueue, kNear, kSize / 2);
     EXPECT_GT(near[0], 8);
     // The cube itself stays saturated.
