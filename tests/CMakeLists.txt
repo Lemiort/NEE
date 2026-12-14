@@ -27,6 +27,9 @@ gtest_discover_tests(sky_tests)
 nee_add_test(pbr_tests PbrTests.cpp)
 gtest_discover_tests(pbr_tests)
 
+nee_add_test(sky_lighting_tests SkyLightingTests.cpp)
+gtest_discover_tests(sky_lighting_tests)
+
 nee_add_test(shader_include_tests ShaderIncludeTests.cpp)
 gtest_discover_tests(shader_include_tests)
 

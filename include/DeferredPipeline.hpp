@@ -30,6 +30,10 @@ struct DeferredPipelineResources {
     gsl_lite::not_null<std::shared_ptr<Material>> pointLightMaterial;
     gsl_lite::not_null<std::shared_ptr<Material>> spotLightMaterial;
     gsl_lite::not_null<std::shared_ptr<Material>> directionalLightMaterial;
+    // shaders/DSDirectionalLight.vsh with shaders/DSAmbient.fsh: adds the
+    // post-process's ambient light (the sky's) to every surface. Null leaves
+    // the ambient light out.
+    std::shared_ptr<Shader> ambientShader{};
 };
 
 class DeferredPipeline {
@@ -52,6 +56,7 @@ private:
                        const Camera& camera);
     void DirectionalLightPass(const DirectionalLight& light,
                               const Camera& camera);
+    void AmbientPass(const Camera& camera);
     void BindGBufferTextures(Material& material);
 
     gsl_lite::not_null<std::shared_ptr<GBuffer>> gBuffer_;
@@ -75,6 +80,8 @@ private:
     MeshInstanceRenderer instanceRenderer_;
     RenderStatistics statistics_;
     VertexArray fullscreenVertexArray_;
+    std::shared_ptr<Shader> ambientShader_;
+    std::shared_ptr<Material> ambientMaterial_;
 };
 
 #endif  // DEFERRED_PIPELINE_HPP_INCLUDED
