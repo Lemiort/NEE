@@ -1,6 +1,7 @@
 #include "PostProcess.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/matrix.hpp>
 #include <glm/trigonometric.hpp>
@@ -71,6 +72,10 @@ void PostProcess::DrawSky(const Camera& camera) {
     number("horizonGlowHeight", sky_.horizonGlowHeight);
     vector("cloudColor", sky_.cloudColor);
     number("cloudCover", sky_.cloudCover);
+    // The sky's HDR light is pre-exposed by the camera, like the light and
+    // emissive shaders' are, so it stays inside the half-float target.
+    number("exposureScale",
+           std::pow(2.0F, -camera.GetExposure().ev100));
     fullscreenVertexArray_.Bind();
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glDepthFunc(GL_LESS);

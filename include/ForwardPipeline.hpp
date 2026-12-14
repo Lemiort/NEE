@@ -50,13 +50,16 @@ private:
     GLint cameraPositionUniform_{};
     GLint directionalLightDirectionUniform_{};
     GLint directionalLightColorUniform_{};
+    GLint directionalLightIntensityUniform_{};
     GLint pointLightPositionUniform_{};
     GLint pointLightColorUniform_{};
     GLint pointLightIntensityUniform_{};
     GLint spotLightPositionUniform_{};
     GLint spotLightDirectionUniform_{};
     GLint spotLightColorUniform_{};
+    GLint spotLightIntensityUniform_{};
     GLint spotLightCutoffUniform_{};
+    GLint exposureScaleUniform_{};
 };
 
 #endif  // FORWARD_PIPELINE_HPP_INCLUDED

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <functional>
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -25,8 +26,13 @@ bool EmitsLight(const Light& light) {
 }
 
 void SetLightColor(GLint location, const glm::vec3& color) {
-    const glm::mat4 matrix = glm::scale(glm::mat4(1.0F), color);
-    glUniformMatrix4fv(location, 1, GL_FALSE, glm::value_ptr(matrix));
+    glUniform3fv(location, 1, glm::value_ptr(color));
+}
+
+// The camera's pre-exposure: HDR light written by the shaders is scaled by
+// 2^(-EV100) so sunlit values stay inside the half-float light target.
+float ExposureScale(const Camera& camera) {
+    return std::pow(2.0F, -camera.GetExposure().ev100);
 }
 
 Transform PointLightVolumeTransform(const PointLight& light) {
@@ -182,6 +188,13 @@ void DeferredPipeline::GeometryPass(const SceneView& scene) {
                            glm::value_ptr(viewProjection));
         glUniform3fv(shader.GetUniformLocation("cameraPosition"), 1,
                      glm::value_ptr(eye));
+        // The emissive term the shader writes is pre-exposed by the camera;
+        // a shader that names no such uniform simply keeps its own values.
+        const GLint exposureLocation =
+            shader.GetUniformLocation("exposureScale");
+        if (exposureLocation >= 0) {
+            glUniform1f(exposureLocation, ExposureScale(scene.camera));
+        }
         // When every material uses the pass's shader, draw the queue as it
         // is; otherwise only the part whose material uses this shader.
         std::span<const MeshRenderCommand> drawMeshes = meshes;
@@ -261,7 +274,9 @@ void DeferredPipeline::PointLightPass(const PointLight& light,
     glUniform3f(pointLightShader_->GetUniformLocation("s_vPointLightPos"),
                 position.x, position.y, position.z);
     glUniform1f(pointLightShader_->GetUniformLocation("pointLightIntensity"),
-                light.GetPower());
+                light.GetIntensity().Get());
+    glUniform1f(pointLightShader_->GetUniformLocation("exposureScale"),
+                ExposureScale(camera));
     pointLightVolume_.Draw(volume, *pointLightMaterial_, pointLightBindings_);
     glCullFace(GL_BACK);
     glDisable(GL_BLEND);
@@ -289,6 +304,10 @@ void DeferredPipeline::SpotLightPass(const SpotLight& light,
                 position.y, position.z);
     SetLightColor(spotLightShader_->GetUniformLocation("sLightCol"),
                   light.GetColor());
+    glUniform1f(spotLightShader_->GetUniformLocation("sLightIntensity"),
+                light.GetIntensity().Get());
+    glUniform1f(spotLightShader_->GetUniformLocation("exposureScale"),
+                ExposureScale(camera));
     const glm::vec3 direction = light.GetDirection();
     glUniform3f(spotLightShader_->GetUniformLocation("sLightDir"), direction.x,
                 direction.y, direction.z);
@@ -312,6 +331,11 @@ void DeferredPipeline::DirectionalLightPass(const DirectionalLight& light,
                 camera.GetPos().x, camera.GetPos().y, camera.GetPos().z);
     SetLightColor(directionalLightShader_->GetUniformLocation("dirLightColor"),
                   light.GetColor());
+    glUniform1f(directionalLightShader_->GetUniformLocation(
+                    "dirLightIntensity"),
+                light.GetIlluminance().Get());
+    glUniform1f(directionalLightShader_->GetUniformLocation("exposureScale"),
+                ExposureScale(camera));
     const glm::vec3 direction = light.GetDirection();
     glUniform3f(
         directionalLightShader_->GetUniformLocation("dirLightDirection"),

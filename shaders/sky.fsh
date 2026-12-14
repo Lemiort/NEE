@@ -40,6 +40,10 @@ uniform vec3 horizonGlow;
 uniform float horizonGlowHeight;
 uniform vec3 cloudColor;
 uniform float cloudCover;
+// The camera's pre-exposure: the sky's HDR light is scaled by 2^(-EV100), the
+// same factor the light and emissive shaders use, so all of it stays inside
+// the half-float light target.
+uniform float exposureScale;
 
 layout(location = 0) out vec4 fColor0;
 
@@ -255,5 +259,5 @@ void main()
         beyond += vec3(stars * Star(ray) * clamp(1.0 - skyLight * 20.0, 0.0, 1.0));
         color += beyond * seen * clear;
     }
-    fColor0 = vec4(color, 1.0);
+    fColor0 = vec4(color * exposureScale, 1.0);
 }

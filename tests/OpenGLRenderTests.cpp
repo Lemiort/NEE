@@ -1111,8 +1111,9 @@ void main() {
 }
 
 TEST_F(OpenGLRender, LightAboveOneSurvivesUntilToneMapping) {
-    // An emissive color of 2 is stored as 2. Halving the exposure brings it
-    // back to full brightness instead of the half a clamped target gives.
+    // An emissive color of 2 is stored as 2. An EV correction of -1 stop
+    // (factor 1/2) brings it back to full brightness instead of the half a
+    // clamped target gives.
     Pipelines pipelines = MakePipelines();
     const auto bright =
         std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
@@ -1127,14 +1128,14 @@ TEST_F(OpenGLRender, LightAboveOneSurvivesUntilToneMapping) {
 
     EXPECT_EQ(pipelines.postProcess->GetToneMapping().op,
               ToneMapOperator::None);
-    EXPECT_EQ(pipelines.postProcess->GetToneMapping().exposure, 1.0F);
+    EXPECT_EQ(pipelines.postProcess->GetToneMapping().exposure, 0.0F);
     const auto clamped = RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
     EXPECT_EQ(clamped[0], 255);
     EXPECT_EQ(clamped[1], 255);
     EXPECT_EQ(clamped[2], 0);
 
     pipelines.postProcess->SetToneMapping(
-        {.op = ToneMapOperator::None, .exposure = 0.5F});
+        {.op = ToneMapOperator::None, .exposure = -1.0F});
     const auto exposed = RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
     EXPECT_EQ(exposed[0], 255);
     EXPECT_NEAR(Linear8(exposed[1]), 128, 1);
@@ -1651,13 +1652,14 @@ TEST_F(OpenGLRender, SwitchedOffLightsLeaveTransparentMeshesFinite) {
         mesh,
         Transform{.position = {0.0F, 0.0F, -3.0F}, .scale = glm::vec3(0.5F)},
         glass, 0.5F);
-    std::array<SpotLight, 2> spots{SpotLight(0.0F, 2.0F, -3.0F, 0.0F, 0.0F,
-                                             0.0F, 0.0F, 2.0F, -3.0F, 30.0F),
-                                   SpotLight(0.0F, 0.0F, -3.0F, 1.0F, 1.0F,
-                                             1.0F, 0.0F, 2.0F, -3.0F, 30.0F)};
+    std::array<SpotLight, 2> spots{
+        SpotLight(0.0F, 2.0F, -3.0F, 0.0F, 0.0F, 0.0F, 0.0F, 2.0F, -3.0F,
+                  30.0F, 0.0_cd),
+        SpotLight(0.0F, 0.0F, -3.0F, 1.0F, 1.0F, 1.0F, 0.0F, 2.0F, -3.0F,
+                  30.0F, 1.0_cd)};
     std::array<DirectionalLight, 2> directionals{
-        DirectionalLight(0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 1.0F),
-        DirectionalLight(0.0F, -1.0F, -1.0F, 0.0F, 0.0F, 0.0F)};
+        DirectionalLight(0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 1.0F, 1.0_lx),
+        DirectionalLight(0.0F, -1.0F, -1.0F, 0.0F, 0.0F, 0.0F, 0.0_lx)};
     const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
     const SceneView view{.camera = camera,
                          .directionalLights = directionals,

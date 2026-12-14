@@ -13,6 +13,7 @@ uniform sampler2D normTexSampler;
 uniform sampler2D specTexSampler;
 uniform sampler2D emissiveTexSampler;
 uniform vec3 emissiveColor;
+uniform float exposureScale;//предэкспозиция камеры, 2^(-EV100)
 
 
 /*layout(location = 0) out	vec4 oWorldPos;
@@ -67,5 +68,5 @@ void main()
 	fColor2 = vec4(Normal,1.0);
 	fColor3 = vec4(UV,0.0,1.0);
 	fColor4 = vec4(texture(specTexSampler, UV).xyz, 1.0);
-	fColor5 = vec4(texture(emissiveTexSampler, UV).rgb * emissiveColor, 1.0);
+	fColor5 = vec4(texture(emissiveTexSampler, UV).rgb * emissiveColor * exposureScale, 1.0);
 }

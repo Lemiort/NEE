@@ -536,19 +536,24 @@ int Application::InitScene(GLFWwindow& window) {
     // setup lights and unit vectors
     {
         InitRender(window, "Init lights...");
+        // The demo keeps its pre-HDR look until the camera gets a physical
+        // exposure: the tints stay as they were, and each light quotes the
+        // intensity that lit the scene before, in candela or lux.
         scene.AddDirectionalLight(DirectionalLight(-1.5F, -1.0F,
-                                                   -1.5F,  // direction
-                                                   0.1F, 0.1F, 0.1F));
+                                                   -1.5F,   // direction
+                                                   0.1F, 0.1F, 0.1F,  // tint
+                                                   1.0_lx));          // illuminance
         scene.AddPointLight(PointLight(0, 1, -0.2,     // position
-                                       1.0, 1.0, 1.0,  // color
-                                       1.0));
+                                       1.0, 1.0, 1.0,  // tint
+                                       1.0_cd));       // intensity
         scene.AddPointLight(PointLight(1.5, 0.4, 0.0,   // position
-                                       0.3, 0.3, 1.0,   // color
-                                       1.1));           // power
+                                       0.3, 0.3, 1.0,   // tint
+                                       1.1_cd));        // intensity
         scene.AddSpotLight(SpotLight(1.5F, 0.0F, 0.5F,  // target
-                                     1.0F, 0.4F, 0.4F,  // color
+                                     1.0F, 0.4F, 0.4F,  // tint
                                      0.0F, 1.0F, 0.0F,  // position
-                                     35.0F));           // cutoff in degrees
+                                     35.0F,             // cutoff in degrees
+                                     1.0_cd));          // intensity
     }
 
     // other
@@ -708,8 +713,8 @@ void Application::DrawToneMappingControls() {
     int selected = static_cast<int>(toneMapping.op);
     bool changed = ImGui::Combo("Operator", &selected, kOperators.data(),
                                 static_cast<int>(kOperators.size()));
-    changed |= ImGui::SliderFloat("Exposure", &toneMapping.exposure, 0.1F, 8.0F,
-                                  "%.2f", ImGuiSliderFlags_Logarithmic);
+    changed |= ImGui::SliderFloat("Exposure correction (EV)",
+                                  &toneMapping.exposure, -4.0F, 4.0F, "%+.2f");
     if (changed) {
         toneMapping.op = static_cast<ToneMapOperator>(selected);
         postProcess->SetToneMapping(toneMapping);

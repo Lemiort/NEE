@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <concepts>
 #include <functional>
 #include <glm/ext/matrix_transform.hpp>
@@ -22,9 +23,13 @@
 
 namespace {
 void SetLightColor(GLint uniformLocation, const glm::vec3& color) {
-    const glm::mat4 colorMatrix = glm::scale(glm::mat4(1.0F), color);
-    glUniformMatrix4fv(uniformLocation, 1, GL_FALSE,
-                       glm::value_ptr(colorMatrix));
+    glUniform3fv(uniformLocation, 1, glm::value_ptr(color));
+}
+
+// The camera's pre-exposure: HDR light written by the shaders is scaled by
+// 2^(-EV100) so sunlit values stay inside the half-float light target.
+float ExposureScale(const Camera& camera) {
+    return std::pow(2.0F, -camera.GetExposure().ev100);
 }
 }  // namespace
 
@@ -39,13 +44,17 @@ ForwardPipeline::ForwardPipeline(
         meshShader_->GetUniformLocation("dLightDir");
     directionalLightColorUniform_ =
         meshShader_->GetUniformLocation("dLightCol");
+    directionalLightIntensityUniform_ =
+        meshShader_->GetUniformLocation("dLightInt");
     pointLightPositionUniform_ = meshShader_->GetUniformLocation("pLightPos");
     pointLightColorUniform_ = meshShader_->GetUniformLocation("pLightCol");
     pointLightIntensityUniform_ = meshShader_->GetUniformLocation("pLightInt");
     spotLightPositionUniform_ = meshShader_->GetUniformLocation("sLightPos");
     spotLightDirectionUniform_ = meshShader_->GetUniformLocation("sLightDir");
     spotLightColorUniform_ = meshShader_->GetUniformLocation("sLightCol");
+    spotLightIntensityUniform_ = meshShader_->GetUniformLocation("sLightInt");
     spotLightCutoffUniform_ = meshShader_->GetUniformLocation("sLightCutoff");
+    exposureScaleUniform_ = meshShader_->GetUniformLocation("exposureScale");
 }
 
 void ForwardPipeline::Render(const SceneView& scene, GBuffer& target,
@@ -101,6 +110,7 @@ void ForwardPipeline::PrepareLighting(const SceneView& scene) {
     const glm::mat4 viewProjection = scene.camera.GetViewProjectionMatrix();
     glUniformMatrix4fv(cameraViewProjectionUniform_, 1, GL_FALSE,
                        glm::value_ptr(viewProjection));
+    glUniform1f(exposureScaleUniform_, ExposureScale(scene.camera));
 
     const auto* directional = FirstLit<DirectionalLight>(
         scene.directionalLights, [](const DirectionalLight& light) {
@@ -111,6 +121,8 @@ void ForwardPipeline::PrepareLighting(const SceneView& scene) {
         const DirectionalLight& directionalLight = *directional;
         SetLightColor(directionalLightColorUniform_,
                       directionalLight.GetColor());
+        glUniform1f(directionalLightIntensityUniform_,
+                    directionalLight.GetIlluminance().Get());
         const glm::vec3 direction = directionalLight.GetDirection();
         glUniform3f(directionalLightDirectionUniform_, direction.x, direction.y,
                     direction.z);
@@ -122,7 +134,7 @@ void ForwardPipeline::PrepareLighting(const SceneView& scene) {
     const auto* point =
         FirstLit<PointLight>(scene.pointLights, [](const PointLight& light) {
             return light.GetColor() != glm::vec3(0.0F) &&
-                   light.GetPower() > 0.0F;
+                   light.GetIntensity().Get() > 0.0F;
         });
     if (point != nullptr) {
         const PointLight& pointLight = *point;
@@ -130,7 +142,8 @@ void ForwardPipeline::PrepareLighting(const SceneView& scene) {
         const glm::vec3 pointPosition = pointLight.GetPosition();
         glUniform3f(pointLightPositionUniform_, pointPosition.x,
                     pointPosition.y, pointPosition.z);
-        glUniform1f(pointLightIntensityUniform_, pointLight.GetPower());
+        glUniform1f(pointLightIntensityUniform_,
+                    pointLight.GetIntensity().Get());
     } else {
         constexpr glm::vec3 noLight{0.0F};
         SetLightColor(pointLightColorUniform_, noLight);
@@ -146,6 +159,8 @@ void ForwardPipeline::PrepareLighting(const SceneView& scene) {
         const SpotLight& spotLight = *spot;
         const glm::vec3 spotDirection = spotLight.GetDirection();
         SetLightColor(spotLightColorUniform_, spotLight.GetColor());
+        glUniform1f(spotLightIntensityUniform_,
+                    spotLight.GetIntensity().Get());
         glUniform3f(spotLightDirectionUniform_, spotDirection.x,
                     spotDirection.y, spotDirection.z);
         glUniform1f(spotLightCutoffUniform_,
