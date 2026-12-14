@@ -213,7 +213,7 @@ Done together, because any one alone leaves a renderer that doesn't work.
 - [x] Task t11 (lights and camera in physical units) — done (commits `ee41e37` and docs `5c29db0`, 131/131 tests).
 - [x] Task t12 (sky and emissive in lux/nits) — done (code commit `200d7fe`, 132/132 tests).
 - [x] Task t13, demo half (physical values, ACES, atmosphere sky) — done (commit `4360cec`, 132/132 tests).
-- [x] GL tests bullet — done (commit `9277e31`, 134/134 tests); step 4 is complete and `engine-photometric-units` is PR-ready.
+- [x] GL tests bullet — done (commit `9277e31`, 134/134 tests); step 4 is complete, the branch is pushed and PR #81 is open against `master`.
 - [ ] Mechapunk submodule bump — prepared, not applied. Push the NEE branch first; the bump breaks `app/CityLights.cpp`, `app/GameRenderer.cpp`
   and `app/BuildingLab.cpp`: `DirectionalLight` and `SpotLight` gain an intensity argument, `PointLight` takes `LuminousIntensity` with no implicit
   float conversion, and `kExposure = 1.0F` silently doubles once the tonemap shader switched to `pow(2, exposure)`.

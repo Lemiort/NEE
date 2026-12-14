@@ -41,8 +41,9 @@ Plan: `docs/pbr-plan.md`.
   a CPU twin of `DSPointLight.fsh` pre-exposed by the camera, and the demo's
   daylight sky stays finite in the half-float target (commit `9277e31`); full
   suite 134/134.
-- Next: push the branch and open step 4's PR, then the Mechapunk submodule
-  bump (prepared, not applied — see Gotchas). Steps 5–8 not started.
+- Next: PR #81 is open against `master` (CI running); once it merges, the
+  Mechapunk submodule bump (prepared, not applied — see Gotchas). Steps 5–8
+  not started.
 - Step 5 is the first visible change; steps 1–4 are groundwork only.
 
 ## Branches (14 December 2026)
@@ -51,9 +52,8 @@ Plan: `docs/pbr-plan.md`.
   at `26bff34` ("Merge pull request #80").
 - `engine-photometric-units` — step 4, cut from `origin/master`; t10 committed
   as `c431c50`, t11 as `ee41e37`, t12 as `200d7fe`, t13 (demo) as `4360cec`,
-  GL tests as `9277e31`. Step 4 complete and PR-ready; the branch is
-  local-only, so the Mechapunk submodule cannot point at it until it is
-  pushed.
+  GL tests as `9277e31`. Step 4 complete; the branch is pushed and PR #81 is
+  open, so the Mechapunk submodule can point at it once the PR merges.
 - Local `master` is 1 commit **ahead** of `origin/master` (unpushed `928cf0e`
   "Disable flat skybox"). Base step 4 work on `origin/master`, not local
   `master`.
@@ -86,11 +86,10 @@ Plan: `docs/pbr-plan.md`.
    half done on `engine-photometric-units` (commit `4360cec`, 132/132 tests);
    the Mechapunk half is prepared but not applied (see Gotchas).
 10. ~~Continue step 4 with the GL tests bullet~~ — done (commit `9277e31`,
-    134/134 tests). Step 4 is complete and `engine-photometric-units` is
-    PR-ready.
-11. Push the branch and open step 4's PR, then bump the Mechapunk submodule
-    once it is merged (or coordinate with step 5, which also breaks
-    Mechapunk).
+    134/134 tests). Step 4 is complete.
+11. ~~Push the branch and open step 4's PR~~ — done: PR #81 against `master`.
+    Bump the Mechapunk submodule once it merges (or coordinate with step 5,
+    which also breaks Mechapunk).
 
 ## How the work is executed
 
