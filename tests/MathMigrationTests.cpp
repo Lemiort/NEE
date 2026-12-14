@@ -215,6 +215,18 @@ TEST(CameraControls, KeyboardMovesAlongStandardAxes) {
     EXPECT_NEAR(camera.GetPos().z, -0.1F, kTolerance);
 }
 
+TEST(CameraControls, MoveFliesAtTheMoveSpeed) {
+    Camera camera(800, 600, 60, 1, 100);
+    camera.SetMoveSpeed(2.0F);
+    camera.Move({0.0F, 0.0F, 1.0F}, 0.5F);  // forward is -Z
+    EXPECT_NEAR(camera.GetPos().z, -1.0F, kTolerance);
+    camera.Move({1.0F, 0.0F, 1.0F}, 1.0F);  // a diagonal is not faster
+    EXPECT_NEAR(glm::distance(camera.GetPos(), glm::vec3(0, 0, -1)), 2.0F,
+                kTolerance);
+    camera.Move({0.0F, 1.0F, 0.0F}, 0.5F);
+    EXPECT_GT(camera.GetPos().y, 0.0F);
+}
+
 TEST(CameraControls, MouseTurnsRightAndDown) {
     Camera camera(800, 600, 60, 1, 100);
     camera.OnMouse(420, 300);

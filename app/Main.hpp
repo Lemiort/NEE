@@ -65,7 +65,11 @@ private:
 
     void OnKey(GLFWwindow& window, int key, int action);
     void OnMousePos(double x, double y);
-    void OnMouseButton(int button, int action);
+    void OnMouseButton(GLFWwindow& window, int button, int action);
+    // Flies the camera with WASD (Q/E down/up, Shift faster) while mouse
+    // look is on.
+    void UpdateCameraMovement(GLFWwindow& window);
+    void DrawCameraControls();
     void OnFrameBufferSize(int w, int h);
     void CalcFPS();
     void PreInitScene(GLFWwindow& window);
@@ -86,6 +90,10 @@ private:
     int width = WINDOW_WIDTH;
     int height = WINDOW_HEIGHT;
     Mouse mouse;
+    // Mouse look and camera movement are on only while the right mouse
+    // button is held, started outside the UI.
+    bool mouseLook_ = false;
+    double lastCameraMoveTime_ = 0.0;
     Camera pGameCamera{WINDOW_WIDTH, WINDOW_HEIGHT, 30.0F, 0.1F, 1000.0F};
     // Owned by the simulation thread while it runs.
     double animationPhase_ = 0.0;

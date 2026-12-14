@@ -187,10 +187,6 @@ void Application::OnKey(GLFWwindow& window, int key, int action) {
             } else {
                 spdlog::error("Screenshot failed: {}", saved.error());
             }
-        } else {
-            {
-                pGameCamera.OnKeyboard(key);
-            }
         }
     }
 }
@@ -205,11 +201,11 @@ void Application::OnMousePos(double x, double y) {
     mouse.Update(x, y);
     const auto cursorX = static_cast<int>(mouse.posX);
     const auto cursorY = static_cast<int>(mouse.posY);
-    // Mouse look pauses while the cursor is over the UI.
-    if (overlay_ != nullptr && overlay_->WantsMouse()) {
-        pGameCamera.SetMouseReference(cursorX, cursorY);
-    } else {
+    // The camera turns only while the right button holds mouse look on.
+    if (mouseLook_) {
         pGameCamera.OnMouse(cursorX, cursorY);
+    } else {
+        pGameCamera.SetMouseReference(cursorX, cursorY);
     }
 }
 
@@ -217,15 +213,55 @@ void Application::MouseButtonCallback(GLFWwindow* window, int button,
                                       int action, int /*mods*/) {
     auto* app = static_cast<Application*>(glfwGetWindowUserPointer(window));
     if (app != nullptr) {
-        app->OnMouseButton(button, action);
+        app->OnMouseButton(*window, button, action);
     }
 }
 
-void Application::OnMouseButton(int button, int action) {
-    if (button == GLFW_MOUSE_BUTTON_2)  // right button
-    {
-        mouse.rightButtonPressed = action == GLFW_PRESS;
+void Application::OnMouseButton(GLFWwindow& window, int button, int action) {
+    if (button != GLFW_MOUSE_BUTTON_RIGHT) {
+        return;
     }
+    mouse.rightButtonPressed = action == GLFW_PRESS;
+    // A right click on the UI belongs to the UI, not to mouse look.
+    const bool overUi = overlay_ != nullptr && overlay_->WantsMouse();
+    if (action == GLFW_PRESS && !overUi) {
+        mouseLook_ = true;
+        // A hidden, captured cursor turns without limit at the window edges.
+        glfwSetInputMode(&window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+        if (glfwRawMouseMotionSupported() != 0) {
+            glfwSetInputMode(&window, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
+        }
+        double x = 0.0;
+        double y = 0.0;
+        glfwGetCursorPos(&window, &x, &y);
+        mouse.Update(x, y);
+        pGameCamera.SetMouseReference(static_cast<int>(x), static_cast<int>(y));
+    } else if (action == GLFW_RELEASE && mouseLook_) {
+        mouseLook_ = false;
+        glfwSetInputMode(&window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+    }
+}
+
+void Application::UpdateCameraMovement(GLFWwindow& window) {
+    const double now = glfwGetTime();
+    // Clamped so a stalled frame does not throw the camera across the scene.
+    const auto seconds =
+        static_cast<float>(std::min(now - lastCameraMoveTime_, 0.1));
+    lastCameraMoveTime_ = now;
+    if (!mouseLook_) {
+        return;
+    }
+    const auto held = [&window](int key) {
+        return glfwGetKey(&window, key) == GLFW_PRESS ? 1.0F : 0.0F;
+    };
+    const glm::vec3 input{held(GLFW_KEY_D) - held(GLFW_KEY_A),
+                          held(GLFW_KEY_E) - held(GLFW_KEY_Q),
+                          held(GLFW_KEY_W) - held(GLFW_KEY_S)};
+    constexpr float kSprintFactor = 4.0F;
+    const float sprint = glfwGetKey(&window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS
+                             ? kSprintFactor
+                             : 1.0F;
+    pGameCamera.Move(input, seconds * sprint);
 }
 
 void Application::FrameBufferSizeCallback(GLFWwindow* window, int w, int h) {
@@ -796,6 +832,7 @@ void Application::DrawDebugUi() {
         }
         ImGui::EndCombo();
     }
+    DrawCameraControls();
     DrawToneMappingControls();
     DrawRenderStatistics();
 
@@ -803,6 +840,22 @@ void Application::DrawDebugUi() {
         DrawAnimationControls();
     }
     ImGui::End();
+}
+
+void Application::DrawCameraControls() {
+    ImGui::SeparatorText("Camera");
+    ImGui::TextUnformatted(
+        "Hold right mouse: look, WASD move, Q/E down/up, Shift faster");
+    float sensitivity = pGameCamera.GetLookSensitivity();
+    if (ImGui::SliderFloat("Look speed (deg/px)", &sensitivity, 0.02F, 0.6F,
+                           "%.2f")) {
+        pGameCamera.SetLookSensitivity(sensitivity);
+    }
+    float speed = pGameCamera.GetMoveSpeed();
+    if (ImGui::SliderFloat("Move speed (m/s)", &speed, 0.5F, 30.0F, "%.1f",
+                           ImGuiSliderFlags_Logarithmic)) {
+        pGameCamera.SetMoveSpeed(speed);
+    }
 }
 
 void Application::DrawRenderStatistics() {
@@ -944,6 +997,7 @@ int Application::Run(GLFWwindow& window) {
                     result = EXIT_FAILURE;
                     break;
                 }
+                UpdateCameraMovement(window);
                 overlay_->BeginFrame();
                 DrawDebugUi();
                 RenderScene();

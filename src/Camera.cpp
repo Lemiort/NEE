@@ -108,8 +108,8 @@ void Camera::OnMouse(int x, int y) {
     m_mousePos.x = x;
     m_mousePos.y = y;
 
-    m_AngleH += static_cast<float>(DeltaX) / 20.0F;
-    m_AngleV -= static_cast<float>(DeltaY) / 20.0F;
+    m_AngleH += static_cast<float>(DeltaX) * lookSensitivity_;
+    m_AngleV -= static_cast<float>(DeltaY) * lookSensitivity_;
     m_AngleV = std::clamp(m_AngleV, -89.0F, 89.0F);
 
     if (DeltaX == 0) {
@@ -137,6 +137,22 @@ void Camera::OnMouse(int x, int y) {
     }
 
     Update();
+}
+
+void Camera::Move(const glm::vec3& input, float seconds) {
+    if (glm::dot(input, input) == 0.0F) {
+        return;
+    }
+    const glm::vec3 right =
+        glm::normalize(glm::cross(m_target, glm::vec3(0.0F, 1.0F, 0.0F)));
+    const glm::vec3 direction = (right * input.x) +
+                                (glm::vec3(0.0F, 1.0F, 0.0F) * input.y) +
+                                (m_target * input.z);
+    const float length = glm::length(direction);
+    if (length == 0.0F) {
+        return;
+    }
+    m_pos += direction / std::max(length, 1.0F) * moveSpeed_ * seconds;
 }
 
 void Camera::OnRender() {
