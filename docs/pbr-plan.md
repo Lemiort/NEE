@@ -8,11 +8,11 @@ document and then deleted on 14 December 2026; nothing here depends on them.
 
 **Status, 14 December 2026.** Steps 1–3 are **merged into `master`**: the
 stacked PRs #77, #78 and #79 merged in order, and the tail PR #80 brought
-steps 2–3 onto the default branch. Step 4 has started on
-`engine-photometric-units`: **t10 is done** (build clean, 131/131 tests
-pass). Steps 5–8 have not been started. Nothing on screen changes until
-step 5. The immediate next action is task t11 — see _Resume checklist_ at
-the end.
+steps 2–3 onto the default branch. Step 4 continues on
+`engine-photometric-units`: **t10–t12 are done** (build clean, 132/132
+tests pass). Steps 5–8 have not been started. Nothing on screen changes
+until step 5. The immediate next action is task t13 — see _Resume checklist_
+at the end.
 
 ## Goal
 
@@ -25,7 +25,7 @@ deferred and the forward pipeline.
 - [x] **Step 1** — one HDR frame path for both pipelines _(merged 14 December 2026; PR #77)_
 - [x] **Step 2** — linear color: sRGB textures, sRGB-encoded final pass _(merged 14 December 2026; PR #78, onto `master` via #80)_
 - [x] **Step 3** — shader `#include` support + CPU/GLSL PBR BRDF reference _(merged 14 December 2026; PR #79, onto `master` via #80)_
-- [ ] **Step 4** — physical units and camera exposure _(t10 done on `engine-photometric-units`, 131/131 tests pass)_
+- [ ] **Step 4** — physical units and camera exposure _(t10–t12 done on `engine-photometric-units`, 132/132 tests pass)_
 - [ ] **Step 5** — the PBR switch _(the first visible change)_
 - [ ] **Step 6** — ambient light from the sky
 - [ ] **Step 7** — materials loaded from model files
@@ -107,7 +107,7 @@ continues on a new branch cut from `origin/master`:
 
 ```text
 origin/master (26bff34, steps 1–3 merged)
-   └─ engine-photometric-units    step 4 (t10 done)    PR pending
+   └─ engine-photometric-units    step 4 (t10–t12 done)    PR pending
 ```
 
 - A docs-only PR (#76) was opened first and closed the same day: the docs ride
@@ -145,7 +145,15 @@ origin/master (26bff34, steps 1–3 merged)
   demo keeps its pre-HDR look — tints unchanged, lights quoted at 1.0 cd / 1.0 lx, the exposure slider now spans -4..+4 EV. The exposure
   test was rewritten in EV semantics; `ToneMappingOperatorsCompressLight` needed no change because the new default factor `2^0` equals
   the old linear `1.0`. Mechapunk pins the submodule at `a746b89`, so it is unaffected until the bump; coordinate that with t13.)_
-- [ ] **t12** Sky and materials: the sky takes the sun's illuminance in lux and outputs luminance in nits; `Material::SetEmissive` takes nits.
+- [x] **t12** Sky and materials: the sky takes the sun's illuminance in lux and outputs luminance in nits; `Material::SetEmissive` takes nits.
+  _(Done 14 December 2026 on `engine-photometric-units`, commit `200d7fe`; 132/132 tests. `SkyBody` follows the t11 light pattern: `color` becomes a
+  white tint by default and a new `Illuminance illuminance` (lux) carries the light — 0 leaves the body out. `PostProcess::DrawSky` uploads tint ×
+  illuminance pre-multiplied, so `sky.fsh`'s math is unchanged and its CPU twin `src/Sky.cpp` stays in step through a new `BodyLight` helper.
+  `SkyRadiance` is documented as luminance in nits and `LightThroughSky` as illuminance in lux; the gradient colors, stars, cloud color and horizon
+  glow are nits now, values unchanged. `Material::SetEmissiveColor` keeps its `vec3` signature with components documented as nits — the rename to
+  `SetEmissive` rides with step 5. The demo keeps its pre-HDR look: sun 20 lx (atmosphere) / 8 lx warm white (gradient), moon 1 lx / 0.6 lx. New test
+  `Sky.RealSunlightLevelsMakeRealSkyBrightness`: a 100,000 lx sun makes a zenith of thousands of nits and still lights the ground with tens of
+  thousands of lux. The tests' helper `Luminance` was renamed `LuminanceOf` to avoid clashing with the `Luminance` type from `PhotometricUnits.hpp`.)_
 - [ ] **t13** Demo and Mechapunk move to physical values (a lamp of 800 lm, the sun at ~100,000 lx, EV100 ≈ 14 for daylight). ⚠️ Needs the matching Mechapunk change.
 - [ ] GL tests: a surface lit by a light of known intensity at a known distance shows the expected pre-exposed value; the sun-lit sky stays finite in the half-float target.
 
@@ -191,7 +199,9 @@ Done together, because any one alone leaves a renderer that doesn't work.
 - [x] Merge the stack — #77, #78, #79 merged in order, tail PR #80 onto `master`; CI green (Build `49275285655`, Lint `49275285553`).
 - [x] Clean up branches and worktrees — 42 stale branches deleted, all worktrees removed, `vulkan-backend` kept per the user's decision.
 - [x] Start step 4 with task t10 — done on `engine-photometric-units` (commit `c431c50`, 131/131 tests).
-- [ ] Continue step 4 with task t11 (lights and camera in physical units), same recipe.
+- [x] Task t11 (lights and camera in physical units) — done (commits `ee41e37` and docs `5c29db0`, 131/131 tests).
+- [x] Task t12 (sky and emissive in lux/nits) — done (code commit `200d7fe`, 132/132 tests).
+- [ ] Continue step 4 with task t13 (demo and Mechapunk move to physical values), same recipe; it needs the matching Mechapunk submodule change.
 
 ## Source material
 

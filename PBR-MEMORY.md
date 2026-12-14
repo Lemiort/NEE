@@ -31,9 +31,10 @@ Plan: `docs/pbr-plan.md`.
   (commit `c431c50`); **t11 done** — lights quote candela/lux with their RGB
   tint kept, `vec3` color uniforms, camera `Exposure` pre-exposes light,
   emissive and sky, tone-mapping exposure becomes an EV correction (commit
-  `ee41e37`); full suite 131/131.
-- Next: t12 (sky and materials in lux/nits), then t13 (demo + Mechapunk
-  physical values). Steps 5–8 not started.
+  `ee41e37`); **t12 done** — sky bodies quote lux illuminance with a tint,
+  sky output and emissive colors are nits, `DrawSky` uploads tint ×
+  illuminance pre-multiplied (commit `200d7fe`); full suite 132/132.
+- Next: t13 (demo + Mechapunk physical values). Steps 5–8 not started.
 - Step 5 is the first visible change; steps 1–4 are groundwork only.
 
 ## Branches (14 December 2026)
@@ -41,7 +42,7 @@ Plan: `docs/pbr-plan.md`.
 - The step 1–3 stack is merged; its branches are deleted. `origin/master` is
   at `26bff34` ("Merge pull request #80").
 - `engine-photometric-units` — step 4, cut from `origin/master`; t10 committed
-  as `c431c50`, t11 as `ee41e37`. PR not opened yet.
+  as `c431c50`, t11 as `ee41e37`, t12 as `200d7fe`. PR not opened yet.
 - Local `master` is 1 commit **ahead** of `origin/master` (unpushed `928cf0e`
   "Disable flat skybox"). Base step 4 work on `origin/master`, not local
   `master`.
@@ -68,10 +69,11 @@ Plan: `docs/pbr-plan.md`.
    (commit `c431c50`, 131/131 tests).
 7. ~~Continue step 4 with t11 (lights and camera in physical units)~~ — done
    on `engine-photometric-units` (commit `ee41e37`, 131/131 tests).
-8. Continue step 4 with t12 (sky and materials in lux/nits), then t13 (demo +
-   Mechapunk physical values; needs the matching Mechapunk submodule change).
-   Same recipe: one tightly scoped task per batch, build + `ctest` after each,
-   docs ride inside the step's branch.
+8. ~~Continue step 4 with t12 (sky and materials in lux/nits)~~ — done on
+   `engine-photometric-units` (code commit `200d7fe`, 132/132 tests).
+9. Continue step 4 with t13 (demo + Mechapunk physical values; needs the
+   matching Mechapunk submodule change). Same recipe: one tightly scoped task
+   per batch, build + `ctest` after each, docs ride inside the step's branch.
 
 ## How the work is executed
 
