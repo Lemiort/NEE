@@ -15,9 +15,10 @@
 #include "spdlog/spdlog.h"
 
 namespace {
-std::shared_ptr<Texture2D> LoadRequiredTexture(const std::string& path) {
+std::shared_ptr<Texture2D> LoadRequiredTexture(const std::string& path,
+                                               ColorSpace colorSpace) {
     auto texture = std::make_shared<Texture2D>();
-    if (!texture->Load(path)) {
+    if (!texture->Load(path, colorSpace)) {
         spdlog::error("Unable to load required material texture '{}'", path);
         throw std::runtime_error("Unable to load required material texture: " +
                                  path);
@@ -28,10 +29,14 @@ std::shared_ptr<Texture2D> LoadRequiredTexture(const std::string& path) {
 
 Material::Material(gsl_lite::not_null<std::shared_ptr<Shader>> shader)
     : shaderProgram(std::move(shader)) {
-    colorMap = LoadRequiredTexture("textures/checker.tga");
-    normalMap = LoadRequiredTexture("textures/normal_map.tga");
-    specularMap = LoadRequiredTexture("textures/specular.tga");
-    shadowMap = LoadRequiredTexture("textures/white.png");
+    // The base color is a color image stored sRGB-encoded; normals, the
+    // specular mask and the white shadow mask are linear data.
+    colorMap = LoadRequiredTexture("textures/checker.tga", ColorSpace::Srgb);
+    normalMap =
+        LoadRequiredTexture("textures/normal_map.tga", ColorSpace::Linear);
+    specularMap =
+        LoadRequiredTexture("textures/specular.tga", ColorSpace::Linear);
+    shadowMap = LoadRequiredTexture("textures/white.png", ColorSpace::Linear);
     emissiveMap = shadowMap;
 
     shaderProgram->Link();

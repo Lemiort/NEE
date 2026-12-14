@@ -7,12 +7,28 @@
 #include <glm/ext/vector_float4.hpp>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 enum class ShaderType { Vertex, Geometry, Fragment };
 
 std::string ReadFile(const std::filesystem::path& filepath);
+
+// Replaces each line of the form #include "name" in a shader source with the
+// named file's text, found relative to `directory` (and the includes inside
+// that file relative to its own directory). Each file is included at most once
+// per source, so shared files need no include guards and cycles end. #line
+// directives keep compiler messages pointing at the right file and line: the
+// source itself is source string 0 and each included file gets the next number
+// in the order it is first included. Throws std::runtime_error naming the file
+// when an included file cannot be read.
+std::string ExpandShaderIncludes(std::string_view source,
+                                 const std::filesystem::path& directory);
+
+// ReadFile, then ExpandShaderIncludes relative to the file's directory.
+std::string ReadShaderSource(const std::filesystem::path& path);
+
 class Shader {
 public:
     Shader();

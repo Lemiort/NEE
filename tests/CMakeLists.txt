@@ -24,6 +24,15 @@ gtest_discover_tests(bounds_tests)
 nee_add_test(sky_tests SkyTests.cpp)
 gtest_discover_tests(sky_tests)
 
+nee_add_test(pbr_tests PbrTests.cpp)
+gtest_discover_tests(pbr_tests)
+
+nee_add_test(shader_include_tests ShaderIncludeTests.cpp)
+gtest_discover_tests(shader_include_tests)
+
+nee_add_test(color_space_tests ColorSpaceTests.cpp)
+gtest_discover_tests(color_space_tests)
+
 # Exercises a real worker thread and wall-clock pacing; waits are bounded.
 nee_add_test(simulation_thread_tests SimulationThreadTests.cpp)
 gtest_discover_tests(simulation_thread_tests PROPERTIES TIMEOUT 60)
