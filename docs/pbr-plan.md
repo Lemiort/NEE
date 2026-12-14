@@ -154,7 +154,13 @@ origin/master (26bff34, steps 1–3 merged)
   `SetEmissive` rides with step 5. The demo keeps its pre-HDR look: sun 20 lx (atmosphere) / 8 lx warm white (gradient), moon 1 lx / 0.6 lx. New test
   `Sky.RealSunlightLevelsMakeRealSkyBrightness`: a 100,000 lx sun makes a zenith of thousands of nits and still lights the ground with tens of
   thousands of lux. The tests' helper `Luminance` was renamed `LuminanceOf` to avoid clashing with the `Luminance` type from `PhotometricUnits.hpp`.)_
-- [ ] **t13** Demo and Mechapunk move to physical values (a lamp of 800 lm, the sun at ~100,000 lx, EV100 ≈ 14 for daylight). ⚠️ Needs the matching Mechapunk change.
+- [x] **t13** Demo and Mechapunk move to physical values (a lamp of 800 lm, the sun at ~100,000 lx, EV100 ≈ 14 for daylight). ⚠️ Needs the matching Mechapunk change.
+  _(Done 14 December 2026 on `engine-photometric-units`, commit `4360cec`, 132/132 tests — the demo half; the Mechapunk half is prepared but not applied, see the
+  resume checklist. The demo is a daylight scene now: the sun is a directional light of 100,000 lx travelling away from the sky sun — both placed by
+  `SunDirection(skySunDegrees_)`, and the sun-height slider now steers the scene light too — the lamps quote lumens through `IntensityFromPower` (800 lm room,
+  100 lm accent), the spot 1000 cd in its beam, the glowing spheres are LED nits, the camera exposes at EV100 14, and the scene tone maps with ACES because a
+  plain clamp overflows. The LDR cubemap skybox is retired — it drew over the atmosphere sky anyway — and the exposure correction slider widens to -8..+16 EV
+  so the lamps (≈ +8 at a metre) and a moonlit scene (≈ +16) can be opened up from the daylight exposure.)_
 - [ ] GL tests: a surface lit by a light of known intensity at a known distance shows the expected pre-exposed value; the sun-lit sky stays finite in the half-float target.
 
 ### Step 5 — the PBR switch (one coordinated change; the visible payoff)
@@ -201,7 +207,11 @@ Done together, because any one alone leaves a renderer that doesn't work.
 - [x] Start step 4 with task t10 — done on `engine-photometric-units` (commit `c431c50`, 131/131 tests).
 - [x] Task t11 (lights and camera in physical units) — done (commits `ee41e37` and docs `5c29db0`, 131/131 tests).
 - [x] Task t12 (sky and emissive in lux/nits) — done (code commit `200d7fe`, 132/132 tests).
-- [ ] Continue step 4 with task t13 (demo and Mechapunk move to physical values), same recipe; it needs the matching Mechapunk submodule change.
+- [x] Task t13, demo half (physical values, ACES, atmosphere sky) — done (commit `4360cec`, 132/132 tests).
+- [ ] Continue step 4 with the GL tests bullet: known intensity at known distance shows the expected pre-exposed value; the sun-lit sky stays finite in the half-float target.
+- [ ] Mechapunk submodule bump — prepared, not applied. Push the NEE branch first; the bump breaks `app/CityLights.cpp`, `app/GameRenderer.cpp`
+  and `app/BuildingLab.cpp`: `DirectionalLight` and `SpotLight` gain an intensity argument, `PointLight` takes `LuminousIntensity` with no implicit
+  float conversion, and `kExposure = 1.0F` silently doubles once the tonemap shader switched to `pow(2, exposure)`.
 
 ## Source material
 

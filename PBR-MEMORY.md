@@ -33,8 +33,15 @@ Plan: `docs/pbr-plan.md`.
   emissive and sky, tone-mapping exposure becomes an EV correction (commit
   `ee41e37`); **t12 done** — sky bodies quote lux illuminance with a tint,
   sky output and emissive colors are nits, `DrawSky` uploads tint ×
-  illuminance pre-multiplied (commit `200d7fe`); full suite 132/132.
-- Next: t13 (demo + Mechapunk physical values). Steps 5–8 not started.
+  illuminance pre-multiplied (commit `200d7fe`); **t13 done, demo half** —
+  the demo is a daylight scene: 100,000 lx sun aligned with the sky sun,
+  lamps quoting lumens via `IntensityFromPower`, camera EV100 14, ACES tone
+  mapping, atmosphere sky, LDR cubemap skybox retired (commit `4360cec`);
+  full suite 132/132.
+- Next: the step 4 GL tests bullet (known intensity at known distance; the
+  sun-lit sky stays finite in the half-float target), then the Mechapunk
+  submodule bump (prepared, not applied — see Gotchas). Steps 5–8 not
+  started.
 - Step 5 is the first visible change; steps 1–4 are groundwork only.
 
 ## Branches (14 December 2026)
@@ -42,7 +49,9 @@ Plan: `docs/pbr-plan.md`.
 - The step 1–3 stack is merged; its branches are deleted. `origin/master` is
   at `26bff34` ("Merge pull request #80").
 - `engine-photometric-units` — step 4, cut from `origin/master`; t10 committed
-  as `c431c50`, t11 as `ee41e37`, t12 as `200d7fe`. PR not opened yet.
+  as `c431c50`, t11 as `ee41e37`, t12 as `200d7fe`, t13 (demo) as `4360cec`.
+  PR not opened yet; the branch is local-only, so the Mechapunk submodule
+  cannot point at it until it is pushed.
 - Local `master` is 1 commit **ahead** of `origin/master` (unpushed `928cf0e`
   "Disable flat skybox"). Base step 4 work on `origin/master`, not local
   `master`.
@@ -71,9 +80,16 @@ Plan: `docs/pbr-plan.md`.
    on `engine-photometric-units` (commit `ee41e37`, 131/131 tests).
 8. ~~Continue step 4 with t12 (sky and materials in lux/nits)~~ — done on
    `engine-photometric-units` (code commit `200d7fe`, 132/132 tests).
-9. Continue step 4 with t13 (demo + Mechapunk physical values; needs the
-   matching Mechapunk submodule change). Same recipe: one tightly scoped task
-   per batch, build + `ctest` after each, docs ride inside the step's branch.
+9. ~~Continue step 4 with t13 (demo + Mechapunk physical values)~~ — demo
+   half done on `engine-photometric-units` (commit `4360cec`, 132/132 tests);
+   the Mechapunk half is prepared but not applied (see Gotchas).
+10. Continue step 4 with the GL tests bullet: a surface lit by a light of
+    known intensity at a known distance shows the expected pre-exposed
+    value; the sun-lit sky stays finite in the half-float target. Same
+    recipe: one tightly scoped task per batch, build + `ctest` after each,
+    docs ride inside the step's branch.
+11. Bump the Mechapunk submodule once the NEE branch is pushed and step 4's
+    PR is merged (or coordinated with step 5, which also breaks Mechapunk).
 
 ## How the work is executed
 
@@ -88,7 +104,16 @@ pixel-agreement test. One step per stacked branch, one PR per step.
 - **Mechapunk** (the game) breaks in steps 4 and 5 (light and material APIs);
   each needs a matching game change ready when the engine change merges. It
   consumes NEE as a submodule pinned at `a746b89`, so t11's API changes do not
-  touch it until the pin is bumped — coordinate the bump with t13/step 5.
+  touch it until the pin is bumped — coordinate the bump with step 5. The
+  step 4 breakage, surveyed 14 December 2026: in `app/CityLights.cpp`,
+  `app/GameRenderer.cpp` and `app/BuildingLab.cpp`, `DirectionalLight` and
+  `SpotLight` gain an intensity argument (compile error), `PointLight` takes
+  `LuminousIntensity` with an explicit constructor so a bare float no longer
+  converts (compile error), and `kExposure = 1.0F` (GameRenderer.cpp) silently
+  doubles in brightness once the tonemap shader switched to `pow(2, exposure)`
+  — not a compile error, so watch for it. Mechapunk also has uncommitted WIP
+  in `docs/tasks/S6-inside-view.md`; do not touch the sibling repo without
+  asking.
 - Never rely on NaN/UB in shaders: clamp before `sqrt`, wrap sqrt arguments in
   `max(..., 0.0)`. GL tests run on llvmpipe in CI and on a GPU locally.
 - Pixel tests with literal expectations move at every step; derive them from
