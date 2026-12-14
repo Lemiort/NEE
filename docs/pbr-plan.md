@@ -7,10 +7,10 @@ agent transcripts, commit messages, PR bodies) were absorbed into this
 document and then deleted on 14 December 2026; nothing here depends on them.
 
 **Status, 14 December 2026.** Steps 1–3 are code-complete on local branches
-that have **not been pushed, built or tested**. Steps 4–8 have not been
+and **verified: each builds clean and passes its full test suite** (102/102,
+107/107, 123/123). They still need pushing and PRs. Steps 4–8 have not been
 started. Nothing on screen changes until step 5. The immediate next action is
-to verify and ship steps 1–3, not to write new code — see *Resume checklist*
-at the end.
+to push steps 1–3 and open their PRs — see *Resume checklist* at the end.
 
 ## Goal
 
@@ -20,9 +20,9 @@ deferred and the forward pipeline.
 
 ## Status at a glance
 
-- [x] **Step 1** — one HDR frame path for both pipelines *(code done; verify + push pending)*
-- [x] **Step 2** — linear color: sRGB textures, sRGB-encoded final pass *(code done; verify + push pending)*
-- [x] **Step 3** — shader `#include` support + CPU/GLSL PBR BRDF reference *(code done; verify + push pending)*
+- [x] **Step 1** — one HDR frame path for both pipelines *(code done, build + 102/102 tests pass; push pending)*
+- [x] **Step 2** — linear color: sRGB textures, sRGB-encoded final pass *(code done, build + 107/107 tests pass; push pending)*
+- [x] **Step 3** — shader `#include` support + CPU/GLSL PBR BRDF reference *(code done, build + 123/123 tests pass; push pending)*
 - [ ] **Step 4** — physical units and camera exposure
 - [ ] **Step 5** — the PBR switch *(the first visible change)*
 - [ ] **Step 6** — ambient light from the sky
@@ -59,10 +59,10 @@ One Claude Code session (≈14:00–18:05) did three things:
 
 ## Done: steps 1–3
 
-> Caveat: each of these was written by a coding agent that was told *not to run
-> cmake, the build or git*. The code is complete per the agent's reports, but
-> **no build or test run has happened yet**. Read "done" below as
-> "code-complete, unverified".
+> Each of these was written by a coding agent that was told *not to run cmake,
+> the build or git*; the orchestrating session then built and tested them on
+> 14 December 2026. All three branches build clean and pass their full test
+> suites (102/102, 107/107, 123/123). They remain local only — not pushed.
 
 ### Step 1 — one HDR frame path for both pipelines
 
@@ -167,9 +167,9 @@ Done together, because any one alone leaves a renderer that doesn't work.
 
 ## Resume checklist — do these first
 
-- [ ] Back up the work: the four branches are local only. Push them (or `git bundle`) to a remote.
-- [ ] Build and test each branch of the stack in order — `conan install`, `cmake --preset conan-release -DBUILD_TESTING=ON`, `cmake --build build/build/Release`, `ctest --test-dir build/build/Release --output-on-failure` (see `AGENTS.md`). The step-3 tree is already at `NEE-pbr`.
-- [ ] Resolve the `app/main.cpp` skybox loose end.
+- [x] Build and test each branch of the stack in order — done 14 December 2026: all three build clean, 102/102, 107/107 and 123/123 tests pass (step 3 ran in the `NEE-pbr` worktree).
+- [x] Resolve the `app/main.cpp` skybox loose end — resolved by revert; the file matches HEAD and the skybox call is active.
+- [ ] Back up the work: the four branches are local only. Push them (or `git bundle`) to a remote. *(On hold: user said not to push yet.)*
 - [ ] Open the PRs in stack order: the plan branch first (or rebase the stack onto it), then `engine-hdr-frame-path`, `engine-linear-color`, `engine-pbr-reference`, each targeting the previous branch.
 - [ ] Start step 4 with task t10 using the recipe above.
 
