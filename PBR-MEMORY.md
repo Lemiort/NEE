@@ -4,7 +4,7 @@
 > based rendering (PBR) migration. The full plan and status are in
 > `docs/pbr-plan.md`. This file is the short version — read the plan for detail.
 
-*Last updated: 14 December 2026.*
+_Last updated: 14 December 2026._
 
 ## Project
 
@@ -23,20 +23,24 @@ Plan: `docs/pbr-plan.md`.
 
 - Steps 1–3 are code-complete, **verified** (each branch builds clean and
   passes its full test suite: 102/102, 107/107, 123/123 via ctest) and
-  **pushed with PRs open in stack order** (14 December 2026; the no-push hold
-  was lifted the same day, and the stack was rebased onto `docs-pbr-plan`
-  before pushing). Steps 4–8 not started.
+  **pushed, with PRs open in stack order** (14 December 2026): #77 (step 1,
+  base `master`, carries the docs commits), #78 (step 2), #79 (step 3). A
+  separate docs PR (#76) was closed the same day — the docs ride with step 1.
+  Steps 4–8 not started.
 - Step 5 is the first visible change; steps 1–4 are groundwork only.
 
 ## Branches (pushed 14 December 2026; PRs open in stack order)
 
-- `docs-pbr-plan` — the plan doc + session memory; the stack hangs off `dde10f4` on this branch (the tip moves with further docs commits)
-- `engine-hdr-frame-path` = `4f19a41` (step 1; parent `dde10f4`)
-- `engine-linear-color` = `0a486b6` (step 2; parent `4f19a41`)
-- `engine-pbr-reference` = `f0d2896` (step 3; parent `0a486b6`) — checked out in worktree `NEE-pbr`
-- `origin/master` = `0daf97b`. The stack is linear on top of the plan branch.
-- Local `master` is 27 commits behind `origin/master`; base everything on `origin/master`.
-- Pre-rebase hashes, reflog only: step 1 `396150c`, step 2 `9cd5ec1`, step 3 `e06727b`.
+- The stack is linear on top of `origin/master` (`0daf97b`); the docs commits
+  ride inside it, so `engine-hdr-frame-path` carries the plan docs plus step 1.
+- `engine-hdr-frame-path` — step 1 + docs; PR #77 → `master`
+- `engine-linear-color` — step 2; PR #78 → `engine-hdr-frame-path`
+- `engine-pbr-reference` — step 3; PR #79 → `engine-linear-color` — checked out
+  in worktree `NEE-pbr`
+- Commit hashes move with every rebase — read them from the branch log instead
+  of recording them here.
+- Local `master` is 27 commits behind `origin/master`; base everything on
+  `origin/master`.
 
 ## Loose end (resolved)
 
@@ -52,17 +56,18 @@ Plan: `docs/pbr-plan.md`.
 2. ~~Resolve the `app/main.cpp` skybox loose end~~ — resolved by revert; the
    file matches HEAD, skybox call active.
 3. ~~Push the branches~~ — done 14 December 2026 (the no-push hold was lifted
-   by the user; the stack was rebased onto `docs-pbr-plan` first).
-4. ~~Open PRs in stack order~~ — done: plan branch → `master`, then each step
-   branch targeting the previous one.
-5. Review and merge the stack, then start step 4 with task t10
-   (`include/PhotometricUnits.hpp`).
+   by the user).
+4. ~~Open PRs in stack order~~ — done: #77 (step 1, base `master`, carries the
+   docs), #78, #79; the separate docs PR #76 was closed — docs don't need
+   their own review.
+5. Review and merge the stack (#77 first, then #78, #79), then start step 4
+   with task t10 (`include/PhotometricUnits.hpp`).
 
 ## How the work is executed
 
 Scoped task prompts go to a coding agent; each carried an exact file list
 ("no others"), exact formulas/API, exact tests with tolerances, and "do not run
-cmake, the build, or git". The orchestrating session reviews, builds, runs
+cmake, the build, or Git". The orchestrating session reviews, builds, runs
 `ctest`, and commits. Every shader formula gets a C++ twin and a GL
 pixel-agreement test. One step per stacked branch, one PR per step.
 
@@ -80,7 +85,7 @@ pixel-agreement test. One step per stacked branch, one PR per step.
   which both defined `conan-release` ("Duplicate preset" configure error).
   Fixed on 14 December 2026 by dropping the
   `build/vulkan/build/Release/generators/CMakePresets.json` include (the file
-  is git-ignored). A future `conan install` may rewrite it and bring the
+  is ignored by Git). A future `conan install` may rewrite it and bring the
   duplicate back; the fix is documented in `AGENTS.md`.
 
 ## Where the raw history went
