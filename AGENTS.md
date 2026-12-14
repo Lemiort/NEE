@@ -2,6 +2,11 @@
 
 This file contains short, actionable instructions for AI coding agents working on the NEE project.
 
+## Key docs
+
+- `docs/pbr-plan.md` — the consolidated PBR migration plan and status (checked points).
+- `PBR-MEMORY.md` — session memory for continuing the PBR migration; read it when picking that work up.
+
 ## Build
 
 ```bash
