@@ -161,7 +161,12 @@ origin/master (26bff34, steps 1–3 merged)
   100 lm accent), the spot 1000 cd in its beam, the glowing spheres are LED nits, the camera exposes at EV100 14, and the scene tone maps with ACES because a
   plain clamp overflows. The LDR cubemap skybox is retired — it drew over the atmosphere sky anyway — and the exposure correction slider widens to -8..+16 EV
   so the lamps (≈ +8 at a metre) and a moonlit scene (≈ +16) can be opened up from the daylight exposure.)_
-- [ ] GL tests: a surface lit by a light of known intensity at a known distance shows the expected pre-exposed value; the sun-lit sky stays finite in the half-float target.
+- [x] GL tests: a surface lit by a light of known intensity at a known distance shows the expected pre-exposed value; the sun-lit sky stays finite in the half-float target.
+  _(Done 14 December 2026 on `engine-photometric-units`, commit `9277e31`; 134/134 tests. `PointLightAtKnownDistanceShowsTheExpectedPreExposedValue` puts a 4 cd white point
+  light on the cube's face normal, with known solids standing in for the material's textures (white diffuse, flat normal map, black specular), and compares the half-float light
+  target's center pixel against a CPU twin of `DSPointLight.fsh` pre-exposed at EV100 1 — at one metre and two metres, pinning both the absolute value and the quartered ratio.
+  `SunlitSkyStaysFiniteInTheHalfFloatTarget` renders the demo's daylight sky — Atmosphere model, a 100,000 lx sun, EV100 14 — over an empty scene and asserts every texel of the
+  light texture is finite and one is positive: unpre-exposed, the disc's 100,000 nits would overflow the half float. With this bullet, step 4 is complete.)_
 
 ### Step 5 — the PBR switch (one coordinated change; the visible payoff)
 
@@ -208,7 +213,7 @@ Done together, because any one alone leaves a renderer that doesn't work.
 - [x] Task t11 (lights and camera in physical units) — done (commits `ee41e37` and docs `5c29db0`, 131/131 tests).
 - [x] Task t12 (sky and emissive in lux/nits) — done (code commit `200d7fe`, 132/132 tests).
 - [x] Task t13, demo half (physical values, ACES, atmosphere sky) — done (commit `4360cec`, 132/132 tests).
-- [ ] Continue step 4 with the GL tests bullet: known intensity at known distance shows the expected pre-exposed value; the sun-lit sky stays finite in the half-float target.
+- [x] GL tests bullet — done (commit `9277e31`, 134/134 tests); step 4 is complete and `engine-photometric-units` is PR-ready.
 - [ ] Mechapunk submodule bump — prepared, not applied. Push the NEE branch first; the bump breaks `app/CityLights.cpp`, `app/GameRenderer.cpp`
   and `app/BuildingLab.cpp`: `DirectionalLight` and `SpotLight` gain an intensity argument, `PointLight` takes `LuminousIntensity` with no implicit
   float conversion, and `kExposure = 1.0F` silently doubles once the tonemap shader switched to `pow(2, exposure)`.

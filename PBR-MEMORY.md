@@ -25,7 +25,7 @@ Plan: `docs/pbr-plan.md`.
   in order, tail PR #80 brought steps 2–3 onto the default branch
   (`origin/master` at `26bff34`); CI green (Build `49275285655`, Lint
   `49275285553`). The docs ride inside step 1's PR.
-- Step 4 is in progress on branch `engine-photometric-units` (cut from
+- Step 4 is **complete** on branch `engine-photometric-units` (cut from
   `origin/master`): **t10 done** — `include/PhotometricUnits.hpp` with strong
   photometric types, literals and exposure conversions, plus 8 unit tests
   (commit `c431c50`); **t11 done** — lights quote candela/lux with their RGB
@@ -37,11 +37,12 @@ Plan: `docs/pbr-plan.md`.
   the demo is a daylight scene: 100,000 lx sun aligned with the sky sun,
   lamps quoting lumens via `IntensityFromPower`, camera EV100 14, ACES tone
   mapping, atmosphere sky, LDR cubemap skybox retired (commit `4360cec`);
-  full suite 132/132.
-- Next: the step 4 GL tests bullet (known intensity at known distance; the
-  sun-lit sky stays finite in the half-float target), then the Mechapunk
-  submodule bump (prepared, not applied — see Gotchas). Steps 5–8 not
-  started.
+  **GL tests done** — a point light of known candela at known distance matches
+  a CPU twin of `DSPointLight.fsh` pre-exposed by the camera, and the demo's
+  daylight sky stays finite in the half-float target (commit `9277e31`); full
+  suite 134/134.
+- Next: push the branch and open step 4's PR, then the Mechapunk submodule
+  bump (prepared, not applied — see Gotchas). Steps 5–8 not started.
 - Step 5 is the first visible change; steps 1–4 are groundwork only.
 
 ## Branches (14 December 2026)
@@ -49,9 +50,10 @@ Plan: `docs/pbr-plan.md`.
 - The step 1–3 stack is merged; its branches are deleted. `origin/master` is
   at `26bff34` ("Merge pull request #80").
 - `engine-photometric-units` — step 4, cut from `origin/master`; t10 committed
-  as `c431c50`, t11 as `ee41e37`, t12 as `200d7fe`, t13 (demo) as `4360cec`.
-  PR not opened yet; the branch is local-only, so the Mechapunk submodule
-  cannot point at it until it is pushed.
+  as `c431c50`, t11 as `ee41e37`, t12 as `200d7fe`, t13 (demo) as `4360cec`,
+  GL tests as `9277e31`. Step 4 complete and PR-ready; the branch is
+  local-only, so the Mechapunk submodule cannot point at it until it is
+  pushed.
 - Local `master` is 1 commit **ahead** of `origin/master` (unpushed `928cf0e`
   "Disable flat skybox"). Base step 4 work on `origin/master`, not local
   `master`.
@@ -83,13 +85,12 @@ Plan: `docs/pbr-plan.md`.
 9. ~~Continue step 4 with t13 (demo + Mechapunk physical values)~~ — demo
    half done on `engine-photometric-units` (commit `4360cec`, 132/132 tests);
    the Mechapunk half is prepared but not applied (see Gotchas).
-10. Continue step 4 with the GL tests bullet: a surface lit by a light of
-    known intensity at a known distance shows the expected pre-exposed
-    value; the sun-lit sky stays finite in the half-float target. Same
-    recipe: one tightly scoped task per batch, build + `ctest` after each,
-    docs ride inside the step's branch.
-11. Bump the Mechapunk submodule once the NEE branch is pushed and step 4's
-    PR is merged (or coordinated with step 5, which also breaks Mechapunk).
+10. ~~Continue step 4 with the GL tests bullet~~ — done (commit `9277e31`,
+    134/134 tests). Step 4 is complete and `engine-photometric-units` is
+    PR-ready.
+11. Push the branch and open step 4's PR, then bump the Mechapunk submodule
+    once it is merged (or coordinate with step 5, which also breaks
+    Mechapunk).
 
 ## How the work is executed
 
