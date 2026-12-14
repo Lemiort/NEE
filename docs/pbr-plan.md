@@ -6,12 +6,13 @@ It consolidates the original proposal and the recovered history of the
 agent transcripts, commit messages, PR bodies) were absorbed into this
 document and then deleted on 14 December 2026; nothing here depends on them.
 
-**Status, 14 December 2026.** Steps 1–3 are code-complete, **verified (each
-builds clean and passes its full test suite: 102/102, 107/107, 123/123)**,
-**pushed, with PRs open in stack order** (#77, #78, #79 — step 1's PR carries
-the planning docs; a separate docs PR was closed as unnecessary). Steps 4–8
-have not been started. Nothing on screen changes until step 5. The immediate
-next action is review and merge of the stack — see _Resume checklist_ at the end.
+**Status, 14 December 2026.** Steps 1–3 are **merged into `master`**: the
+stacked PRs #77, #78 and #79 merged in order, and the tail PR #80 brought
+steps 2–3 onto the default branch. Step 4 has started on
+`engine-photometric-units`: **t10 is done** (build clean, 131/131 tests
+pass). Steps 5–8 have not been started. Nothing on screen changes until
+step 5. The immediate next action is task t11 — see _Resume checklist_ at
+the end.
 
 ## Goal
 
@@ -21,10 +22,10 @@ deferred and the forward pipeline.
 
 ## Status at a glance
 
-- [x] **Step 1** — one HDR frame path for both pipelines _(code done, build + 102/102 tests pass; PR #77)_
-- [x] **Step 2** — linear color: sRGB textures, sRGB-encoded final pass _(code done, build + 107/107 tests pass; PR #78)_
-- [x] **Step 3** — shader `#include` support + CPU/GLSL PBR BRDF reference _(code done, build + 123/123 tests pass; PR #79)_
-- [ ] **Step 4** — physical units and camera exposure
+- [x] **Step 1** — one HDR frame path for both pipelines _(merged 14 December 2026; PR #77)_
+- [x] **Step 2** — linear color: sRGB textures, sRGB-encoded final pass _(merged 14 December 2026; PR #78, onto `master` via #80)_
+- [x] **Step 3** — shader `#include` support + CPU/GLSL PBR BRDF reference _(merged 14 December 2026; PR #79, onto `master` via #80)_
+- [ ] **Step 4** — physical units and camera exposure _(t10 done on `engine-photometric-units`, 131/131 tests pass)_
 - [ ] **Step 5** — the PBR switch _(the first visible change)_
 - [ ] **Step 6** — ambient light from the sky
 - [ ] **Step 7** — materials loaded from model files
@@ -100,22 +101,24 @@ Branch `engine-pbr-reference`. Tasks t7–t9.
 
 ## Where everything lives
 
-Branch stack — pushed 14 December 2026; PRs open in stack order. The stack is
-linear on top of `origin/master`, and the docs commits ride inside it, so step
-1's PR carries them:
+The step 1–3 stack merged into `master` on 14 December 2026 (PRs #77, #78,
+#79 in order, then tail PR #80; the docs ride inside step 1's PR). Step 4
+continues on a new branch cut from `origin/master`:
 
 ```text
-origin/master (0daf97b)
-   └─ engine-hdr-frame-path    step 1 + the docs commits    PR #77 → master
-        └─ engine-linear-color    step 2                     PR #78 → step 1
-             └─ engine-pbr-reference    step 3               PR #79 → step 2
+origin/master (26bff34, steps 1–3 merged)
+   └─ engine-photometric-units    step 4 (t10 done)    PR pending
 ```
 
 - A docs-only PR (#76) was opened first and closed the same day: the docs ride
   with step 1's PR instead.
-
-- `engine-pbr-reference` is checked out in the worktree `C:\Users\lemio.BEHEMOTH\Projects\NEE-pbr`.
-- The local `master` branch is 27 commits behind `origin/master`. Base everything on `origin/master` (`0daf97b`), not local `master`.
+- The local `master` branch is 1 commit ahead of `origin/master` (unpushed
+  `928cf0e` "Disable flat skybox"); the step 4 branch is based on
+  `origin/master` (`26bff34`), not local `master`.
+- The stale-branch and worktree sweep of 14 December 2026 removed all merged
+  branches and worktrees; `vulkan-backend` (recent WIP with an unpushed
+  commit) and the branches of open PRs #49 and #53 were kept. WIP from two
+  removed `agents/*` worktrees is backed up under `.git/wip-backup-worktrees/`.
 - The `app/main.cpp` skybox loose end was resolved by reverting: the file matches HEAD and the skybox call is active.
 
 ## How the work is done (the recipe that worked)
@@ -130,7 +133,8 @@ origin/master (0daf97b)
 
 ### Step 4 — physical units and exposure
 
-- [ ] **t10** `include/PhotometricUnits.hpp`: strong types with user-defined literals — `LuminousPower` (`_lm`), `LuminousIntensity` (`_cd`), `Illuminance` (`_lx`), `Luminance` (`_nit`), `Exposure` (EV100 / aperture / shutter / ISO) — and conversions. Hand-written, not mp-units. Tests: 800 lm = 63.66 cd, lux ↔ foot-candles, EV100 ↔ aperture/shutter/ISO round trips.
+- [x] **t10** `include/PhotometricUnits.hpp`: strong types with user-defined literals — `LuminousPower` (`_lm`), `LuminousIntensity` (`_cd`), `Illuminance` (`_lx`), `Luminance` (`_nit`), `Exposure` (EV100 / aperture / shutter / ISO) — and conversions. Hand-written, not mp-units. Tests: 800 lm = 63.66 cd, lux ↔ foot-candles, EV100 ↔ aperture/shutter/ISO round trips.
+  _(Done 14 December 2026 on `engine-photometric-units`, commit `c431c50`; 8/8 new tests, 131/131 total. Note for later tasks: a numeric literal followed by a dot lexes as one pp-number, so member access on a literal needs parentheses — `(800.0_lm).Get()`, not `800.0_lm.Get()`.)_
 - [ ] **t11** Lights and camera: point/spot lights store candela, directional lux; light colors become `vec3` uniforms instead of the `mat4` scale matrix; the camera holds an `Exposure`; light, emissive and sky shaders **pre-expose** (sunlit values overflow the half-float target otherwise); the tone-mapping exposure setting becomes EV compensation.
 - [ ] **t12** Sky and materials: the sky takes the sun's illuminance in lux and outputs luminance in nits; `Material::SetEmissive` takes nits.
 - [ ] **t13** Demo and Mechapunk move to physical values (a lamp of 800 lm, the sun at ~100,000 lx, EV100 ≈ 14 for daylight). ⚠️ Needs the matching Mechapunk change.
@@ -171,11 +175,14 @@ Done together, because any one alone leaves a renderer that doesn't work.
 
 ## Resume checklist — do these first
 
-- [x] Build and test each branch of the stack in order — done 14 December 2026: all three build clean, 102/102, 107/107 and 123/123 tests pass (step 3 ran in the `NEE-pbr` worktree).
+- [x] Build and test each branch of the stack in order — done 14 December 2026: all three build clean, 102/102, 107/107 and 123/123 tests pass.
 - [x] Resolve the `app/main.cpp` skybox loose end — resolved by revert; the file matches HEAD and the skybox call is active.
 - [x] Back up the work — pushed 14 December 2026 (the no-push hold was lifted by the user).
 - [x] Open the PRs in stack order — #77 (step 1, base `master`, carries the docs), #78 (step 2), #79 (step 3). The separate docs PR #76 was closed the same day: the docs ride with step 1.
-- [ ] Start step 4 with task t10 using the recipe above (after the stack merges).
+- [x] Merge the stack — #77, #78, #79 merged in order, tail PR #80 onto `master`; CI green (Build `49275285655`, Lint `49275285553`).
+- [x] Clean up branches and worktrees — 42 stale branches deleted, all worktrees removed, `vulkan-backend` kept per the user's decision.
+- [x] Start step 4 with task t10 — done on `engine-photometric-units` (commit `c431c50`, 131/131 tests).
+- [ ] Continue step 4 with task t11 (lights and camera in physical units), same recipe.
 
 ## Source material
 

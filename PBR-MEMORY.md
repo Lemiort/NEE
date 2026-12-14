@@ -21,26 +21,31 @@ Plan: `docs/pbr-plan.md`.
 
 ## State (14 December 2026)
 
-- Steps 1–3 are code-complete, **verified** (each branch builds clean and
-  passes its full test suite: 102/102, 107/107, 123/123 via ctest) and
-  **pushed, with PRs open in stack order** (14 December 2026): #77 (step 1,
-  base `master`, carries the docs commits), #78 (step 2), #79 (step 3). A
-  separate docs PR (#76) was closed the same day — the docs ride with step 1.
-  Steps 4–8 not started.
+- Steps 1–3 are **merged into `master`**: stacked PRs #77, #78 and #79 merged
+  in order, tail PR #80 brought steps 2–3 onto the default branch
+  (`origin/master` at `26bff34`); CI green (Build `49275285655`, Lint
+  `49275285553`). The docs ride inside step 1's PR.
+- Step 4 is in progress on branch `engine-photometric-units` (cut from
+  `origin/master`): **t10 done** — `include/PhotometricUnits.hpp` with strong
+  photometric types, literals and exposure conversions, plus 8 unit tests
+  (commit `c431c50`); full suite 131/131.
+- Next: t11 (lights and camera in physical units), then t12, t13. Steps 5–8
+  not started.
 - Step 5 is the first visible change; steps 1–4 are groundwork only.
 
-## Branches (pushed 14 December 2026; PRs open in stack order)
+## Branches (14 December 2026)
 
-- The stack is linear on top of `origin/master` (`0daf97b`); the docs commits
-  ride inside it, so `engine-hdr-frame-path` carries the plan docs plus step 1.
-- `engine-hdr-frame-path` — step 1 + docs; PR #77 → `master`
-- `engine-linear-color` — step 2; PR #78 → `engine-hdr-frame-path`
-- `engine-pbr-reference` — step 3; PR #79 → `engine-linear-color` — checked out
-  in worktree `NEE-pbr`
-- Commit hashes move with every rebase — read them from the branch log instead
-  of recording them here.
-- Local `master` is 27 commits behind `origin/master`; base everything on
-  `origin/master`.
+- The step 1–3 stack is merged; its branches are deleted. `origin/master` is
+  at `26bff34` ("Merge pull request #80").
+- `engine-photometric-units` — step 4, cut from `origin/master`; t10 committed
+  as `c431c50`. PR not opened yet.
+- Local `master` is 1 commit **ahead** of `origin/master` (unpushed `928cf0e`
+  "Disable flat skybox"). Base step 4 work on `origin/master`, not local
+  `master`.
+- Cleanup of 14 December 2026: 42 stale branches deleted; `vulkan-backend`
+  kept (recent WIP, unpushed commit); branches of open PRs #49 and #53 kept.
+  All worktrees removed; small WIP from two `agents/*` worktrees backed up
+  under `.git/wip-backup-worktrees/` (deletable once the user confirms).
 
 ## Loose end (resolved)
 
@@ -50,18 +55,18 @@ Plan: `docs/pbr-plan.md`.
 
 ## Next actions (in order)
 
-1. ~~Build + `ctest` each branch of the stack~~ — done 14 December 2026:
-   all three branches build clean; 102/102, 107/107 and 123/123 tests pass
-   (step 3 ran in the `NEE-pbr` worktree).
-2. ~~Resolve the `app/main.cpp` skybox loose end~~ — resolved by revert; the
-   file matches HEAD, skybox call active.
-3. ~~Push the branches~~ — done 14 December 2026 (the no-push hold was lifted
-   by the user).
-4. ~~Open PRs in stack order~~ — done: #77 (step 1, base `master`, carries the
-   docs), #78, #79; the separate docs PR #76 was closed — docs don't need
-   their own review.
-5. Review and merge the stack (#77 first, then #78, #79), then start step 4
-   with task t10 (`include/PhotometricUnits.hpp`).
+1. ~~Build + `ctest` each branch of the stack~~ — done 14 December 2026.
+2. ~~Resolve the `app/main.cpp` skybox loose end~~ — resolved by revert.
+3. ~~Push the branches~~ — done 14 December 2026.
+4. ~~Open PRs in stack order~~ — done; docs PR #76 closed, docs ride with step 1.
+5. ~~Review and merge the stack~~ — done: #77, #78, #79 merged, tail #80 onto
+   `master`; CI green.
+6. ~~Start step 4 with task t10~~ — done on `engine-photometric-units`
+   (commit `c431c50`, 131/131 tests).
+7. Continue step 4 with t11 (lights and camera in physical units), then t12
+   (sky and materials), t13 (demo + Mechapunk physical values). Same recipe:
+   one tightly scoped task per batch, build + `ctest` after each, docs ride
+   inside the step's branch.
 
 ## How the work is executed
 
@@ -81,6 +86,10 @@ pixel-agreement test. One step per stacked branch, one PR per step.
   the CPU reference instead of literals.
 - Sunlit values overflow the `RGBA16F` light target (max 65504), so light,
   emissive and sky shaders must pre-expose.
+- **User-defined literals and dots**: a numeric literal followed by `.` lexes
+  as one pp-number, so `400_cd.Get()` is parsed as suffix `_cd.Get`. Put
+  parentheses around the literal before a member access: `(400_cd).Get()`.
+  clang and GCC are both correct here (standard pp-number maximal munch).
 - The main tree's `CMakeUserPresets.json` once had three Conan includes, two of
   which both defined `conan-release` ("Duplicate preset" configure error).
   Fixed on 14 December 2026 by dropping the
