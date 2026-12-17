@@ -820,7 +820,11 @@ int Application::InitScene(GLFWwindow& window) {
             .pointLightMaterial = gsl_lite::not_null{DSPointLightMaterial},
             .spotLightMaterial = gsl_lite::not_null{DSSpotLightMaterial},
             .directionalLightMaterial =
-                gsl_lite::not_null{DSDirectionalLightMaterial}});
+                gsl_lite::not_null{DSDirectionalLightMaterial},
+            // The sky lights every surface from all around.
+            .ambientShader = CreateShader(
+                {{"shaders/DSDirectionalLight.vsh", ShaderType::Vertex},
+                 {"shaders/DSAmbient.fsh", ShaderType::Fragment}})});
     glFlush();
     initialized = true;
     return 0;

@@ -10,6 +10,7 @@
 #include "Camera.hpp"
 #include "Shader.hpp"
 #include "Sky.hpp"
+#include "SkyLighting.hpp"
 #include "VertexArray.hpp"
 
 // How the HDR light of a frame becomes screen colors: scaled by 2^`exposure`,
@@ -59,8 +60,17 @@ public:
         return bloom_;
     }
     // The sky is off (a black background) until set; see SkySettings.
-    void SetSky(const SkySettings& sky) { sky_ = sky; }
+    // Setting it also works out the ambient light it gives the scene, which
+    // takes a few milliseconds: set it when it changes, not every frame.
+    void SetSky(const SkySettings& sky);
     [[nodiscard]] const SkySettings& GetSky() const noexcept { return sky_; }
+    // The light from all around that the pipelines add to every surface:
+    // the sky's while it is on, otherwise light of `luminance` nits from
+    // every direction (0, none, by default).
+    void SetAmbientLuminance(const glm::vec3& luminance);
+    [[nodiscard]] const SkyIrradiance& GetAmbient() const noexcept {
+        return ambient_;
+    }
 
     // Draws the sky into the bound light target wherever the depth buffer is
     // still at the far plane. Does nothing while the sky is off.
@@ -73,7 +83,11 @@ public:
 private:
     gsl_lite::not_null<std::shared_ptr<Shader>> toneMapShader_;
     gsl_lite::not_null<std::shared_ptr<Shader>> skyShader_;
+    void UpdateAmbient();
+
     SkySettings sky_;
+    glm::vec3 ambientLuminance_{0.0F};
+    SkyIrradiance ambient_;
     ToneMapping toneMapping_;
     BloomSettings bloom_;
     BloomPass bloomPass_;

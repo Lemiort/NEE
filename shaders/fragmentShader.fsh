@@ -10,10 +10,12 @@ in vec3 fE;  // вектор от точки к камере
 in vec3 fPosition;  // позиция в мировых координатах
 
 #include "pbr.glsl"
+#include "ambient.glsl"
 
 uniform sampler2D colTexSampler;         // 0: базовый цвет, sRGB
 uniform sampler2D normTexSampler;        // 1: карта нормалей
 uniform sampler2D metalRoughTexSampler;  // 2: glTF: roughness в .g, metal в .b
+uniform sampler2D occlusionTexSampler;   // 4: ambient occlusion в .r
 uniform sampler2D emissiveTexSampler;    // последняя единица
 
 uniform vec4 baseColorFactor = vec4(1.0);
@@ -22,6 +24,8 @@ uniform vec3 emissiveColor;
 uniform float opacity;
 // Предэкспозиция камеры, 2^(-EV100): HDR-свет остаётся в half-float цели.
 uniform float exposureScale;
+// Фоновый свет (небо): освещённость в люксах, SkyIrradiance.
+uniform vec3 skyIrradiance[kAmbientCoefficients];
 
 // Источник света, как его раскладывает ForwardLightBuffer (std430).
 const int kDirectionalLight = 0;
@@ -102,6 +106,9 @@ void main()
         radiance += PbrReflectance(surface, normal, toViewer, toLight) * tint *
                     illuminance;
     }
+    // Фоновый свет неба, приглушённый occlusion, как в DSAmbient.fsh.
+    radiance += AmbientRadiance(surface, normal, toViewer, skyIrradiance) *
+                texture(occlusionTexSampler, UV).r;
     radiance += texture(emissiveTexSampler, UV).rgb * emissiveColor;
     fColor = vec4(radiance * exposureScale, opacity);
 }

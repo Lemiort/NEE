@@ -37,6 +37,7 @@ ForwardPipeline::ForwardPipeline(
     cameraPositionUniform_ = meshShader_->GetUniformLocation("s_vCamPos");
     lightCountUniform_ = meshShader_->GetUniformLocation("forwardLightCount");
     exposureScaleUniform_ = meshShader_->GetUniformLocation("exposureScale");
+    skyIrradianceUniform_ = meshShader_->GetUniformLocation("skyIrradiance");
 }
 
 void ForwardPipeline::Render(const SceneView& scene, GBuffer& target,
@@ -45,7 +46,8 @@ void ForwardPipeline::Render(const SceneView& scene, GBuffer& target,
     // The light target's depth and stencil buffers start each frame cleared.
     glDepthMask(GL_TRUE);
     glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-    PrepareLighting(scene);
+    const SkyIrradiance& ambient = postProcess.GetAmbient();
+    PrepareLighting(scene, ambient);
     glDisable(GL_BLEND);
     glEnable(GL_DEPTH_TEST);
     const Frustum frustum =
@@ -63,16 +65,18 @@ void ForwardPipeline::Render(const SceneView& scene, GBuffer& target,
     }
     // The sky and skybox passes bound their own shaders; RenderTransparent
     // binds the mesh shader again.
-    RenderTransparent(scene);
+    RenderTransparent(scene, ambient);
     postProcess.Present(target.GetLightTexture(), scene.camera);
 }
 
-void ForwardPipeline::RenderTransparent(const SceneView& scene) {
-    PrepareLighting(scene);
+void ForwardPipeline::RenderTransparent(const SceneView& scene,
+                                        const SkyIrradiance& ambient) {
+    PrepareLighting(scene, ambient);
     RenderTransparentObjects(scene);
 }
 
-void ForwardPipeline::PrepareLighting(const SceneView& scene) {
+void ForwardPipeline::PrepareLighting(const SceneView& scene,
+                                      const SkyIrradiance& ambient) {
     meshShader_->Use();
     const glm::mat4 viewProjection = scene.camera.GetViewProjectionMatrix();
     glUniformMatrix4fv(cameraViewProjectionUniform_, 1, GL_FALSE,
@@ -86,6 +90,9 @@ void ForwardPipeline::PrepareLighting(const SceneView& scene) {
         scene.directionalLights, scene.pointLights, scene.spotLights);
     lightBuffer_.Upload(lights);
     glUniform1i(lightCountUniform_, static_cast<GLint>(lights.size()));
+    glUniform3fv(skyIrradianceUniform_,
+                 static_cast<GLsizei>(ambient.coefficients.size()),
+                 glm::value_ptr(ambient.coefficients.front()));
 }
 
 void ForwardPipeline::RenderMeshes(std::span<const MeshRenderCommand> commands,

@@ -13,6 +13,21 @@ PostProcess::PostProcess(PostProcessResources resources)
       bloomPass_(std::move(resources.bloomDownsampleShader),
                  std::move(resources.bloomUpsampleShader)) {}
 
+void PostProcess::SetSky(const SkySettings& sky) {
+    sky_ = sky;
+    UpdateAmbient();
+}
+
+void PostProcess::SetAmbientLuminance(const glm::vec3& luminance) {
+    ambientLuminance_ = luminance;
+    UpdateAmbient();
+}
+
+void PostProcess::UpdateAmbient() {
+    ambient_ = sky_.enabled ? SkyIrradianceOf(sky_)
+                            : UniformIrradiance(ambientLuminance_);
+}
+
 void PostProcess::DrawSky(const Camera& camera) {
     if (!sky_.enabled) return;
     // Drawn on the far plane after the lights: the depth test leaves it only
@@ -77,8 +92,7 @@ void PostProcess::DrawSky(const Camera& camera) {
     number("cloudCover", sky_.cloudCover);
     // The sky's HDR light is pre-exposed by the camera, like the light and
     // emissive shaders' are, so it stays inside the half-float target.
-    number("exposureScale",
-           std::pow(2.0F, -camera.GetExposure().ev100));
+    number("exposureScale", std::pow(2.0F, -camera.GetExposure().ev100));
     fullscreenVertexArray_.Bind();
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glDepthFunc(GL_LESS);

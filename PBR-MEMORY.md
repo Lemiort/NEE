@@ -26,6 +26,11 @@ Plan: `docs/pbr-plan.md`.
 - Step 4 is **merged into `master`** through PR #81 (merge `03bcb87`):
   commits `c431c50` (t10), `ee41e37` (t11), `200d7fe` (t12), `4360cec` (t13
   demo), `9277e31` (GL tests), plus docs. 134/134 tests passed.
+- Step 5 is **merged into `master`** through PR #82. Step 6 (sky ambient)
+  is done on branch `engine-sky-ambient`: see the step 6 notes in
+  `docs/pbr-plan.md`. The demo's undersides are lit by the warm ground
+  reflection of the atmosphere model, which single scattering makes about as
+  bright as the sky itself.
 - **Step 5's engine change is committed on branch `engine-pbr-switch`**: remaining-work items 1–8 below are done,
   136/136 tests pass and the demo runs. Items 9–10 are done too: 2k
   forest-ground textures (`diff`, `nor_gl` and the packed `arm` map

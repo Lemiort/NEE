@@ -17,6 +17,7 @@
 #include "Light.hpp"
 #include "Mesh.hpp"
 #include "RenderQueue.hpp"
+#include "SkyLighting.hpp"
 #include "SpotLightCone.hpp"
 
 namespace {
@@ -92,7 +93,13 @@ DeferredPipeline::DeferredPipeline(DeferredPipelineResources resources)
       pointLightVolume_(gsl_lite::not_null{pointLightMaterial_},
                         "models/normal_geosphere.obj"),
       spotLightVolume_(gsl_lite::not_null{spotLightMaterial_},
-                       "models/cone.obj") {}
+                       "models/cone.obj"),
+      ambientShader_(std::move(resources.ambientShader)) {
+    if (ambientShader_ != nullptr) {
+        ambientMaterial_ =
+            std::make_shared<Material>(gsl_lite::not_null{ambientShader_});
+    }
+}
 
 void DeferredPipeline::Render(const SceneView& scene,
                               ForwardPipeline& transparentPipeline) {
@@ -131,6 +138,7 @@ void DeferredPipeline::Render(const SceneView& scene,
             DirectionalLightPass(light, scene.camera);
         }
     }
+    AmbientPass(scene.camera);
     gBuffer_->BindForLightPass();
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
@@ -139,7 +147,7 @@ void DeferredPipeline::Render(const SceneView& scene,
     if (scene.skybox != nullptr) {
         scene.skybox->Draw(scene.camera);
     }
-    transparentPipeline.RenderTransparent(scene);
+    transparentPipeline.RenderTransparent(scene, postProcess_->GetAmbient());
     postProcess_->Present(gBuffer_->GetLightTexture(), scene.camera);
 }
 
@@ -332,6 +340,35 @@ void DeferredPipeline::SpotLightPass(const SpotLight& light,
     spotLightVolume_.Draw(volume, *spotLightMaterial_, spotLightBindings_);
     glCullFace(GL_BACK);
     glDisable(GL_BLEND);
+}
+
+void DeferredPipeline::AmbientPass(const Camera& camera) {
+    const SkyIrradiance& ambient = postProcess_->GetAmbient();
+    const bool dark = std::ranges::all_of(
+        ambient.coefficients,
+        [](const glm::vec3& c) { return c == glm::vec3(0.0F); });
+    if (ambientMaterial_ == nullptr || dark) {
+        return;
+    }
+    BindGBufferTextures(*ambientMaterial_);
+    gBuffer_->BindForLightPass();
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFunc(GL_ONE, GL_ONE);
+    ambientMaterial_->Use();
+    glUniform3f(ambientShader_->GetUniformLocation("s_vCamPos"),
+                camera.GetPos().x, camera.GetPos().y, camera.GetPos().z);
+    glUniform3fv(ambientShader_->GetUniformLocation("skyIrradiance"),
+                 static_cast<GLsizei>(ambient.coefficients.size()),
+                 glm::value_ptr(ambient.coefficients.front()));
+    glUniform1f(ambientShader_->GetUniformLocation("exposureScale"),
+                ExposureScale(camera));
+    fullscreenVertexArray_.Bind();
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDisable(GL_BLEND);
+    glEnable(GL_CULL_FACE);
 }
 
 void DeferredPipeline::DirectionalLightPass(const DirectionalLight& light,

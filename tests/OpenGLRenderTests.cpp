@@ -181,9 +181,9 @@ private:
 };
 
 TEST_F(OpenGLRender, AssetLoadersReadRepositoryTexturesAndModels) {
-    for (const auto* path : {"textures/checker.tga", "textures/normal_map.tga",
-                             "textures/white.png",
-                             "textures/monster_hellknight.png"}) {
+    for (const auto* path :
+         {"textures/checker.tga", "textures/normal_map.tga",
+          "textures/white.png", "textures/monster_hellknight.png"}) {
         SCOPED_TRACE(path);
         Texture2D texture;
         ASSERT_TRUE(texture.Load(Asset(path).string(), ColorSpace::Linear));
@@ -288,6 +288,7 @@ TEST_F(OpenGLRender, ProductionShaderProgramsLinkWithoutGlErrors) {
         std::pair{"DSPointLight.vsh", "DSPointLight.fsh"},
         std::pair{"DSSpotLight.vsh", "DSSpotLight.fsh"},
         std::pair{"DSDirectionalLight.vsh", "DSDirectionalLight.fsh"},
+        std::pair{"DSDirectionalLight.vsh", "DSAmbient.fsh"},
         std::pair{"text2d.vsh", "text2d.fsh"},
         std::pair{"lightVS.vsh", "lightFS.fsh"},
         std::pair{"skybox.vsh", "skybox.fsh"},
@@ -745,7 +746,9 @@ Pipelines MakePipelines() {
             .stencilMaterial = material(stencil),
             .pointLightMaterial = material(point),
             .spotLightMaterial = material(spot),
-            .directionalLightMaterial = material(directional)});
+            .directionalLightMaterial = material(directional),
+            .ambientShader =
+                shader("DSDirectionalLight.vsh", "DSAmbient.fsh")});
     pipelines.forward = std::make_unique<ForwardPipeline>(
         gsl_lite::not_null{pipelines.meshShader});
     return pipelines;
@@ -1167,8 +1170,9 @@ TEST_F(OpenGLRender, ToneMappingOperatorsCompressLight) {
 }
 
 TEST_F(OpenGLRender, SkyFillsOnlyWhatNoSurfaceCovers) {
-    // A plain cube with no lights stays black in front of the sky; the sky
-    // shows around it, and the background is black again once it is off.
+    // A plain cube with no lights in front of the sky: the sky shows around
+    // it but not over it (the cube shows only the sky's ambient light), and
+    // the background is black again once it is off.
     Pipelines pipelines = MakePipelines();
     const auto plain =
         std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
@@ -1185,13 +1189,13 @@ TEST_F(OpenGLRender, SkyFillsOnlyWhatNoSurfaceCovers) {
     pipelines.postProcess->SetSky(
         {.enabled = true, .zenith = blue, .horizon = blue, .ground = blue});
     const auto cube = RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
-    EXPECT_EQ(cube[0], 0);
-    EXPECT_EQ(cube[1], 0);
-    EXPECT_EQ(cube[2], 0);
     const auto sky = RenderAndRead(pipelines, queue, 4, kSize - 4);
     EXPECT_NEAR(Linear8(sky[0]), 51, 1);
     EXPECT_NEAR(Linear8(sky[1]), 102, 1);
     EXPECT_NEAR(Linear8(sky[2]), 153, 1);
+    // The checker texture's cells reflect less than all of the light, so the
+    // cube reads darker than the sky behind it in some channel.
+    EXPECT_TRUE(cube[0] != sky[0] || cube[1] != sky[1] || cube[2] != sky[2]);
 
     pipelines.postProcess->SetSky({});
     const auto off = RenderAndRead(pipelines, queue, 4, kSize - 4);
@@ -1652,10 +1656,10 @@ TEST_F(OpenGLRender, SwitchedOffLightsLeaveTransparentMeshesFinite) {
         Transform{.position = {0.0F, 0.0F, -3.0F}, .scale = glm::vec3(0.5F)},
         glass, 0.5F);
     std::array<SpotLight, 2> spots{
-        SpotLight(0.0F, 2.0F, -3.0F, 0.0F, 0.0F, 0.0F, 0.0F, 2.0F, -3.0F,
-                  30.0F, 0.0_cd),
-        SpotLight(0.0F, 0.0F, -3.0F, 1.0F, 1.0F, 1.0F, 0.0F, 2.0F, -3.0F,
-                  30.0F, 1.0_cd)};
+        SpotLight(0.0F, 2.0F, -3.0F, 0.0F, 0.0F, 0.0F, 0.0F, 2.0F, -3.0F, 30.0F,
+                  0.0_cd),
+        SpotLight(0.0F, 0.0F, -3.0F, 1.0F, 1.0F, 1.0F, 0.0F, 2.0F, -3.0F, 30.0F,
+                  1.0_cd)};
     std::array<DirectionalLight, 2> directionals{
         DirectionalLight(0.0F, 0.0F, 0.0F, 1.0F, 1.0F, 1.0F, 1.0_lx),
         DirectionalLight(0.0F, -1.0F, -1.0F, 0.0F, 0.0F, 0.0F, 0.0_lx)};
@@ -1705,10 +1709,10 @@ TEST_F(OpenGLRender, PointLightAtKnownDistanceShowsTheExpectedPreExposedValue) {
     // tolerance.
     const float tangent = glm::tan(glm::radians(30.0F));
     const float ndc = ((kSize / 2.0F + 0.5F) / kSize) * 2.0F - 1.0F;
-    const glm::vec3 surface = glm::vec3(ndc * tangent, ndc * tangent, -1.0F) *
-                              2.65F;
+    const glm::vec3 surface =
+        glm::vec3(ndc * tangent, ndc * tangent, -1.0F) * 2.65F;
     const glm::vec3 normal{0.0F, 0.0F, 1.0F};
-    constexpr float kIntensity = 4.0F;  // candela, white
+    constexpr float kIntensity = 4.0F;      // candela, white
     constexpr float kExposureScale = 0.5F;  // 2^(-EV100) at EV100 1
 
     // What DSPointLight.fsh computes for the light at `lightPos`, mirrored on
@@ -1723,23 +1727,23 @@ TEST_F(OpenGLRender, PointLightAtKnownDistanceShowsTheExpectedPreExposedValue) {
         const glm::vec3 L = toLight / distance;
         // The camera is at the origin, so the view direction is -surface.
         const glm::vec3 E = glm::normalize(-surface);
-        const float ratio = std::clamp(distance / light.GetRadius(), 0.0F, 1.0F);
+        const float ratio =
+            std::clamp(distance / light.GetRadius(), 0.0F, 1.0F);
         const float window = std::pow(1.0F - std::pow(ratio, 4.0F), 2.0F);
-        const glm::vec3 reflectance = PbrReflectance(
-            PbrSurface{.baseColor = glm::vec3(1.0F), .metallic = 0.0F,
-                       .roughness = 0.8F},
-            normal, E, L);
+        const glm::vec3 reflectance =
+            PbrReflectance(PbrSurface{.baseColor = glm::vec3(1.0F),
+                                      .metallic = 0.0F,
+                                      .roughness = 0.8F},
+                           normal, E, L);
         return reflectance.r * kIntensity * window * kExposureScale /
                distanceSquared;
     };
 
     const auto renderCenter = [&](const glm::vec3& lightPos) {
-        std::array<PointLight, 1> lights{PointLight(lightPos.x, lightPos.y,
-                                                    lightPos.z, 1.0F, 1.0F,
-                                                    1.0F, 4.0_cd)};
-        const SceneView view{.camera = camera,
-                             .pointLights = lights,
-                             .queue = queue};
+        std::array<PointLight, 1> lights{PointLight(
+            lightPos.x, lightPos.y, lightPos.z, 1.0F, 1.0F, 1.0F, 4.0_cd)};
+        const SceneView view{
+            .camera = camera, .pointLights = lights, .queue = queue};
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
         glClear(GL_COLOR_BUFFER_BIT);
@@ -1762,6 +1766,85 @@ TEST_F(OpenGLRender, PointLightAtKnownDistanceShowsTheExpectedPreExposedValue) {
     const auto twoMetres = renderCenter(twoMetresPos);
     EXPECT_NEAR(twoMetres[center], expected(twoMetresPos), 0.01F);
     EXPECT_NEAR(twoMetres[center] / oneMetre[center], 0.25F, 0.005F);
+}
+
+TEST_F(OpenGLRender, AmbientLightShowsWhatAmbientRadianceComputes) {
+    // No lights, only light from all around: a sky brighter above than below
+    // (the gradient model, so its colors are exact) and a constant ambient.
+    // The cube's front face, white or metal, reads in both pipelines what
+    // AmbientRadiance computes on the CPU, pre-exposed by the camera.
+    Pipelines pipelines = MakePipelines();
+    Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    camera.SetExposure(Exposure(1.0F));
+    constexpr float kExposureScale = 0.5F;
+    const float tangent = glm::tan(glm::radians(30.0F));
+    const float ndc = ((kSize / 2.0F + 0.5F) / kSize) * 2.0F - 1.0F;
+    const glm::vec3 surface =
+        glm::vec3(ndc * tangent, ndc * tangent, -1.0F) * 2.65F;
+    const glm::vec3 normal{0.0F, 0.0F, 1.0F};
+    const glm::vec3 toViewer = glm::normalize(-surface);
+    const std::size_t center =
+        (static_cast<std::size_t>(kSize / 2) * kSize + kSize / 2) * 4;
+
+    SkySettings gradient;
+    gradient.enabled = true;
+    gradient.zenith = glm::vec3(3.0F, 4.0F, 6.0F);
+    gradient.horizon = glm::vec3(2.0F, 2.0F, 2.5F);
+    gradient.ground = glm::vec3(0.5F, 0.4F, 0.3F);
+    for (const bool useSky : {false, true}) {
+        if (useSky) {
+            pipelines.postProcess->SetSky(gradient);
+        } else {
+            pipelines.postProcess->SetSky({});
+            pipelines.postProcess->SetAmbientLuminance(glm::vec3(2.0F));
+        }
+        const SkyIrradiance& ambient = pipelines.postProcess->GetAmbient();
+        for (const float metallic : {0.0F, 1.0F}) {
+            SCOPED_TRACE(::testing::Message()
+                         << "sky " << useSky << ", metallic " << metallic);
+            const auto material = std::make_shared<Material>(
+                gsl_lite::not_null{pipelines.meshShader});
+            material->SetBaseColorTexture(
+                SolidSrgbTexture({255, 255, 255, 255}));
+            material->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+            material->SetMetallic(metallic);
+            material->SetRoughness(0.6F);
+            Mesh mesh(gsl_lite::not_null{material},
+                      Asset("models/cube2x2x2.obj").string());
+            RenderQueue queue;
+            queue.SubmitOpaqueMesh(mesh,
+                                   Transform{.position = {0.0F, 0.0F, -3.0F},
+                                             .scale = glm::vec3(0.35F)},
+                                   material);
+            const SceneView view{.camera = camera, .queue = queue};
+            const glm::vec3 expected =
+                AmbientRadiance({.baseColor = glm::vec3(1.0F),
+                                 .metallic = metallic,
+                                 .roughness = 0.6F},
+                                normal, toViewer, ambient) *
+                kExposureScale;
+
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            pipelines.deferred->Render(view, *pipelines.forward);
+            const auto deferred = ReadFloatTexture(
+                pipelines.gBuffer->GetLightTexture(), kSize, kSize);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            pipelines.forward->Render(view, *pipelines.gBuffer,
+                                      *pipelines.postProcess);
+            const auto forward = ReadFloatTexture(
+                pipelines.gBuffer->GetLightTexture(), kSize, kSize);
+            EXPECT_EQ(glGetError(), GL_NO_ERROR);
+            for (std::size_t c = 0; c < 3; ++c) {
+                SCOPED_TRACE(c);
+                // Half floats and the 8-bit G-buffer: about 1%.
+                EXPECT_NEAR(deferred[center + c], expected[c],
+                            0.015F * expected[c]);
+                EXPECT_NEAR(forward[center + c], expected[c],
+                            0.015F * expected[c]);
+            }
+        }
+    }
+    pipelines.postProcess->SetAmbientLuminance(glm::vec3(0.0F));
 }
 
 TEST_F(OpenGLRender, ForwardAndDeferredLightASurfaceAlike) {
@@ -1787,9 +1870,9 @@ TEST_F(OpenGLRender, ForwardAndDeferredLightASurfaceAlike) {
                                material);
         std::array<PointLight, 1> points{
             PointLight(0.3F, 0.2F, -1.65F, 1.0F, 0.9F, 0.8F, 4.0_cd)};
-        std::array<SpotLight, 1> spots{SpotLight(0.0F, 0.0F, -2.65F, 0.6F,
-                                                 0.8F, 1.0F, -0.4F, 0.3F,
-                                                 -1.2F, 40.0F, 6.0_cd)};
+        std::array<SpotLight, 1> spots{SpotLight(0.0F, 0.0F, -2.65F, 0.6F, 0.8F,
+                                                 1.0F, -0.4F, 0.3F, -1.2F,
+                                                 40.0F, 6.0_cd)};
         std::array<DirectionalLight, 1> directionals{
             DirectionalLight(0.2F, -0.3F, -1.0F, 1.0F, 1.0F, 1.0F, 2.0_lx)};
         const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);

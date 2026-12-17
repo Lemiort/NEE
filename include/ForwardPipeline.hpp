@@ -16,6 +16,7 @@
 #include "RenderStatistics.hpp"
 #include "SceneView.hpp"
 #include "Shader.hpp"
+#include "SkyLighting.hpp"
 #include "Skybox.hpp"
 
 class GBuffer;
@@ -30,14 +31,17 @@ public:
     // the deferred pipeline does.
     void Render(const SceneView& scene, GBuffer& target,
                 PostProcess& postProcess);
-    void RenderTransparent(const SceneView& scene);
+    // The transparent meshes and billboards, lit by the scene's lights and
+    // the ambient light (PostProcess::GetAmbient).
+    void RenderTransparent(const SceneView& scene,
+                           const SkyIrradiance& ambient);
     // What the last Render drew and culled of the opaque meshes and batches.
     [[nodiscard]] const RenderStatistics& GetStatistics() const noexcept {
         return statistics_;
     }
 
 private:
-    void PrepareLighting(const SceneView& scene);
+    void PrepareLighting(const SceneView& scene, const SkyIrradiance& ambient);
     void RenderMeshes(std::span<const MeshRenderCommand> commands,
                       bool applyOpacity);
     void RenderTransparentObjects(const SceneView& scene);
@@ -50,6 +54,7 @@ private:
     GLint cameraPositionUniform_{};
     GLint lightCountUniform_{};
     GLint exposureScaleUniform_{};
+    GLint skyIrradianceUniform_{};
     ForwardLightBuffer lightBuffer_;
 };
 

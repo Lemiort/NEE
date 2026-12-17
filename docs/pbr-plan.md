@@ -6,15 +6,11 @@ It consolidates the original proposal and the recovered history of the
 agent transcripts, commit messages, PR bodies) were absorbed into this
 document and then deleted on 14 December 2026; nothing here depends on them.
 
-**Status, 14 December 2026.** Steps 1–3 are **merged into `master`**: the
-stacked PRs #77, #78 and #79 merged in order, and the tail PR #80 brought
-steps 2–3 onto the default branch. Step 4 is **merged** (PR #81 from
-`engine-photometric-units`, 134/134 tests). **Step 5 is mostly done** on
-branch `engine-pbr-switch`, cut from that branch: shaders, G-buffer, material API, both pipelines, debug views and
-tests and the demo scene with PBR materials are committed (136/136 tests
-pass); only the Mechapunk change remains.
-`PBR-MEMORY.md` records the design decisions — read it before continuing.
-Steps 6–8 have not been started.
+**Status, 14 December 2026.** Steps 1–5 are **merged into `master`**
+(PRs #77–#80, #81 for step 4, #82 for step 5). Step 6 (ambient light from the
+sky) is done on branch `engine-sky-ambient`. The Mechapunk change for steps
+4–5 is still pending, and steps 7–8 have not been started. `PBR-MEMORY.md`
+records the design decisions — read it before continuing.
 
 ## Goal
 
@@ -28,8 +24,8 @@ deferred and the forward pipeline.
 - [x] **Step 2** — linear color: sRGB textures, sRGB-encoded final pass _(merged 14 December 2026; PR #78, onto `master` via #80)_
 - [x] **Step 3** — shader `#include` support + CPU/GLSL PBR BRDF reference _(merged 14 December 2026; PR #79, onto `master` via #80)_
 - [x] **Step 4** — physical units and camera exposure _(merged 14 December 2026; PR #81)_
-- [ ] **Step 5** — the PBR switch _(done on `engine-pbr-switch`, 137/137 tests pass; only the Mechapunk change remains — see `PBR-MEMORY.md`)_
-- [ ] **Step 6** — ambient light from the sky
+- [x] **Step 5** — the PBR switch _(merged 14 December 2026; PR #82; the Mechapunk change is still pending — see `PBR-MEMORY.md`)_
+- [x] **Step 6** — ambient light from the sky _(done on `engine-sky-ambient`, 147/147 tests pass)_
 - [ ] **Step 7** — materials loaded from model files
 - [ ] **Step 8** — demo grid and documentation
 
@@ -187,9 +183,9 @@ layout, uniform contracts, test shifts) is recorded in `PBR-MEMORY.md`._
 
 ### Step 6 — ambient light from the sky
 
-- [ ] Nine spherical-harmonic coefficients of irradiance integrated from `SkyRadiance` when the sky changes; a constant ambient luminance for scenes without a sky.
-- [ ] A full-screen ambient pass in the deferred path and the same term in the forward shader (diffuse irradiance plus the Karis analytic environment-BRDF approximation), scaled by occlusion.
-- [ ] Tests: the SH projection of a constant sky gives that constant; a sphere under a uniform sky with no lights matches the CPU result.
+- [x] Nine spherical-harmonic coefficients of irradiance integrated from `SkyRadiance` when the sky changes; a constant ambient luminance for scenes without a sky. _(`include/SkyLighting.hpp`: `SkyIrradiance`, `ProjectIrradiance` over a 32×64 equal-area grid, `SkyIrradianceOf`, `UniformIrradiance`. `PostProcess::SetSky` recomputes it — a few milliseconds, so the demo does it only when the sky controls change — and `PostProcess::SetAmbientLuminance` sets the constant used while the sky is off.)_
+- [x] A full-screen ambient pass in the deferred path and the same term in the forward shader (diffuse irradiance plus the Karis analytic environment-BRDF approximation), scaled by occlusion. _(`shaders/ambient.glsl` with its CPU twin `AmbientRadiance`; `shaders/DSAmbient.fsh` runs after the directional lights when `DeferredPipelineResources::ambientShader` is set (null leaves it out); the forward shader now samples the occlusion map. The specular part reads the irradiance around the reflected view direction, bent toward the normal by roughness², divided by π — a blurry sky reflection, sharp mirrors wait for prefiltered environment maps. The Karis fit's bias dips a few thousandths below zero, so the specular reflectance is clamped at 0.)_
+- [x] Tests: the SH projection of a constant sky gives that constant; a sphere under a uniform sky with no lights matches the CPU result. _(`tests/SkyLightingTests.cpp`: constant and half skies, the atmosphere sky, the white furnace, the environment-BRDF range. GL test `AmbientLightShowsWhatAmbientRadianceComputes`: the cube face, white dielectric and metal, under a constant ambient and a gradient sky, in both pipelines within 1.5%. `SkyFillsOnlyWhatNoSurfaceCovers` no longer expects a black cube in front of the sky.)_
 
 ### Step 7 — materials from model files
 
