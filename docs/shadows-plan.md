@@ -59,7 +59,7 @@ Goal: shadow-casting for scene lights with a per-light on/off switch.
 6. **Shadow sampler unit**: unit 3 during light passes (free there: light
    materials carry no material textures; matches `Material`'s documented
    fixed-unit layout). Light passes bind the texture directly.
-7. **Forward pipeline** (revised as built in subtask 6): extend
+7. **Forward pipeline** (revised when subtask 6 was built): extend
    `ForwardLightData` (std430) with a fifth vec4 `shadowInfo` — x the shadow
    flag, y the shadow array's first layer, z the light's index within its
    kind (the key ShadowPass stores maps under, kept across drops), w a point
@@ -96,57 +96,57 @@ Goal: shadow-casting for scene lights with a per-light on/off switch.
 ## Subtasks (sequential; each must build clean and pass ctest)
 
 - [x] **1. Shadow toggle API** — `Light` base gets the flag + accessors;
-  per-type defaults per decision 1; unit tests (new
-  `tests/LightShadowTests.cpp` + `nee_add_test` registration).
+      per-type defaults per decision 1; unit tests (new
+      `tests/LightShadowTests.cpp` + `nee_add_test` registration).
 - [x] **2. Shadow map infrastructure** — rework `ShadowMapFBO` into a clean
-  depth-only map (drop the vestigial color attachments; keep/update its test
-  usage), new `ShadowPass` class owning the depth-only shader
-  (`shaders/shadowDepth.vsh`), light-camera matrix helpers (ortho fit /
-  spot perspective / cube faces), CPU-testable matrix math. No visual change
-  yet.
+      depth-only map (drop the vestigial color attachments; keep/update its test
+      usage), new `ShadowPass` class owning the depth-only shader
+      (`shaders/shadowDepth.vsh`), light-camera matrix helpers (ortho fit /
+      spot perspective / cube faces), CPU-testable matrix math. No visual change
+      yet.
 - [x] **3. Directional shadows (deferred, default ON)** — wire `ShadowPass`
-  into `DeferredPipeline::Render` before the light passes; add
-  `shaders/shadow.glsl` (PCF + bias); `DSDirectionalLight.fsh` samples the
-  map and multiplies `illuminance`; uniforms (`lightVP`, sampler) set in
-  `DirectionalLightPass`. GPU pixel test
-  `DirectionalShadowsDarkenWhatTheOccluderBlocks` derives its expectations
-  from the shadows-on/off renders of one scene; subtask 7 added
-  `DirectionalShadowShowsWhatTheCpuReferenceComputes` on top with absolute
-  expectations mirrored from the shader math on the CPU.
+      into `DeferredPipeline::Render` before the light passes; add
+      `shaders/shadow.glsl` (PCF + bias); `DSDirectionalLight.fsh` samples the
+      map and multiplies `illuminance`; uniforms (`lightVP`, sampler) set in
+      `DirectionalLightPass`. GPU pixel test
+      `DirectionalShadowsDarkenWhatTheOccluderBlocks` derives its expectations
+      from the shadows-on/off renders of one scene; subtask 7 added
+      `DirectionalShadowShowsWhatTheCpuReferenceComputes` on top with absolute
+      expectations mirrored from the shader math on the CPU.
 - [x] **4. Spot shadows (deferred, default OFF)** — perspective light
-  camera; `DSSpotLight.fsh` shadow sampling; pass uniforms. GPU pixel test
-  `SpotShadowsDarkenWhatTheOccluderBlocks` mirrors the directional test's
-  shadows-on/off method; the existing bias in `shadow.glsl` proved enough
-  for spots, so it stayed untouched.
+      camera; `DSSpotLight.fsh` shadow sampling; pass uniforms. GPU pixel test
+      `SpotShadowsDarkenWhatTheOccluderBlocks` mirrors the directional test's
+      shadows-on/off method; the existing bias in `shadow.glsl` proved enough
+      for spots, so it stayed untouched.
 - [x] **5. Point shadows (deferred, default OFF)** — `CubeShadowMapFBO`
-  (6 depth faces, 1024 texels a face by default); `ShadowPass` renders the
-  faces through `PointLightCubeMatrices`; cube PCF in `shadow.glsl`
-  (query-direction reconstruction — `texelFetch` cannot access cube maps);
-  `DSPointLight.fsh` sampling.
+      (6 depth faces, 1024 texels a face by default); `ShadowPass` renders the
+      faces through `PointLightCubeMatrices`; cube PCF in `shadow.glsl`
+      (query-direction reconstruction — `texelFetch` cannot access cube maps);
+      `DSPointLight.fsh` sampling.
 - [x] **6. Forward pipeline shadows** — extend `ForwardLightData` +
-  `GatherForwardLights` (std430 layout, update `static_assert`), fold every
-  shadow map into one `GL_TEXTURE_2D_ARRAY` on unit 3, per-light sampling in
-  `fragmentShader.fsh` — the as-built design is in revised decision 7. CPU
-  tests in `tests/GatherForwardLightsTests.cpp` (shadow metadata,
-  drop-alignment with the ShadowPass skips, slot caps, short spans); GPU
-  tests `ForwardShadowsDarkenWhatTheOccluderBlocks`,
-  `ForwardShadowsSurviveEveryMaterialTextureUnit` and
-  `ForwardAndDeferredAgreeWithEveryShadowKind` — the last tightens the
-  forward/deferred parity tolerance from 3 % to 1.5 % now that forward
-  shadows exist.
+      `GatherForwardLights` (std430 layout, update `static_assert`), fold every
+      shadow map into one `GL_TEXTURE_2D_ARRAY` on unit 3, per-light sampling in
+      `fragmentShader.fsh` — the as-built design is in revised decision 7. CPU
+      tests in `tests/GatherForwardLightsTests.cpp` (shadow metadata,
+      drop-alignment with the ShadowPass skips, slot caps, short spans); GPU
+      tests `ForwardShadowsDarkenWhatTheOccluderBlocks`,
+      `ForwardShadowsSurviveEveryMaterialTextureUnit` and
+      `ForwardAndDeferredAgreeWithEveryShadowKind` — the last tightens the
+      forward/deferred parity tolerance from 3 % to 1.5 % now that forward
+      shadows exist.
 - [x] **7. Integration, tests, docs** — demo wiring verified by inspection
-  (the app creates the sun as a `DirectionalLight`, whose shadows default
-  on; point and spot lights ship off; both pipelines run the shadow pass
-  every frame — no `app/` change needed), CPU reference pixel test
-  `DirectionalShadowShowsWhatTheCpuReferenceComputes` per
-  `OpenGLRenderTests.cpp` conventions (expectations from the shader math
-  mirrored on the CPU, not literals), `PBR-MEMORY.md` / docs updated, full
-  build + ctest green.
+      (the app creates the sun as a `DirectionalLight`, whose shadows default
+      on; point and spot lights ship off; both pipelines run the shadow pass
+      every frame — no `app/` change needed), CPU reference pixel test
+      `DirectionalShadowShowsWhatTheCpuReferenceComputes` per
+      `OpenGLRenderTests.cpp` conventions (expectations from the shader math
+      mirrored on the CPU, not literals), `PBR-MEMORY.md` / docs updated, full
+      build + ctest green.
 - [x] **8. Shadow debug view** — a `RenderMode::ShadowMap` step appended
-  to `kRenderModes`, so the F5 cycle and the demo's render-mode combo pick
-  it up; `DeferredPipeline::RenderShadowDebug` renders the shadow pass and
-  shows the scene's first 2D map (directional before spot) as grayscale
-  depth via `shaders/shadowDebug.fsh` on `shaders/fullscreen.vsh`.
+      to `kRenderModes`, so the F5 cycle and the demo's render-mode combo pick
+      it up; `DeferredPipeline::RenderShadowDebug` renders the shadow pass and
+      shows the scene's first 2D map (directional before spot) as grayscale
+      depth via `shaders/shadowDebug.fsh` on `shaders/fullscreen.vsh`.
 
 ## Build / test commands (from AGENTS.md)
 
