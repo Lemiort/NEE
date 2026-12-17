@@ -1,7 +1,7 @@
 #version 460 core
 
-// Прямой проход: вершинный шейдер передаёт материалу базовые векторы,
-// а фрагментный шейдер сам считает свет для всех источников из буфера.
+// Forward pass: the vertex shader hands the material its base vectors,
+// and the fragment shader computes light for every source from the buffer.
 uniform mat4 gWorld;
 uniform mat4 gVC;
 uniform mat4 mRotate;
@@ -15,22 +15,22 @@ in vec2 s_vUV;
 in vec3 s_vTangent;
 uniform vec3 s_vCamPos;
 
-// Тайлинг текстур материала: число повторов UV на единицу модели.
-// vec4, потому что векторы материала загружаются как vec4; используется .xy.
+// Material texture tiling: number of UV repeats per unit of the model.
+// A vec4 because material vectors load as vec4; only .xy is used.
 uniform vec4 uvScale = vec4(1.0);
 
-out vec3 fN; //нормаль
-out vec3 Tangent; //тангенс, как в DSGeometryPass.vsh
-out vec2 UV; //тайловые UV
-out vec3 fE; //вектор взгляда
-out vec3 fPosition; //позиция в мировых координатах
+out vec3 fN; // normal
+out vec3 Tangent; // tangent, as in DSGeometryPass.vsh
+out vec2 UV; // tiled UVs
+out vec3 fE; // view vector
+out vec3 fPosition; // position in world coordinates
 
 void main()
 {
     mat4 world;
     mat4 normalMatrix;
     if (instanced) {
-        // Instance-матрица уже включает мировое положение, gWorld не умножаем.
+        // The instance matrix already includes the world position; don't multiply by gWorld.
         world = instanceWorld;
         normalMatrix = instanceRotation;
     } else {
@@ -38,10 +38,10 @@ void main()
         normalMatrix = mRotate;
     }
 
-    // Нормаль и тангенс переводятся в мировое пространство,
-    // чтобы фрагментный шейдер мог построить TBN для нормал-мэпа.
-    // Нормализует фрагментный шейдер: нулевой тангенс (модель без тангенсов)
-    // здесь дал бы NaN.
+    // Normal and tangent are converted to world space so the fragment
+    // shader can build a TBN for the normal map. Normalization is left to
+    // the fragment shader: a zero tangent (a model without tangents)
+    // would give NaN here.
     vec4 normalWorld = vec4(s_vNormal.xyz, 0.0);
     vec4 tangentWorld = vec4(s_vTangent, 0.0);
 

@@ -4,3 +4,4 @@ shader-cache/
 CMakeUserPresets.json
 test_package/build/
 test_package/CMakeUserPresets.json
+graphify-out/

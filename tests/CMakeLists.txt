@@ -36,6 +36,21 @@ gtest_discover_tests(color_space_tests)
 nee_add_test(photometric_units_tests PhotometricUnitsTests.cpp)
 gtest_discover_tests(photometric_units_tests)
 
+nee_add_test(light_shadow_tests LightShadowTests.cpp)
+gtest_discover_tests(light_shadow_tests)
+
+# Pure CPU light gathering (no GL context; the glad header is declarations).
+# Runs from the project root: the slot-cap test reads the real shader source.
+nee_add_test(forward_light_gather_tests GatherForwardLightsTests.cpp)
+gtest_discover_tests(forward_light_gather_tests
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+)
+
+# Pure math (light shadow matrices); Camera is constructed without a context.
+nee_add_test(light_shadow_matrix_tests LightShadowMatrixTests.cpp)
+target_link_libraries(light_shadow_matrix_tests PRIVATE glfw)
+gtest_discover_tests(light_shadow_matrix_tests)
+
 # Exercises a real worker thread and wall-clock pacing; waits are bounded.
 nee_add_test(simulation_thread_tests SimulationThreadTests.cpp)
 gtest_discover_tests(simulation_thread_tests PROPERTIES TIMEOUT 60)

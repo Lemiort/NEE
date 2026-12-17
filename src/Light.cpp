@@ -23,6 +23,7 @@ DirectionalLight::DirectionalLight(float d1, float d2, float d3, float r,
                                    float g, float b, Illuminance illuminance)
     : direction_{d1, d2, d3}, illuminance_(illuminance) {
     SetColorValue({r, g, b});
+    SetShadowsEnabled(true);
 }
 
 const glm::vec3& DirectionalLight::GetDirection() const noexcept {
@@ -74,6 +75,8 @@ SpotLight::SpotLight(float targetX, float targetY, float targetZ, float r,
       target_(targetX, targetY, targetZ),
       intensity_(lightIntensity) {
     SetPosition(positionX, positionY, positionZ);
+    // Spot shadows stay off even though the directional base turns them on.
+    SetShadowsEnabled(false);
 }
 
 glm::vec3 SpotLight::GetPos() const { return GetPosition(); }

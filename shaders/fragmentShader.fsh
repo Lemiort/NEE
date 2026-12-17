@@ -1,38 +1,57 @@
 #version 460 core
 
-// Прямой проход: Cook-Torrance (pbr.glsl) по всем источникам из буфера
-// ForwardLights, те же формулы, что и в отложенных шейдерах света.
+// Forward pass: Cook-Torrance (pbr.glsl) over every light the ForwardLights
+// buffer carries; the same formulas as the deferred light shaders.
 
-in vec3 fN;  // нормаль
-in vec3 Tangent;  // тангенс
+in vec3 fN;  // normal
+in vec3 Tangent;  // tangent
 in vec2 UV;
-in vec3 fE;  // вектор от точки к камере
-in vec3 fPosition;  // позиция в мировых координатах
+in vec3 fE;  // vector from the point to the camera
+in vec3 fPosition;  // world-space position
 
 #include "pbr.glsl"
 
-uniform sampler2D colTexSampler;         // 0: базовый цвет, sRGB
-uniform sampler2D normTexSampler;        // 1: карта нормалей
-uniform sampler2D metalRoughTexSampler;  // 2: glTF: roughness в .g, metal в .b
-uniform sampler2D emissiveTexSampler;    // последняя единица
+// Slot caps must match ForwardPipeline's constants (kDirectionalShadowSlots
+// and friends, include/ForwardPipeline.hpp): a light past the cap lights in
+// full with its flag off, so the indices below never run past the arrays.
+#define kForwardDirShadowSlots 2
+#define kForwardSpotShadowSlots 2
+#define kForwardPointShadowSlots 2
+
+// Shadow cores without the wrappers: the forward pass folds every
+// shadow-casting light's maps into one sampler2DArray (unit 3 — Material
+// binds shadowTexSampler there on every draw), so neither shadowTexSampler
+// nor shadowStrength is declared as a uniform here. The cube matrix array's
+// length follows the forward layout: six faces per point-light slot.
+#define kShadowCoresOnly
+#define kShadowCubeMatrixCount (6 * kForwardPointShadowSlots)
+#include "shadow.glsl"
+
+uniform sampler2D colTexSampler;         // 0: base color, sRGB
+uniform sampler2D normTexSampler;        // 1: normal map
+uniform sampler2D metalRoughTexSampler;  // 2: glTF: roughness in .g, metal in .b
+uniform sampler2DArray shadowTexSampler;  // 3: the frame's shadow depth array
+uniform sampler2D emissiveTexSampler;    // the last unit
 
 uniform vec4 baseColorFactor = vec4(1.0);
 uniform vec4 metallicRoughnessFactor = vec4(0.0, 0.5, 0.0, 0.0);
 uniform vec3 emissiveColor;
 uniform float opacity;
-// Предэкспозиция камеры, 2^(-EV100): HDR-свет остаётся в half-float цели.
+// Camera pre-exposure, 2^(-EV100): HDR light stays in the half-float target.
 uniform float exposureScale;
 
-// Источник света, как его раскладывает ForwardLightBuffer (std430).
+// One light as ForwardLightBuffer lays it out (std430).
 const int kDirectionalLight = 0;
 const int kPointLight = 1;
 const int kSpotLight = 2;
 struct ForwardLight
 {
-    vec4 positionType;    // xyz позиция, w тип
-    vec4 directionRange;  // xyz направление луча (единичное), w радиус
-    vec4 colorIntensity;  // rgb оттенок, a кандалы или люксы
-    vec4 cone;            // x cos внутреннего, y cos внешнего конуса
+    vec4 positionType;    // xyz position, w type
+    vec4 directionRange;  // xyz unit direction light travels, w radius
+    vec4 colorIntensity;  // rgb tint, a candela or lux
+    vec4 cone;            // x inner-cone cos, y outer-cone cos
+    vec4 shadowInfo;      // x shadow flag, y layer base, z source index,
+                          // w face-matrix base (point lights)
 };
 layout(std430, binding = 0) readonly buffer ForwardLights
 {
@@ -40,13 +59,25 @@ layout(std430, binding = 0) readonly buffer ForwardLights
 };
 uniform int forwardLightCount;
 
+// World-to-clip matrices of the shadow maps, laid out like shadowInfo:
+// directional and spot by source index z, point six faces per slot from
+// base w. An entry is read only under its light's shadow flag (otherwise
+// the slot may hold a zero placeholder).
+uniform mat4 forwardDirLightVP[kForwardDirShadowSlots];
+uniform mat4 forwardSpotLightVP[kForwardSpotShadowSlots];
+uniform mat4 forwardCubeLightVP[kShadowCubeMatrixCount];
+// A cube face's share of the array's cross-section: face edge / array edge
+// (0.25 at a 1024-texel face in a 4096-texel array).
+uniform float shadowFaceScale;
+
 out vec4 fColor;
 
 vec3 CalcBumpedNormal()
 {
     vec3 N = normalize(fN);
     vec3 tangent = Tangent - dot(Tangent, N) * N;
-    // Без тангенса карта нормалей не применима: остаётся нормаль вершины.
+    // Without a tangent the normal map is inapplicable: keep the vertex
+    // normal.
     if (dot(tangent, tangent) < 1e-12)
         return N;
     vec3 T = normalize(tangent);
@@ -55,12 +86,39 @@ vec3 CalcBumpedNormal()
     return normalize(mat3(T, B, N) * bump);
 }
 
-// Smooth-окно у границы радиуса, как в DSPointLight.fsh.
+// Smooth window at the radius boundary, as in DSPointLight.fsh.
 float RangeWindow(float distanceToLight, float radius)
 {
     float w = clamp(distanceToLight / max(radius, 1e-4), 0.0, 1.0);
     w = 1.0 - w * w * w * w;
     return w * w;
+}
+
+// One light's shadow from the frame's map array: 1 when the light casts no
+// shadow this frame (shadowInfo.x off — toggle off, map missing, or past
+// the slot cap), the matching core's result otherwise. Directional and
+// spot read the 2D slice at layer base y with the matrix at source index
+// z; point reads six faces from matrix base w at layers [y, y + 6).
+float LightShadow(ForwardLight light, vec3 worldPos, vec3 normal,
+                  vec3 toLight)
+{
+    if (light.shadowInfo.x < 0.5)
+        return 1.0;
+    const int layer = int(light.shadowInfo.y + 0.5);
+    const int source = int(light.shadowInfo.z + 0.5);
+    const int type = int(light.positionType.w + 0.5);
+    if (type == kDirectionalLight)
+        return ShadowAtten2DArray(worldPos, normal, toLight,
+                                  forwardDirLightVP[source], shadowTexSampler,
+                                  layer, 1.0);
+    if (type == kSpotLight)
+        return ShadowAtten2DArray(worldPos, normal, toLight,
+                                  forwardSpotLightVP[source], shadowTexSampler,
+                                  layer, 1.0);
+    return ShadowAttenCubeArray(worldPos, normal, toLight, forwardCubeLightVP,
+                                int(light.shadowInfo.w + 0.5), shadowTexSampler,
+                                layer, light.positionType.xyz, 1.0,
+                                shadowFaceScale);
 }
 
 void main()
@@ -99,8 +157,10 @@ void main()
                 illuminance *= smoothstep(light.cone.y, light.cone.x, beamCos);
             }
         }
+        // The shadow multiplies the illuminance like everything else: the
+        // BRDF stays untouched, only the arriving light changes.
         radiance += PbrReflectance(surface, normal, toViewer, toLight) * tint *
-                    illuminance;
+                    illuminance * LightShadow(light, fPosition, normal, toLight);
     }
     radiance += texture(emissiveTexSampler, UV).rgb * emissiveColor;
     fColor = vec4(radiance * exposureScale, opacity);

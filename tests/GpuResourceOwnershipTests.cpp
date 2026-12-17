@@ -2,6 +2,7 @@
 
 #include <type_traits>
 
+#include "CubeShadowMapFBO.hpp"
 #include "CubemapTexture.hpp"
 #include "GBuffer.hpp"
 #include "RandomTexture.hpp"
@@ -33,6 +34,10 @@ TEST(GpuResourceOwnership, CubemapCannotDuplicateHandles) {
 
 TEST(GpuResourceOwnership, ShadowMapCannotDuplicateHandles) {
     ExpectUniqueOwnership<ShadowMapFBO>();
+}
+
+TEST(GpuResourceOwnership, CubeShadowMapCannotDuplicateHandles) {
+    ExpectUniqueOwnership<CubeShadowMapFBO>();
 }
 
 TEST(GpuResourceOwnership, RandomTextureCannotDuplicateHandles) {

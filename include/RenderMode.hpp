@@ -12,7 +12,8 @@ enum class RenderMode {
     NormalBuffer,
     MetallicRoughnessBuffer,
     EmissiveBuffer,
-    ForwardRendering
+    ForwardRendering,
+    ShadowMap
 };
 
 struct RenderModeDescriptor {
@@ -29,6 +30,7 @@ inline constexpr std::array kRenderModes{
                          "Metallic-roughness buffer"},
     RenderModeDescriptor{RenderMode::EmissiveBuffer, "Emissive buffer"},
     RenderModeDescriptor{RenderMode::ForwardRendering, "Forward rendering"},
+    RenderModeDescriptor{RenderMode::ShadowMap, "Shadow map"},
 };
 
 [[nodiscard]] constexpr std::string_view GetRenderModeDescription(

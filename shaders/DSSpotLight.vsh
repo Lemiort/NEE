@@ -15,11 +15,11 @@ uniform vec3 s_vCamPos;
 
  out vec3 Tangent;
  out vec2 UV;
- out vec3 fN; //нормаль
- out vec3 fE; //направление взгляда
+ out vec3 fN; // normal
+ out vec3 fE; // view direction
  
- //out vec4 pointLightPos; //позиция света в мировых координатах
- out vec4 screenSpacePos;//позиция точки в экранных координатах
+ //out vec4 pointLightPos; // light position in world coordinates
+ out vec4 screenSpacePos;// point position in screen coordinates
  
 void main()                                                                   
 {                  

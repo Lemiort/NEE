@@ -6,8 +6,8 @@ uniform mat4 mRotate;
 in mat4 instanceWorld;
 in mat4 instanceRotation;
 uniform bool instanced;
-// Тайлинг текстур материала: число повторов UV на единицу модели.
-// vec4, потому что векторы материала загружаются как vec4; используется .xy.
+// Material texture tiling: number of UV repeats per unit of the model.
+// A vec4 because material vectors load as vec4; only .xy is used.
 uniform vec4 uvScale = vec4(1.0);
 
                                                                              
@@ -18,7 +18,7 @@ in vec3 s_vTangent;
 
  out vec3 Tangent;
  out vec2 UV;
- out vec3 fN; //нормаль
+ out vec3 fN; // normal
  out vec4 Position;
  
 void main()                                                                   
@@ -38,6 +38,6 @@ void main()
 	pL=(-(gWorld*vec4(1,1,1,1.0)).xyz+pLightPos);
 	sR=((gWorld*vec4(1,1,1,1.0)).xyz-sLightPos);*/
 
-	// Без normalize: нулевой тангенс дал бы NaN; фрагментный шейдер проверяет.
+	// No normalize: a zero tangent would give NaN; the fragment shader checks.
 	Tangent=(normalMatrix * vec4(s_vTangent, 0.0)).xyz;
 }

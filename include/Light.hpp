@@ -2,9 +2,18 @@
 #define LIGHT_H_INCLUDED
 
 #include <glm/ext/vector_float3.hpp>
+#include <glm/geometric.hpp>
 
 #include "PhotometricUnits.hpp"
 #include "Transformable.hpp"
+
+// A direction shorter than this carries no aim.
+inline constexpr float kMinimumDirectionLength = 1e-6F;
+
+// Whether a light direction is long enough to aim by.
+[[nodiscard]] inline bool HasUsableDirection(const glm::vec3& direction) noexcept {
+    return glm::length(direction) > kMinimumDirectionLength;
+}
 
 // A light's color is its tint: a multiplier on its photometric intensity, so
 // a white light of 100 cd stays 100 cd whatever the tint. Point and spot
@@ -13,16 +22,24 @@ class Light {
 public:
     [[nodiscard]] const glm::vec3& GetColor() const noexcept;
 
+    // Shadows are off by default; only the sun enables them.
+    void SetShadowsEnabled(bool enabled) noexcept { shadowsEnabled_ = enabled; }
+    [[nodiscard]] bool AreShadowsEnabled() const noexcept {
+        return shadowsEnabled_;
+    }
+
 protected:
     void SetColorValue(glm::vec3 color) noexcept;
 
 private:
     glm::vec3 color_{0.0F};
+    bool shadowsEnabled_{false};
 };
 
 class DirectionalLight : public Light {
 public:
-    DirectionalLight() = default;
+    // The sun casts shadows: on by default.
+    DirectionalLight() noexcept { SetShadowsEnabled(true); }
     DirectionalLight(float d1, float d2, float d3, float r, float g, float b,
                      Illuminance illuminance);
 
@@ -67,7 +84,8 @@ private:
 
 class SpotLight : public DirectionalLight, public Transformable {
 public:
-    SpotLight() = default;
+    // Spot shadows stay off even though the directional base turns them on.
+    SpotLight() noexcept { SetShadowsEnabled(false); }
     SpotLight(float targetX, float targetY, float targetZ, float r, float g,
               float b, float positionX, float positionY, float positionZ,
               float cutoff, LuminousIntensity intensity);

@@ -1,6 +1,6 @@
 #version 460 core
-in vec2 Position;//координата точки
-uniform vec2 s_Position;//положение на экране
+in vec2 Position;// point coordinate
+uniform vec2 s_Position;// position on screen
 uniform vec2 s_UV;
 uniform float size;
 in vec2 UV;

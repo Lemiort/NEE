@@ -21,13 +21,13 @@ uniform float pLightInt;
 
 
 
- out vec3 fN; //нормаль
- out vec3 fL; //вектор направленного света
- out vec3 fE; //вектор взгляда
+ out vec3 fN; // normal
+ out vec3 fL; // directional light vector
+ out vec3 fE; // view vector
  out vec2 UV;
- out vec3 pL;//вектор точечного света
- out vec3 sR;//вектор от источника до точки
- out vec3 sLD;//вектор направления источника
+ out vec3 pL;// point light vector
+ out vec3 sR;// vector from source to point
+ out vec3 sLD;// source direction vector
 
  out vec3 Tangent;
  out vec3 Bitangent;
