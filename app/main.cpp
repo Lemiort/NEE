@@ -331,6 +331,9 @@ void Application::RenderScene() {
         case RenderMode::DeferredShading:
             deferredPipeline->Render(sceneView, *forwardPipeline);
             break;
+        case RenderMode::ShadowMap:
+            deferredPipeline->RenderShadowDebug(sceneView);
+            break;
         default: {
             const GBufferDebugView debugView = [this] {
                 switch (renderMode) {
@@ -820,7 +823,11 @@ int Application::InitScene(GLFWwindow& window) {
             .pointLightMaterial = gsl_lite::not_null{DSPointLightMaterial},
             .spotLightMaterial = gsl_lite::not_null{DSSpotLightMaterial},
             .directionalLightMaterial =
-                gsl_lite::not_null{DSDirectionalLightMaterial}});
+                gsl_lite::not_null{DSDirectionalLightMaterial},
+            // The shadow debug view shows a shadow map's depth as grayscale.
+            .shadowDebugShader = CreateShader(
+                {{"shaders/fullscreen.vsh", ShaderType::Vertex},
+                 {"shaders/shadowDebug.fsh", ShaderType::Fragment}})});
     glFlush();
     initialized = true;
     return 0;

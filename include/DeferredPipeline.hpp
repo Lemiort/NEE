@@ -31,6 +31,9 @@ struct DeferredPipelineResources {
     gsl_lite::not_null<std::shared_ptr<Material>> pointLightMaterial;
     gsl_lite::not_null<std::shared_ptr<Material>> spotLightMaterial;
     gsl_lite::not_null<std::shared_ptr<Material>> directionalLightMaterial;
+    // shaders/fullscreen.vsh with shaders/shadowDebug.fsh: shows a shadow
+    // map's depth in the shadow debug view. Null leaves the view out.
+    std::shared_ptr<Shader> shadowDebugShader{};
 };
 
 class DeferredPipeline {
@@ -38,6 +41,9 @@ public:
     explicit DeferredPipeline(DeferredPipelineResources resources);
     void Render(const SceneView& scene, ForwardPipeline& transparentPipeline);
     void RenderDebug(const SceneView& scene, GBufferDebugView view);
+    // The shadow debug view: the scene's first shadow map as grayscale
+    // depth, on the default framebuffer.
+    void RenderShadowDebug(const SceneView& scene);
     // What the last frame's geometry pass drew and culled.
     [[nodiscard]] const RenderStatistics& GetStatistics() const noexcept {
         return statistics_;
@@ -79,6 +85,7 @@ private:
     ShadowPass shadowPass_;
     RenderStatistics statistics_;
     VertexArray fullscreenVertexArray_;
+    std::shared_ptr<Shader> shadowDebugShader_;
 };
 
 #endif  // DEFERRED_PIPELINE_HPP_INCLUDED

@@ -142,6 +142,11 @@ Goal: shadow-casting for scene lights with a per-light on/off switch.
   `OpenGLRenderTests.cpp` conventions (expectations from the shader math
   mirrored on the CPU, not literals), `PBR-MEMORY.md` / docs updated, full
   build + ctest green.
+- [x] **8. Shadow debug view** — a `RenderMode::ShadowMap` step appended
+  to `kRenderModes`, so the F5 cycle and the demo's render-mode combo pick
+  it up; `DeferredPipeline::RenderShadowDebug` renders the shadow pass and
+  shows the scene's first 2D map (directional before spot) as grayscale
+  depth via `shaders/shadowDebug.fsh` on `shaders/fullscreen.vsh`.
 
 ## Build / test commands (from AGENTS.md)
 

@@ -96,7 +96,8 @@ DeferredPipeline::DeferredPipeline(DeferredPipelineResources resources)
       pointLightVolume_(gsl_lite::not_null{pointLightMaterial_},
                         "models/normal_geosphere.obj"),
       spotLightVolume_(gsl_lite::not_null{spotLightMaterial_},
-                       "models/cone.obj") {}
+                       "models/cone.obj"),
+      shadowDebugShader_(std::move(resources.shadowDebugShader)) {}
 
 void DeferredPipeline::Render(const SceneView& scene,
                               ForwardPipeline& transparentPipeline) {
@@ -172,6 +173,47 @@ void DeferredPipeline::RenderDebug(const SceneView& scene,
                                    GBufferDebugView view) {
     GeometryPass(scene);
     debugPass_.Render(*gBuffer_, scene.camera, view);
+}
+
+void DeferredPipeline::RenderShadowDebug(const SceneView& scene) {
+    if (shadowDebugShader_ == nullptr) {
+        return;
+    }
+    shadowPass_.Render(scene);
+    // The first 2D map that has cast: directional before spot. Point lights
+    // keep six-face cube maps, which this view does not show.
+    GLuint map = 0;
+    for (std::size_t index = 0; map == 0 &&
+                              index < scene.directionalLights.size();
+         ++index) {
+        map = shadowPass_.GetDirectionalMap(index);
+    }
+    for (std::size_t index = 0;
+         map == 0 && index < scene.spotLights.size(); ++index) {
+        map = shadowPass_.GetSpotMap(index);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    const float width = static_cast<float>(scene.camera.GetWidth());
+    const float height = static_cast<float>(scene.camera.GetHeight());
+    glViewport(0, 0, scene.camera.GetWidth(), scene.camera.GetHeight());
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (map == 0) {
+        glEnable(GL_CULL_FACE);
+        return;
+    }
+    shadowDebugShader_->Use();
+    glBindTextureUnit(0, map);
+    glUniform1i(shadowDebugShader_->GetUniformLocation("shadowMap"), 0);
+    // The fullscreen triangle passes no uv, so the shader derives it from
+    // its own coordinates over the target size.
+    glUniform2f(shadowDebugShader_->GetUniformLocation("targetSize"), width,
+                height);
+    fullscreenVertexArray_.Bind();
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glEnable(GL_CULL_FACE);
 }
 
 void DeferredPipeline::GeometryPass(const SceneView& scene) {
