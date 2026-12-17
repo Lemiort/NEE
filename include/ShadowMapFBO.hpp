@@ -3,18 +3,26 @@
 
 #include <glad/gl.h>
 
-#include <array>
 #include <string>
 
+// A depth-only shadow map: a GL_DEPTH_COMPONENT24 texture plus the
+// framebuffer that owns it. Must be created, resized and destroyed while an
+// OpenGL context is current.
 class ShadowMapFBO {
 public:
-    ShadowMapFBO(GLsizei windowWidth, GLsizei windowHeight);
+    // A 4096 map is about 64 MB (four bytes a texel).
+    static constexpr GLsizei kDefaultResolution = 4096;
+
+    explicit ShadowMapFBO(GLsizei resolution = kDefaultResolution);
     virtual ~ShadowMapFBO();
     ShadowMapFBO(const ShadowMapFBO&) = delete;
     ShadowMapFBO& operator=(const ShadowMapFBO&) = delete;
     ShadowMapFBO(ShadowMapFBO&&) = delete;
     ShadowMapFBO& operator=(ShadowMapFBO&&) = delete;
-    bool Resize(GLsizei windowWidth, GLsizei windowHeight);
+
+    // Rebuilds at `resolution` texels square; false on invalid size or an
+    // incomplete framebuffer.
+    bool Resize(GLsizei resolution);
 
     [[nodiscard]] GLuint GetTexture() const;
 
@@ -22,24 +30,11 @@ public:
 
     void BindForReading(GLenum TextureUnit) const;
 
-    enum GBUFFER_TEXTURE_TYPE {
-        GBUFFER_TEXTURE_TYPE_POSITION,
-        GBUFFER_TEXTURE_TYPE_DIFFUSE,
-        GBUFFER_TEXTURE_TYPE_NORMAL,
-        GBUFFER_TEXTURE_TYPE_TEXCOORD,
-        GBUFFER_NUM_TEXTURES
-    };
-
-    GLuint GetTexture(unsigned num);
-
     [[nodiscard]] std::string CheckShadowTexture() const;
 
 private:
     GLuint m_fbo{0};
-    GLuint m_rbo{0};
     GLuint m_shadowMap{0};
-
-    std::array<GLuint, GBUFFER_NUM_TEXTURES> m_textures{};
 };
 
 #endif  // SHADOWMAPFBO_H

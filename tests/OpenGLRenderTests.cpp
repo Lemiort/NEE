@@ -21,6 +21,7 @@
 #include "Billboard.hpp"
 #include "BloomPass.hpp"
 #include "ColorSpace.hpp"
+#include "CubeShadowMapFBO.hpp"
 #include "CubemapTexture.hpp"
 #include "DebugRenderer.hpp"
 #include "DeferredPipeline.hpp"
@@ -1765,10 +1766,10 @@ TEST_F(OpenGLRender, PointLightAtKnownDistanceShowsTheExpectedPreExposedValue) {
 }
 
 TEST_F(OpenGLRender, ForwardAndDeferredLightASurfaceAlike) {
-    // The same rough metal-free and metallic surfaces, lit by a point, a spot
-    // and a directional light: the forward shader's light loop and the
-    // deferred light passes compute the same BRDF, so the lit cube reads the
-    // same in both, up to the 8-bit storage of the G-buffer.
+    // Point, spot and directional light on the same surfaces: forward and
+    // deferred compute the same BRDF and the same shadow attenuation (the
+    // sun casts in both), so the cube reads the same up to G-buffer
+    // precision, which the tolerance covers.
     Pipelines pipelines = MakePipelines();
     for (const float metallic : {0.0F, 1.0F}) {
         SCOPED_TRACE(metallic);
@@ -1818,7 +1819,567 @@ TEST_F(OpenGLRender, ForwardAndDeferredLightASurfaceAlike) {
                 const float reference = forward[pixel + channel];
                 EXPECT_GT(reference, 0.0F);
                 EXPECT_NEAR(deferred[pixel + channel], reference,
-                            0.03F * reference + 1e-4F)
+                            0.015F * reference + 1e-4F)
+                    << "pixel offset " << offset << ", channel " << channel;
+            }
+        }
+    }
+}
+
+TEST_F(OpenGLRender, DirectionalShadowsDarkenWhatTheOccluderBlocks) {
+    // The sun's depth map darkens exactly what the occluder blocks: with
+    // shadows off the occluder leaves no trace, with them on the blocked
+    // patch is strictly darker, and the open wall does not move.
+    Pipelines pipelines = MakePipelines();
+    // A white rough dielectric for both meshes, so every lit wall texel
+    // reads the same value whatever its position on the face.
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    material->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    material->SetMetallic(0.0F);
+    material->SetRoughness(0.8F);
+    Mesh mesh(gsl_lite::not_null{material},
+              Asset("models/cube2x2x2.obj").string());
+    // Wall front face at z = -3.5, x, y in [-3, 3]; the occluder (0.35
+    // cube at (-1, 0, -2)) sits between sun and wall.
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.0F, 0.0F, -4.0F},
+                  .scale = glm::vec3(3.0F, 3.0F, 0.5F)},
+        material);
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {-1.0F, 0.0F, -2.0F},
+                  .scale = glm::vec3(0.35F)},
+        material);
+    RenderQueue queueWithoutOccluder;
+    queueWithoutOccluder.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.0F, 0.0F, -4.0F},
+                  .scale = glm::vec3(3.0F, 3.0F, 0.5F)},
+        material);
+
+    // Sun along (1, 0, -1) shifts the occluder's silhouette onto the wall
+    // as a shadow over x [-0.2, 1.2], y [-0.35, 0.35]: pixel (68, 64)
+    // (wall x near 0.14, seven texels inside) sits within it, pixel
+    // (126, 64) (x = 1.97, clear of its right edge) without.
+    DirectionalLight sun(1.0F, 0.0F, -1.0F, 1.0F, 1.0F, 1.0F, 4.0_lx);
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    const std::size_t blocked =
+        (static_cast<std::size_t>(kSize / 2) * kSize + 68) * 4;
+    const std::size_t open =
+        (static_cast<std::size_t>(kSize / 2) * kSize + 126) * 4;
+
+    const auto render = [&](const RenderQueue& scene, bool shadowsOn) {
+        sun.SetShadowsEnabled(shadowsOn);
+        const std::array<DirectionalLight, 1> directionals{sun};
+        const SceneView view{.camera = camera,
+                             .directionalLights = directionals,
+                             .queue = scene};
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        pipelines.deferred->Render(view, *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize,
+                                kSize);
+    };
+    const auto shadowsOff = render(queue, false);
+    const auto shadowsOn = render(queue, true);
+    // What the pipeline drew before shadows existed: the same wall, no
+    // occluder, no shadow pass.
+    const auto preShadows = render(queueWithoutOccluder, false);
+
+    // Shadows off: the sun reaches both patches, and occluder plus shadow
+    // machinery leave the image exactly as it was — not vacuous.
+    ASSERT_GT(shadowsOff[blocked], 0.1F);
+    ASSERT_GT(shadowsOff[open], 0.1F);
+    EXPECT_NEAR(shadowsOff[blocked], preShadows[blocked], 1e-4F);
+    // Shadows on: the blocked patch is at least half as bright, the open
+    // wall — far from the shadow's edge — untouched.
+    EXPECT_LT(shadowsOn[blocked], 0.5F * shadowsOff[blocked]);
+    EXPECT_NEAR(shadowsOn[open], shadowsOff[open], 0.01F);
+}
+
+TEST_F(OpenGLRender, DirectionalShadowShowsWhatTheCpuReferenceComputes) {
+    // The darkening test's scene with absolute expectations: both pixels
+    // sit far enough from the shadow's edge that shadow.glsl's 3x3 PCF
+    // resolves wholly, so attenuation is exactly 0 or 1 and
+    // DSDirectionalLight.fsh reduces to PbrReflectance * color * intensity
+    // * exposureScale * attenuation. The CPU reference mirrors that: BRDF
+    // from Pbr.hpp (pinned against pbr.glsl by its twin test), geometry
+    // from each pixel's own view ray.
+    Pipelines pipelines = MakePipelines();
+    // A white rough dielectric for both meshes, so every lit wall texel
+    // reads the same value whatever its position on the face.
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    material->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    material->SetMetallic(0.0F);
+    material->SetRoughness(0.8F);
+    Mesh mesh(gsl_lite::not_null{material},
+              Asset("models/cube2x2x2.obj").string());
+    // Wall and occluder exactly as the darkening test places them.
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.0F, 0.0F, -4.0F},
+                  .scale = glm::vec3(3.0F, 3.0F, 0.5F)},
+        material);
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {-1.0F, 0.0F, -2.0F},
+                  .scale = glm::vec3(0.35F)},
+        material);
+
+    // Shadows on via the DirectionalLight default — no SetShadowsEnabled
+    // call appears, pinning the default. The camera's default exposure
+    // makes the shader's exposureScale exactly 1.
+    DirectionalLight sun(1.0F, 0.0F, -1.0F, 1.0F, 1.0F, 1.0F, 4.0_lx);
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    const std::size_t blocked =
+        (static_cast<std::size_t>(kSize / 2) * kSize + 68) * 4;
+    const std::size_t open =
+        (static_cast<std::size_t>(kSize / 2) * kSize + 126) * 4;
+
+    // Why both pixels are analytically exact. Pixel (68, 64) (wall x near
+    // 0.14) sits seven map texels inside the shadow's left edge; every PCF
+    // tap reads the occluder's depth — some 1.6 m nearer the sun than the
+    // wall, far beyond shadow.glsl's bias — so all nine taps occlude,
+    // pcf = 0, attenuation 0. Pixel (126, 64) (x = 1.97) sits 0.77 m clear
+    // of the right edge; all taps read the wall's own depth, pcf = 1,
+    // attenuation 1. The open pixel's radiance mirrors the shader: the
+    // view ray through the pixel's centre reaches z = -3.5 at scale 3.5;
+    // the camera sits at the origin, so the view direction is -surface
+    // and the light direction negates the sun's.
+    const float tangent = glm::tan(glm::radians(30.0F));
+    const auto ndcAt = [](float pixel) {
+        return ((pixel + 0.5F) / kSize) * 2.0F - 1.0F;
+    };
+    const glm::vec3 openSurface =
+        glm::vec3(ndcAt(126.0F) * tangent, ndcAt(64.0F) * tangent, -1.0F) *
+        3.5F;
+    const glm::vec3 normal{0.0F, 0.0F, 1.0F};
+    const glm::vec3 toViewer = glm::normalize(-openSurface);
+    const glm::vec3 toLight = glm::normalize(-glm::vec3(1.0F, 0.0F, -1.0F));
+    const float expectedOpen =
+        PbrReflectance(PbrSurface{.baseColor = glm::vec3(1.0F),
+                                  .metallic = 0.0F,
+                                  .roughness = 0.8F},
+                       normal, toViewer, toLight)
+                               .r *
+        4.0F;  // the white sun's lux, at exposure scale 1, unshadowed
+
+    const std::array<DirectionalLight, 1> directionals{sun};
+    const SceneView view{.camera = camera,
+                         .directionalLights = directionals,
+                         .queue = queue};
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    pipelines.deferred->Render(view, *pipelines.forward);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    const auto light =
+        ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize, kSize);
+
+    // Not vacuous: the reference is not trivially dark.
+    ASSERT_GT(expectedOpen, 0.1F);
+    // Fully shadowed: nothing but the zero emissive blit remains in the
+    // light target.
+    EXPECT_NEAR(light[blocked], 0.0F, 1e-4F);
+    // Fully lit: the BRDF over the sun, to half-float precision.
+    EXPECT_NEAR(light[open], expectedOpen, 0.01F);
+}
+
+TEST_F(OpenGLRender, SpotShadowsDarkenWhatTheOccluderBlocks) {
+    // Mirroring the directional test: the spot's depth map darkens
+    // exactly what the occluder blocks. Spot shadows ship off, so the
+    // test turns them on; the off render shows the machinery leaving the
+    // image untouched.
+    Pipelines pipelines = MakePipelines();
+    // A white rough dielectric for both meshes, so every lit wall texel
+    // reads the same value whatever its position on the face.
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    material->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    material->SetMetallic(0.0F);
+    material->SetRoughness(0.8F);
+    Mesh mesh(gsl_lite::not_null{material},
+              Asset("models/cube2x2x2.obj").string());
+    // Wall front face at z = -3.5, x, y in [-3, 3]; the occluder (0.35
+    // cube at (0, 0, -2.5)) sits between lamp and wall.
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.0F, 0.0F, -4.0F},
+                  .scale = glm::vec3(3.0F, 3.0F, 0.5F)},
+        material);
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.0F, 0.0F, -2.5F},
+                  .scale = glm::vec3(0.35F)},
+        material);
+    RenderQueue queueWithoutOccluder;
+    queueWithoutOccluder.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.0F, 0.0F, -4.0F},
+                  .scale = glm::vec3(3.0F, 3.0F, 0.5F)},
+        material);
+
+    // The lamp at (-1.5, 0, -1) aims (1.5, 0, -2.5) at a 55-degree cutoff;
+    // its rays shift the occluder's silhouette onto the wall to x in
+    // [0.05, 2.5]: pixel (90, 64) (wall x near 0.84) sits deep inside the
+    // shadow, pixel (40, 64) (x = -0.74) some 0.8 m clear of its left
+    // edge. SpotLight moves but does not copy, so each render builds its
+    // own.
+    const auto makeLamp = [](bool shadowsOn) {
+        SpotLight lamp(0.0F, 0.0F, -3.5F, 1.0F, 1.0F, 1.0F, -1.5F, 0.0F,
+                       -1.0F, 55.0F, 30.0_cd);
+        lamp.SetShadowsEnabled(shadowsOn);
+        return lamp;
+    };
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    const std::size_t blocked =
+        (static_cast<std::size_t>(kSize / 2) * kSize + 90) * 4;
+    const std::size_t open =
+        (static_cast<std::size_t>(kSize / 2) * kSize + 40) * 4;
+
+    const auto render = [&](const RenderQueue& scene, bool shadowsOn) {
+        const std::array<SpotLight, 1> spots{makeLamp(shadowsOn)};
+        const SceneView view{.camera = camera,
+                             .spotLights = spots,
+                             .queue = scene};
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        pipelines.deferred->Render(view, *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize,
+                                kSize);
+    };
+    const auto shadowsOff = render(queue, false);
+    const auto shadowsOn = render(queue, true);
+    // What the pipeline drew before shadows existed: the same wall, no
+    // occluder, no shadow pass.
+    const auto preShadows = render(queueWithoutOccluder, false);
+
+    // Shadows off: the lamp reaches both patches, and occluder plus shadow
+    // machinery leave the image exactly as it was — not vacuous.
+    ASSERT_GT(shadowsOff[blocked], 0.1F);
+    ASSERT_GT(shadowsOff[open], 0.1F);
+    EXPECT_NEAR(shadowsOff[blocked], preShadows[blocked], 1e-4F);
+    // Shadows on: the blocked patch is at least half as bright, the open
+    // wall — far from the shadow's edge — untouched.
+    EXPECT_LT(shadowsOn[blocked], 0.5F * shadowsOff[blocked]);
+    EXPECT_NEAR(shadowsOn[open], shadowsOff[open], 0.01F);
+}
+
+TEST_F(OpenGLRender, PointShadowsDarkenWhatTheOccluderBlocks) {
+    // Mirroring the spot test: the point's cube depth map darkens exactly
+    // what the occluder blocks. Point shadows ship off, so the test turns
+    // them on; the off render shows the machinery leaving the image
+    // untouched.
+    Pipelines pipelines = MakePipelines();
+    // A white rough dielectric for both meshes, so every lit wall texel
+    // reads the same value whatever its position on the face.
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    material->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    material->SetMetallic(0.0F);
+    material->SetRoughness(0.8F);
+    Mesh mesh(gsl_lite::not_null{material},
+              Asset("models/cube2x2x2.obj").string());
+    // Wall front face at z = -2.75, x, y in [-3, 3]; the occluder (0.35
+    // cube at (0, 0, -2.2)) sits between lamp and wall.
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.0F, 0.0F, -3.25F},
+                  .scale = glm::vec3(3.0F, 3.0F, 0.5F)},
+        material);
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.0F, 0.0F, -2.2F},
+                  .scale = glm::vec3(0.35F)},
+        material);
+    RenderQueue queueWithoutOccluder;
+    queueWithoutOccluder.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.0F, 0.0F, -3.25F},
+                  .scale = glm::vec3(3.0F, 3.0F, 0.5F)},
+        material);
+
+    // The lamp at (-1.5, 0, -1), 12 cd, reaches about 84 m: the wall,
+    // 1.8 to 3.1 m away, sits well inside the cube map's depth range. Its
+    // rays shift the occluder's silhouette onto the wall to x in
+    // [-0.2, 2.31]: pixel (105, 64) (wall x near 1.02) sits 1.2 m inside
+    // the shadow, pixel (23, 64) (x = -1.02) 0.82 m clear of its left
+    // edge. The occluded ray meets the occluder 1.5 m from the lamp and
+    // the wall 3.1 m out: their cube-map depths differ by about 0.017,
+    // ten times the bias. PointLight moves but does not copy, so each
+    // render builds its own.
+    const auto makeLamp = [](bool shadowsOn) {
+        PointLight lamp(-1.5F, 0.0F, -1.0F, 1.0F, 1.0F, 1.0F, 12.0_cd);
+        lamp.SetShadowsEnabled(shadowsOn);
+        return lamp;
+    };
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    const std::size_t blocked =
+        (static_cast<std::size_t>(kSize / 2) * kSize + 105) * 4;
+    const std::size_t open =
+        (static_cast<std::size_t>(kSize / 2) * kSize + 23) * 4;
+
+    const auto render = [&](const RenderQueue& scene, bool shadowsOn) {
+        const std::array<PointLight, 1> points{makeLamp(shadowsOn)};
+        const SceneView view{.camera = camera,
+                             .pointLights = points,
+                             .queue = scene};
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        pipelines.deferred->Render(view, *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize,
+                                kSize);
+    };
+    const auto shadowsOff = render(queue, false);
+    const auto shadowsOn = render(queue, true);
+    // What the pipeline drew before shadows existed: the same wall, no
+    // occluder, no shadow pass.
+    const auto preShadows = render(queueWithoutOccluder, false);
+
+    // Shadows off: the lamp reaches both patches, and occluder plus shadow
+    // machinery leave the image exactly as it was — not vacuous.
+    ASSERT_GT(shadowsOff[blocked], 0.1F);
+    ASSERT_GT(shadowsOff[open], 0.1F);
+    EXPECT_NEAR(shadowsOff[blocked], preShadows[blocked], 1e-4F);
+    // Shadows on: the blocked patch is at least half as bright, the open
+    // wall — far from the shadow's edge — untouched.
+    EXPECT_LT(shadowsOn[blocked], 0.5F * shadowsOff[blocked]);
+    EXPECT_NEAR(shadowsOn[open], shadowsOff[open], 0.01F);
+}
+
+TEST_F(OpenGLRender, ForwardShadowsDarkenWhatTheOccluderBlocks) {
+    // The standalone forward pipeline's shadow array darkens exactly what
+    // the occluder blocks, mirroring the deferred directional test: the
+    // same wall scene through ForwardPipeline::Render, which owns its
+    // shadow maps and refreshes the array from them.
+    Pipelines pipelines = MakePipelines();
+    // A white rough dielectric for both meshes, so every lit wall texel
+    // reads the same value whatever its position on the face.
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    material->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    material->SetMetallic(0.0F);
+    material->SetRoughness(0.8F);
+    Mesh mesh(gsl_lite::not_null{material},
+              Asset("models/cube2x2x2.obj").string());
+    // Wall front face at z = -3.5; the occluder (0.35 cube at
+    // (-1, 0, -2)) sits between sun and wall.
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.0F, 0.0F, -4.0F},
+                  .scale = glm::vec3(3.0F, 3.0F, 0.5F)},
+        material);
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {-1.0F, 0.0F, -2.0F},
+                  .scale = glm::vec3(0.35F)},
+        material);
+    RenderQueue queueWithoutOccluder;
+    queueWithoutOccluder.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.0F, 0.0F, -4.0F},
+                  .scale = glm::vec3(3.0F, 3.0F, 0.5F)},
+        material);
+
+    // Sun along (1, 0, -1) shifts the occluder's silhouette onto the wall
+    // exactly as in the deferred test: shadow over x [-0.2, 1.2],
+    // y [-0.35, 0.35]. Pixel (68, 64) (wall x near 0.14) sits inside it,
+    // pixel (126, 64) (x = 1.97) clear.
+    DirectionalLight sun(1.0F, 0.0F, -1.0F, 1.0F, 1.0F, 1.0F, 4.0_lx);
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    const std::size_t blocked =
+        (static_cast<std::size_t>(kSize / 2) * kSize + 68) * 4;
+    const std::size_t open =
+        (static_cast<std::size_t>(kSize / 2) * kSize + 126) * 4;
+
+    const auto render = [&](const RenderQueue& scene, bool shadowsOn) {
+        sun.SetShadowsEnabled(shadowsOn);
+        const std::array<DirectionalLight, 1> directionals{sun};
+        const SceneView view{.camera = camera,
+                             .directionalLights = directionals,
+                             .queue = scene};
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        pipelines.forward->Render(view, *pipelines.gBuffer,
+                                  *pipelines.postProcess);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize,
+                                kSize);
+    };
+    const auto shadowsOff = render(queue, false);
+    const auto shadowsOn = render(queue, true);
+    // What the pipeline drew before shadows existed: the same wall, no
+    // occluder, no shadow pass.
+    const auto preShadows = render(queueWithoutOccluder, false);
+
+    // Shadows off: the sun reaches both patches, and occluder plus shadow
+    // machinery leave the image exactly as it was — not vacuous.
+    ASSERT_GT(shadowsOff[blocked], 0.1F);
+    ASSERT_GT(shadowsOff[open], 0.1F);
+    EXPECT_NEAR(shadowsOff[blocked], preShadows[blocked], 1e-4F);
+    // Shadows on: the blocked patch is at least half as bright, the open
+    // wall — far from the shadow's edge — untouched.
+    EXPECT_LT(shadowsOn[blocked], 0.5F * shadowsOff[blocked]);
+    EXPECT_NEAR(shadowsOn[open], shadowsOff[open], 0.01F);
+}
+
+TEST_F(OpenGLRender, ForwardShadowsSurviveEveryMaterialTextureUnit) {
+    // A material filling every texture unit the frame binds — the fixed
+    // maps, every custom unit, the emissive map — while the sun casts
+    // through the forward shadow array on unit 3. Material::Use()
+    // rebinds them all per draw; the array's binding must survive, and so
+    // must the material's maps.
+    Pipelines pipelines = MakePipelines();
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    // White base colour, flat normal, default metallic-roughness mask, a
+    // green shadow mask on unit 3 (the shader reads that unit as its
+    // 2D-array sampler, never this 2D binding), white occlusion.
+    material->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    material->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    material->SetShadowTexture(SolidTexture({0, 255, 0, 255}));
+    material->SetOcclusionTexture(SolidTexture({255, 255, 255, 255}));
+    material->SetMetallic(0.0F);
+    material->SetRoughness(0.8F);
+    // Every custom unit filled, plus a red emissive map under a white
+    // factor: the emissive term adds red only.
+    const auto custom = SolidTexture({255, 0, 255, 255});
+    const GLuint emissiveUnit = material->GetEmissiveTextureUnit();
+    for (GLuint unit = Material::kFirstCustomTextureUnit; unit < emissiveUnit;
+         ++unit) {
+        material->SetTexture(custom, unit);
+    }
+    material->SetEmissiveTexture(SolidTexture({255, 0, 0, 255}));
+    material->SetEmissiveColor(glm::vec3(1.0F));
+    Mesh mesh(gsl_lite::not_null{material},
+              Asset("models/cube2x2x2.obj").string());
+    // The wall and the occluder, as in the directional shadow tests.
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.0F, 0.0F, -4.0F},
+                  .scale = glm::vec3(3.0F, 3.0F, 0.5F)},
+        material);
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {-1.0F, 0.0F, -2.0F},
+                  .scale = glm::vec3(0.35F)},
+        material);
+
+    DirectionalLight sun(1.0F, 0.0F, -1.0F, 1.0F, 1.0F, 1.0F, 4.0_lx);
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    const std::size_t blocked =
+        (static_cast<std::size_t>(kSize / 2) * kSize + 68) * 4;
+    const std::size_t open =
+        (static_cast<std::size_t>(kSize / 2) * kSize + 126) * 4;
+
+    const auto render = [&](bool shadowsOn) {
+        sun.SetShadowsEnabled(shadowsOn);
+        const std::array<DirectionalLight, 1> directionals{sun};
+        const SceneView view{.camera = camera,
+                             .directionalLights = directionals,
+                             .queue = queue};
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        pipelines.forward->Render(view, *pipelines.gBuffer,
+                                  *pipelines.postProcess);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize,
+                                kSize);
+    };
+    const auto shadowsOff = render(false);
+    const auto shadowsOn = render(true);
+
+    // The sun reaches both wall patches: the checks below are not
+    // vacuous.
+    ASSERT_GT(shadowsOff[blocked], 0.1F);
+    ASSERT_GT(shadowsOff[open], 0.1F);
+    // The material's maps survive: the white base colour lights the wall
+    // evenly (the green mask tints nothing), the red emissive adds red.
+    EXPECT_NEAR(shadowsOff[open + 1], shadowsOff[open + 2], 1e-3F);
+    EXPECT_GT(shadowsOff[open], shadowsOff[open + 1] + 0.05F);
+    EXPECT_GT(shadowsOff[open], shadowsOff[open + 2] + 0.05F);
+    // The array survived every per-draw rebinding: the blocked patch
+    // darkens, the open wall does not move. The checks read green — the
+    // emissive red would only dilute a red ratio.
+    EXPECT_LT(shadowsOn[blocked + 1], 0.5F * shadowsOff[blocked + 1]);
+    EXPECT_NEAR(shadowsOn[open + 1], shadowsOff[open + 1], 0.01F);
+}
+
+TEST_F(OpenGLRender, ForwardAndDeferredAgreeWithEveryShadowKind) {
+    // The parity test's scene with every light's shadows on: the forward
+    // array's spot and point-face layers must attenuate exactly what the
+    // deferred passes' own maps do — both paths share ShadowPass's maps
+    // and matrices.
+    Pipelines pipelines = MakePipelines();
+    for (const float metallic : {0.0F, 1.0F}) {
+        SCOPED_TRACE(metallic);
+        const auto material = std::make_shared<Material>(
+            gsl_lite::not_null{pipelines.meshShader});
+        material->SetBaseColorTexture(SolidSrgbTexture({200, 120, 60, 255}));
+        material->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+        material->SetMetallic(metallic);
+        material->SetRoughness(0.6F);
+        Mesh mesh(gsl_lite::not_null{material},
+                  Asset("models/cube2x2x2.obj").string());
+        RenderQueue queue;
+        queue.SubmitOpaqueMesh(mesh,
+                               Transform{.position = {0.0F, 0.0F, -3.0F},
+                                         .scale = glm::vec3(0.35F)},
+                               material);
+        // Spot and point shadows ship off; the test turns them on. The
+        // lights move but do not copy, so each render builds its own.
+        const auto makePoint = [] {
+            PointLight point(0.3F, 0.2F, -1.65F, 1.0F, 0.9F, 0.8F, 4.0_cd);
+            point.SetShadowsEnabled(true);
+            return point;
+        };
+        const auto makeSpot = [] {
+            SpotLight spot(0.0F, 0.0F, -2.65F, 0.6F, 0.8F, 1.0F, -0.4F, 0.3F,
+                           -1.2F, 40.0F, 6.0_cd);
+            spot.SetShadowsEnabled(true);
+            return spot;
+        };
+        std::array<PointLight, 1> points{makePoint()};
+        std::array<SpotLight, 1> spots{makeSpot()};
+        std::array<DirectionalLight, 1> directionals{
+            DirectionalLight(0.2F, -0.3F, -1.0F, 1.0F, 1.0F, 1.0F, 2.0_lx)};
+        const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+        const SceneView view{.camera = camera,
+                             .directionalLights = directionals,
+                             .pointLights = points,
+                             .spotLights = spots,
+                             .queue = queue};
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        pipelines.deferred->Render(view, *pipelines.forward);
+        ASSERT_EQ(glGetError(), GL_NO_ERROR);
+        const auto deferred = ReadFloatTexture(
+            pipelines.gBuffer->GetLightTexture(), kSize, kSize);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        pipelines.forward->Render(view, *pipelines.gBuffer,
+                                  *pipelines.postProcess);
+        ASSERT_EQ(glGetError(), GL_NO_ERROR);
+        const auto forward = ReadFloatTexture(
+            pipelines.gBuffer->GetLightTexture(), kSize, kSize);
+        for (const int offset : {-6, 0, 6}) {
+            const std::size_t pixel =
+                (static_cast<std::size_t>(kSize / 2 + offset) * kSize +
+                 kSize / 2 - offset) *
+                4;
+            for (std::size_t channel = 0; channel < 3; ++channel) {
+                const float reference = forward[pixel + channel];
+                EXPECT_GT(reference, 0.0F);
+                EXPECT_NEAR(deferred[pixel + channel], reference,
+                            0.015F * reference + 1e-4F)
                     << "pixel offset " << offset << ", channel " << channel;
             }
         }
@@ -1997,9 +2558,9 @@ TEST_F(OpenGLRender, NamedResourceSetupPreservesExistingBindings) {
                              ColorSpace::Linear));
     EXPECT_FALSE(texture.GetParameters().empty());
     GBuffer gbuffer(kSize, kSize);
-    ShadowMapFBO shadow(kSize, kSize);
+    ShadowMapFBO shadow(kSize);
     ASSERT_TRUE(gbuffer.Resize(64, 32));
-    ASSERT_TRUE(shadow.Resize(64, 32));
+    ASSERT_TRUE(shadow.Resize(64));
     RandomTexture random;
     ASSERT_TRUE(random.InitRandomTexture(32));
     ASSERT_TRUE(random.InitRandomTexture(16));
@@ -2020,6 +2581,67 @@ TEST_F(OpenGLRender, NamedResourceSetupPreservesExistingBindings) {
     glGetTextureParameteriv(texture.GetTextureID(), GL_TEXTURE_IMMUTABLE_LEVELS,
                             &actual);
     EXPECT_GT(actual, 1);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
+TEST_F(OpenGLRender, ShadowMapIsDepthOnlyAndComplete) {
+    ShadowMapFBO shadow(kSize);
+    ASSERT_GT(shadow.GetTexture(), 0U);
+    shadow.BindForWriting();
+    glViewport(0, 0, kSize, kSize);
+    // A depth-only map clears and renders without a color attachment; an
+    // incomplete framebuffer would raise an error the debug callback fails on.
+    glClear(GL_DEPTH_BUFFER_BIT);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+
+    // The map samples as a plain 2D depth texture bound to the requested unit.
+    glActiveTexture(GL_TEXTURE0);
+    shadow.BindForReading(GL_TEXTURE0);
+    GLint bound = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+    EXPECT_EQ(static_cast<GLuint>(bound), shadow.GetTexture());
+    GLint format = 0;
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT,
+                             &format);
+    EXPECT_EQ(format, static_cast<GLint>(GL_DEPTH_COMPONENT24));
+    EXPECT_FALSE(shadow.CheckShadowTexture().empty());
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
+TEST_F(OpenGLRender, PointCubeShadowMapIsDepthOnlyAndComplete) {
+    // The default edge is the cube's own, half the 2D maps': the test
+    // checks the map as it ships, not a resized one.
+    CubeShadowMapFBO shadow;
+    ASSERT_GT(shadow.GetTexture(), 0U);
+    EXPECT_EQ(shadow.GetResolution(), CubeShadowMapFBO::kDefaultResolution);
+
+    // Every face binds and clears: one framebuffer stays complete as the
+    // depth attachment is re-pointed at each face; the depth-only cube
+    // needs no color attachment.
+    for (const GLenum face : CubeShadowMapFBO::kFaces) {
+        SCOPED_TRACE(face);
+        shadow.BindForWriting(face);
+        GLint bound = 0;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &bound);
+        EXPECT_EQ(glCheckNamedFramebufferStatus(static_cast<GLuint>(bound),
+                                                GL_FRAMEBUFFER),
+                  GL_FRAMEBUFFER_COMPLETE);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    }
+
+    // The map samples as a cube depth texture bound to the requested unit.
+    glActiveTexture(GL_TEXTURE0);
+    shadow.BindForReading(GL_TEXTURE0);
+    GLint bound = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_CUBE_MAP, &bound);
+    EXPECT_EQ(static_cast<GLuint>(bound), shadow.GetTexture());
+    // The format is queried through one face target: a cube map target
+    // itself cannot specify or query cube map images, only its six faces.
+    GLint format = 0;
+    glGetTexLevelParameteriv(GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0,
+                             GL_TEXTURE_INTERNAL_FORMAT, &format);
+    EXPECT_EQ(format, static_cast<GLint>(GL_DEPTH_COMPONENT24));
     EXPECT_EQ(glGetError(), GL_NO_ERROR);
 }
 

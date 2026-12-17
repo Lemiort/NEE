@@ -12,7 +12,7 @@ in vec2 UV;
 
  in vec3 Tangent;
  in vec4 LightSpacePos;
-// текстура
+// texture
 uniform sampler2D colTexSampler;
 uniform sampler2D normTexSampler;
 uniform sampler2D specTexSampler;
@@ -99,12 +99,12 @@ void main()
 {
 	vec3 Normal=CalcBumpedNormal();
 	//vec3 Normal=normalize(fN);
-	//свет прожектора
+	//spot light
 	vec4 spotLightColor=CalcSpotLight(sLightDir,Normal,sLightCol);
 	
-	//направленный свет
+	//directional light
 	vec4 dirLightColor=CalcBaseLight(fL,Normal,dLightCol);
-	//точечный свет
+	//point light
 	vec4 pointLightColor=0.01*CalcBaseLight(pL,Normal,pLightCol)*power;
 	
 	fColor=spotLightColor+dirLightColor+pointLightColor;

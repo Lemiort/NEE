@@ -9,26 +9,48 @@
 #include <vector>
 
 #include "Light.hpp"
+#include "LightShadowMatrices.hpp"
 #include "SpotLightCone.hpp"
 
 namespace {
-bool HasDirection(const glm::vec3& direction) {
-    return glm::dot(direction, direction) > 1e-12F;
+bool Black(const glm::vec3& color) { return color == glm::vec3(0.0F); }
+
+bool MapExists(std::span<const std::uint8_t> maps, std::size_t index) {
+    return index < maps.size() && maps[index] != 0;
 }
 
-bool Black(const glm::vec3& color) { return color == glm::vec3(0.0F); }
+// A kind's slot cap as a non-negative count.
+std::size_t SlotCount(int slots) {
+    return slots > 0 ? static_cast<std::size_t>(slots) : 0U;
+}
+
+// The bases follow the layout even past the cap, where the flag is off and
+// the shader never reads them.
+glm::vec4 ShadowInfo(const Light& light, bool mapExists, bool slotFits,
+                     std::size_t index, std::size_t layerBase,
+                     std::size_t faceMatrixBase) {
+    const bool enabled = light.AreShadowsEnabled() && mapExists && slotFits;
+    return glm::vec4(enabled ? 1.0F : 0.0F, static_cast<float>(layerBase),
+                     static_cast<float>(index),
+                     static_cast<float>(faceMatrixBase));
+}
 }  // namespace
 
 std::vector<ForwardLightData> GatherForwardLights(
     std::span<const DirectionalLight> directionalLights,
     std::span<const PointLight> pointLights,
-    std::span<const SpotLight> spotLights) {
+    std::span<const SpotLight> spotLights, const ForwardShadowState& shadows) {
     std::vector<ForwardLightData> lights;
     lights.reserve(directionalLights.size() + pointLights.size() +
                    spotLights.size());
-    for (const DirectionalLight& light : directionalLights) {
+    const std::size_t dirSlots = SlotCount(shadows.layout.directionalSlots);
+    const std::size_t spotSlots = SlotCount(shadows.layout.spotSlots);
+    const std::size_t pointSlots = SlotCount(shadows.layout.pointSlots);
+    const std::size_t pointLayerBase = dirSlots + spotSlots;
+    for (std::size_t index = 0; index < directionalLights.size(); ++index) {
+        const DirectionalLight& light = directionalLights[index];
         const glm::vec3 direction = light.GetDirection();
-        if (Black(light.GetColor()) || !HasDirection(direction) ||
+        if (Black(light.GetColor()) || !HasUsableDirection(direction) ||
             light.GetIlluminance().Get() <= 0.0F) {
             continue;
         }
@@ -37,9 +59,13 @@ std::vector<ForwardLightData> GatherForwardLights(
                                        ForwardLightData::kDirectional),
              .directionRange = glm::vec4(glm::normalize(direction), 0.0F),
              .colorIntensity =
-                 glm::vec4(light.GetColor(), light.GetIlluminance().Get())});
+                 glm::vec4(light.GetColor(), light.GetIlluminance().Get()),
+             .shadowInfo =
+                 ShadowInfo(light, MapExists(shadows.directionalMaps, index),
+                            index < dirSlots, index, index, 0U)});
     }
-    for (const PointLight& light : pointLights) {
+    for (std::size_t index = 0; index < pointLights.size(); ++index) {
+        const PointLight& light = pointLights[index];
         if (Black(light.GetColor()) || light.GetIntensity().Get() <= 0.0F) {
             continue;
         }
@@ -48,11 +74,17 @@ std::vector<ForwardLightData> GatherForwardLights(
                  glm::vec4(light.GetPosition(), ForwardLightData::kPoint),
              .directionRange = glm::vec4(0.0F, 0.0F, 0.0F, light.GetRadius()),
              .colorIntensity =
-                 glm::vec4(light.GetColor(), light.GetIntensity().Get())});
+                 glm::vec4(light.GetColor(), light.GetIntensity().Get()),
+             .shadowInfo =
+                 ShadowInfo(light, MapExists(shadows.pointMaps, index),
+                            index < pointSlots, index,
+                            pointLayerBase + kCubeFaceCount * index,
+                             kCubeFaceCount * index)});
     }
-    for (const SpotLight& light : spotLights) {
+    for (std::size_t index = 0; index < spotLights.size(); ++index) {
+        const SpotLight& light = spotLights[index];
         const glm::vec3 direction = light.GetDirection();
-        if (Black(light.GetColor()) || !HasDirection(direction) ||
+        if (Black(light.GetColor()) || !HasUsableDirection(direction) ||
             light.GetIntensity().Get() <= 0.0F) {
             continue;
         }
@@ -63,7 +95,10 @@ std::vector<ForwardLightData> GatherForwardLights(
              .directionRange = glm::vec4(glm::normalize(direction), cone.range),
              .colorIntensity =
                  glm::vec4(light.GetColor(), light.GetIntensity().Get()),
-             .cone = glm::vec4(cone.innerCos, cone.outerCos, 0.0F, 0.0F)});
+             .cone = glm::vec4(cone.innerCos, cone.outerCos, 0.0F, 0.0F),
+             .shadowInfo =
+                 ShadowInfo(light, MapExists(shadows.spotMaps, index),
+                            index < spotSlots, index, dirSlots + index, 0U)});
     }
     return lights;
 }
@@ -73,8 +108,8 @@ ForwardLightBuffer::ForwardLightBuffer() { glCreateBuffers(1, &buffer_); }
 ForwardLightBuffer::~ForwardLightBuffer() { glDeleteBuffers(1, &buffer_); }
 
 void ForwardLightBuffer::Upload(std::span<const ForwardLightData> lights) {
-    // A buffer of no size cannot be bound, so it always holds one light at
-    // least; the shader reads only as many as it is told.
+    // A buffer of no size cannot be bound; it always holds one light at
+    // least, and the shader reads only as many as it is told.
     const std::size_t count = std::max<std::size_t>(lights.size(), 1);
     std::vector<ForwardLightData> data(lights.begin(), lights.end());
     data.resize(count);

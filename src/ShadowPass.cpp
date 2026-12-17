@@ -1,0 +1,212 @@
+#include "ShadowPass.hpp"
+
+#include <cstddef>
+#include <memory>
+
+#include <glm/ext/matrix_float4x4.hpp>
+#include <glm/gtc/type_ptr.hpp>
+
+#include "Bounds.hpp"
+#include "Light.hpp"
+#include "LightShadowMatrices.hpp"
+#include "RenderQueue.hpp"
+#include "SceneView.hpp"
+#include "Shader.hpp"
+
+namespace {
+// A light with zero color adds nothing; its map is not worth rendering.
+bool EmitsLight(const Light& light) {
+    return light.GetColor() != glm::vec3(0.0F);
+}
+
+// Value-initialization fills zeros, not identities, hence the loop.
+std::array<glm::mat4, kCubeFaceCount> IdentityCubeMatrices() {
+    std::array<glm::mat4, kCubeFaceCount> matrices{};
+    for (glm::mat4& matrix : matrices) {
+        matrix = glm::mat4{1.0F};
+    }
+    return matrices;
+}
+}  // namespace
+
+ShadowPass::ShadowPass(GLsizei resolution) : resolution_(resolution) {
+    shader_ = std::make_unique<Shader>();
+    shader_->AddShader(ReadShaderSource("shaders/shadowDepth.vsh"),
+                       ShaderType::Vertex);
+    shader_->AddShader(ReadShaderSource("shaders/shadowDepth.fsh"),
+                       ShaderType::Fragment);
+    shader_->Link();
+    bindings_ = MeshShaderBindings::FromShader(*shader_);
+}
+
+ShadowPass::~ShadowPass() = default;
+
+void ShadowPass::Render(const SceneView& scene) {
+    for (std::size_t index = 0;
+         index < scene.directionalLights.size(); ++index) {
+        const DirectionalLight& light = scene.directionalLights[index];
+        if (!light.AreShadowsEnabled() || !EmitsLight(light) ||
+            light.GetIlluminance().Get() <= 0.0F ||
+            !HasUsableDirection(light.GetDirection())) {
+            continue;
+        }
+        if (directionalMaps_.size() <= index) {
+            directionalMaps_.resize(index + 1);
+        }
+        if (directionalMaps_[index] == nullptr) {
+            directionalMaps_[index] =
+                std::make_unique<ShadowMapFBO>(resolution_);
+        }
+        if (directionalMatrices_.size() <= index) {
+            directionalMatrices_.resize(index + 1, glm::mat4{1.0F});
+        }
+        const glm::mat4 matrix =
+            DirectionalLightShadowMatrix(light, scene.camera);
+        directionalMatrices_[index] = matrix;
+        RenderDepth(scene, matrix, *directionalMaps_[index]);
+    }
+    for (std::size_t index = 0; index < scene.spotLights.size(); ++index) {
+        const SpotLight& light = scene.spotLights[index];
+        if (!light.AreShadowsEnabled() || !EmitsLight(light) ||
+            light.GetIntensity().Get() <= 0.0F ||
+            !HasUsableDirection(light.GetDirection())) {
+            continue;
+        }
+        if (spotMaps_.size() <= index) {
+            spotMaps_.resize(index + 1);
+        }
+        if (spotMaps_[index] == nullptr) {
+            spotMaps_[index] = std::make_unique<ShadowMapFBO>(resolution_);
+        }
+        if (spotMatrices_.size() <= index) {
+            spotMatrices_.resize(index + 1, glm::mat4{1.0F});
+        }
+        const glm::mat4 matrix = SpotLightShadowMatrix(light);
+        spotMatrices_[index] = matrix;
+        RenderDepth(scene, matrix, *spotMaps_[index]);
+    }
+    for (std::size_t index = 0; index < scene.pointLights.size(); ++index) {
+        const PointLight& light = scene.pointLights[index];
+        // No radius: no volume to contain a shadow map either.
+        if (!light.AreShadowsEnabled() || !EmitsLight(light) ||
+            light.GetIntensity().Get() <= 0.0F || light.GetRadius() <= 0.0F) {
+            continue;
+        }
+        if (pointCubeMaps_.size() <= index) {
+            pointCubeMaps_.resize(index + 1);
+        }
+        if (pointCubeMaps_[index] == nullptr) {
+            // The cube keeps its own, smaller default face edge.
+            pointCubeMaps_[index] = std::make_unique<CubeShadowMapFBO>();
+        }
+        if (pointMatrices_.size() <= index) {
+            pointMatrices_.resize(index + 1, IdentityCubeMatrices());
+        }
+        const std::array<glm::mat4, kCubeFaceCount> matrices =
+            PointLightCubeMatrices(light.GetPosition(), kShadowNearClip,
+                                   light.GetRadius());
+        pointMatrices_[index] = matrices;
+        for (std::size_t face = 0; face < matrices.size(); ++face) {
+            RenderDepth(scene, matrices[face], *pointCubeMaps_[index],
+                        CubeShadowMapFBO::kFaces[face]);
+        }
+    }
+}
+
+GLuint ShadowPass::GetDirectionalMap(std::size_t index) const noexcept {
+    return index < directionalMaps_.size() && directionalMaps_[index] != nullptr
+               ? directionalMaps_[index]->GetTexture()
+               : 0;
+}
+
+GLuint ShadowPass::GetSpotMap(std::size_t index) const noexcept {
+    return index < spotMaps_.size() && spotMaps_[index] != nullptr
+               ? spotMaps_[index]->GetTexture()
+               : 0;
+}
+
+GLuint ShadowPass::GetPointCubeMap(std::size_t index) const noexcept {
+    return index < pointCubeMaps_.size() && pointCubeMaps_[index] != nullptr
+               ? pointCubeMaps_[index]->GetTexture()
+               : 0;
+}
+
+glm::mat4 ShadowPass::GetDirectionalMatrix(std::size_t index) const noexcept {
+    return index < directionalMatrices_.size() ? directionalMatrices_[index]
+                                               : glm::mat4{1.0F};
+}
+
+glm::mat4 ShadowPass::GetSpotMatrix(std::size_t index) const noexcept {
+    return index < spotMatrices_.size() ? spotMatrices_[index]
+                                        : glm::mat4{1.0F};
+}
+
+std::array<glm::mat4, kCubeFaceCount> ShadowPass::GetPointCubeMatrices(
+    std::size_t index) const noexcept {
+    return index < pointMatrices_.size() ? pointMatrices_[index]
+                                         : IdentityCubeMatrices();
+}
+
+DirectionalShadow ShadowPass::GetDirectionalShadow(
+    std::size_t index) const noexcept {
+    DirectionalShadow shadow;
+    shadow.map = GetDirectionalMap(index);
+    shadow.matrix = GetDirectionalMatrix(index);
+    return shadow;
+}
+
+SpotShadow ShadowPass::GetSpotShadow(std::size_t index) const noexcept {
+    SpotShadow shadow;
+    shadow.map = GetSpotMap(index);
+    shadow.matrix = GetSpotMatrix(index);
+    return shadow;
+}
+
+PointShadow ShadowPass::GetPointShadow(std::size_t index) const noexcept {
+    PointShadow shadow;
+    shadow.map = GetPointCubeMap(index);
+    shadow.matrices = GetPointCubeMatrices(index);
+    return shadow;
+}
+
+void ShadowPass::RenderDepth(const SceneView& scene,
+                             const glm::mat4& lightViewProjection,
+                             const ShadowMapFBO& map) {
+    map.BindForWriting();
+    glViewport(0, 0, resolution_, resolution_);
+    RenderDepthScene(scene, lightViewProjection);
+}
+
+void ShadowPass::RenderDepth(const SceneView& scene,
+                             const glm::mat4& lightViewProjection,
+                             const CubeShadowMapFBO& map,
+                             GLenum face) {
+    map.BindForWriting(face);
+    // The viewport follows the face's own resolution, not this pass's.
+    const GLsizei faceResolution = map.GetResolution();
+    glViewport(0, 0, faceResolution, faceResolution);
+    RenderDepthScene(scene, lightViewProjection);
+}
+
+void ShadowPass::RenderDepthScene(const SceneView& scene,
+                                  const glm::mat4& lightViewProjection) {
+    glDepthMask(GL_TRUE);
+    glEnable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_STENCIL_TEST);
+    glClear(GL_DEPTH_BUFFER_BIT);
+
+    shader_->Use();
+    glUniformMatrix4fv(shader_->GetUniformLocation("gVC"), 1, GL_FALSE,
+                       glm::value_ptr(lightViewProjection));
+    // Cull against the light's own view volume.
+    const Frustum frustum = Frustum::FromViewProjection(lightViewProjection);
+    instanceRenderer_.Render(scene.queue.GetOpaqueMeshes(), bindings_,
+                             frustum, shader_.get());
+    MeshInstanceRenderer::RenderBatches(scene.queue.GetOpaqueBatches(),
+                                        bindings_, frustum, shader_.get());
+
+    // Leave depth state off; the next pass sets up its own.
+    glDepthMask(GL_FALSE);
+    glDisable(GL_DEPTH_TEST);
+}

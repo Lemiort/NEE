@@ -13,6 +13,7 @@
 #include "RenderStatistics.hpp"
 #include "SceneView.hpp"
 #include "Shader.hpp"
+#include "ShadowPass.hpp"
 
 class Light;
 class ForwardPipeline;
@@ -47,11 +48,12 @@ private:
     void StencilPass(const Mesh& volume, const Transform& transform,
                      const Camera& camera);
     void PointLightPass(const PointLight& light, const Transform& volume,
-                        const Camera& camera);
+                        const Camera& camera, const PointShadow& shadow);
     void SpotLightPass(const SpotLight& light, const Transform& volume,
-                       const Camera& camera);
+                       const Camera& camera, const SpotShadow& shadow);
     void DirectionalLightPass(const DirectionalLight& light,
-                              const Camera& camera);
+                              const Camera& camera,
+                              const DirectionalShadow& shadow);
     void BindGBufferTextures(Material& material);
 
     gsl_lite::not_null<std::shared_ptr<GBuffer>> gBuffer_;
@@ -73,6 +75,8 @@ private:
     Mesh spotLightVolume_;
     GBufferDebugPass debugPass_;
     MeshInstanceRenderer instanceRenderer_;
+    // Depth maps the light passes sample, rendered before them each frame.
+    ShadowPass shadowPass_;
     RenderStatistics statistics_;
     VertexArray fullscreenVertexArray_;
 };

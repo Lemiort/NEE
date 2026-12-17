@@ -5,7 +5,8 @@
 > `docs/pbr-plan.md`. This file is the working handoff — **step 5 is in
 > progress**; read it top to bottom before touching anything.
 
-_Last updated: 14 December 2026 (step 5 engine change committed)._
+_Last updated: 17 December 2026 (shadows subtask 7 complete on disk — the
+shadows initiative is done; step 5 engine change committed 14 December)._
 
 ## Project
 
@@ -323,3 +324,65 @@ commit messages, PR bodies) were recovered from a temp scratchpad
 `docs/pbr-plan.md`, and the copies under `docs/pbr-history/` were deleted on
 14 December 2026 at the user's request. Everything worth keeping is in the
 plan; treat the temp scratchpad as gone.
+
+## Shadows initiative — state (17 December 2026)
+
+> Shadow-casting for scene lights (plan: `docs/shadows-plan.md`). **Done —
+> all seven subtasks complete on disk, uncommitted; 184/184 tests pass.**
+> Subtask 7: CPU reference pixel test
+> `DirectionalShadowShowsWhatTheCpuReferenceComputes` (the darkening test's
+> scene; both pixels sit far enough from the shadow's edge that
+> shadow.glsl's 3×3 PCF resolves wholly to 0 or 1 — blocked reads the zero
+> emissive blit, open reads `PbrReflectance` over the 4-lux sun, 0.44 % off
+> the render); app wiring verified by inspection (the sun is a
+> `DirectionalLight` with shadows on by default, point/spot ship off, both
+> pipelines run the shadow pass every frame — no `app/` change); stale
+> subtask references swept (one fixed in `LightShadowMatrices.hpp`; the
+> `spdlog::info` lines in the FBO files match the GBuffer convention and
+> stayed).
+
+As built (details in `docs/shadows-plan.md`, revised decision 7):
+
+- `ForwardLightData` grew a fifth vec4 `shadowInfo` (flag, array layer,
+  source index, point face-matrix base) → `static_assert` 5×vec4 = 80
+  bytes. The light-space matrices ride uniform arrays set once per frame in
+  `ForwardPipeline::PrepareLighting` (`forwardDirLightVP[2]`,
+  `forwardSpotLightVP[2]`, `forwardCubeLightVP[12]`).
+- All shadow maps fold into one `GL_TEXTURE_2D_ARRAY` (4096²,
+  `ShadowPass::GetResolution()`) on texture unit 3, refreshed per frame via
+  `glCopyImageSubData`. Unit 3 is the only unit that survives
+  `Material::Use()`'s per-draw rebinding with a sampler type of its own:
+  `BindTextures()` binds 2D targets only and cannot displace a 2D_ARRAY
+  binding. Layout: directional layers `[0,2)`, spot layers `[2,4)`, six
+  layers per point slot after; the 1024² cube faces land in each layer's
+  corner, the layers pre-fill to depth 1.0, the shader scales face UVs by
+  `shadowFaceScale = 0.25`.
+- Slot caps: 2 directional, 2 spot, 2 point
+  (`ForwardPipeline::k*ShadowSlots`); overflow renders unshadowed, logged
+  once per kind.
+- Standalone `ForwardPipeline::Render` owns a lazy internal `ShadowPass`;
+  `RenderTransparent(scene, const ShadowPass&)` takes the maps
+  from the caller (the deferred path passes its own).
+- `shadow.glsl` refactored: four parameterized cores (2D, 2D-array, cube,
+  cube-array) behind `kShadowCoresOnly`; the existing wrappers delegate
+  unchanged, so the deferred shadow tests stay bit-identical.
+- Tests: `tests/GatherForwardLightsTests.cpp` (9 CPU tests) plus three GPU
+  tests in `tests/OpenGLRenderTests.cpp` (forward directional shadows,
+  texture-unit survival, forward/deferred parity with spot + point
+  shadows). The forward/deferred parity tolerance tightened from 3 % to
+  1.5 % now that forward shadows exist.
+
+Gotchas found while building it:
+
+- `glClearTexImage` with `(GL_DEPTH_COMPONENT, GL_FLOAT)` fails on NVIDIA
+  driver 621.47; initialize depth layers with per-layer
+  `glTextureSubImage3D` uploads of `0xFFFFFF` (24-bit depth 1.0).
+- `PointLight`/`SpotLight` are move-only: no `std::vector<T>{...}`
+  initializer lists in tests; use `push_back`/`emplace_back` or factory
+  lambdas (the existing shadow tests' pattern).
+- This glm build has no `.xyz` swizzle on `vec4`: use
+  `glm::vec3(v.x, v.y, v.z)`.
+- `-Wdangling-assignment-gsl` catches assigning spans from temporary
+  vectors; name the vector first, then assign its span.
+- A material's constant emissive term dilutes red-channel shadow ratios:
+  check shadow darkening on a channel the emissive does not touch.

@@ -15,13 +15,17 @@
 
 #include "ForwardPipeline.hpp"
 #include "Light.hpp"
+#include "LightShadowMatrices.hpp"
 #include "Mesh.hpp"
 #include "RenderQueue.hpp"
 #include "SpotLightCone.hpp"
 
 namespace {
-// A light with zero color adds nothing to the light accumulation buffer, so
-// its stencil and light passes can be skipped without changing the image.
+// The unit the light shaders' shadow samplers read: Material's fixed
+// layout keeps 0-2 and 4 for its maps, leaving unit 3.
+constexpr int kShadowTextureUnit = 3;
+
+// A light with zero color adds nothing, so its passes can be skipped.
 bool EmitsLight(const Light& light) {
     return light.GetColor() != glm::vec3(0.0F);
 }
@@ -98,37 +102,57 @@ void DeferredPipeline::Render(const SceneView& scene,
                               ForwardPipeline& transparentPipeline) {
     gBuffer_->StartFrame();
     GeometryPass(scene);
+    // Rendered from each light's viewpoint before any light pass reads
+    // them. ShadowPass keys each map by the light's index in the scene's
+    // per-kind list — the index the loops below keep across skips.
+    shadowPass_.Render(scene);
+    // The shadow pass left its own map bound and its viewport at the map
+    // resolution; the passes below restore the camera-sized target.
+    gBuffer_->BindForWriting();
+    glViewport(0, 0, scene.camera.GetWidth(), scene.camera.GetHeight());
     gBuffer_->CopyEmissiveToLight();
     // The light materials only record texture names here; each draw binds
-    // them, so one update per frame covers every light of a type.
+    // them, so one update per frame covers every light of a type. Each
+    // binds its shadowMap — a white fallback until a pass replaces it —
+    // to unit 3, the shadow samplers' unit. A unit keeps one binding per
+    // target, so the per-draw 2D rebinding clobbers a 2D shadow map but
+    // leaves a cube map alone. A pass with no map sets strength 0 and
+    // the shader returns full light before sampling.
     BindGBufferTextures(*pointLightMaterial_);
     BindGBufferTextures(*spotLightMaterial_);
     BindGBufferTextures(*directionalLightMaterial_);
     glEnable(GL_STENCIL_TEST);
-    for (const PointLight& light : scene.pointLights) {
+    for (std::size_t index = 0; index < scene.pointLights.size(); ++index) {
+        const PointLight& light = scene.pointLights[index];
         if (!EmitsLight(light)) {
             continue;
         }
         const Transform volume = PointLightVolumeTransform(light);
         StencilPass(pointLightVolume_, volume, scene.camera);
-        PointLightPass(light, volume, scene.camera);
+        PointLightPass(light, volume, scene.camera,
+                       shadowPass_.GetPointShadow(index));
     }
-    for (const SpotLight& light : scene.spotLights) {
+    for (std::size_t index = 0; index < scene.spotLights.size(); ++index) {
+        const SpotLight& light = scene.spotLights[index];
         if (!EmitsLight(light)) {
             continue;
         }
-        // A spot light without a direction has no cone to light.
+        // No direction, no cone to light.
         const std::optional<Transform> volume = SpotLightVolumeTransform(light);
         if (!volume) {
             continue;
         }
         StencilPass(spotLightVolume_, *volume, scene.camera);
-        SpotLightPass(light, *volume, scene.camera);
+        SpotLightPass(light, *volume, scene.camera,
+                      shadowPass_.GetSpotShadow(index));
     }
     glDisable(GL_STENCIL_TEST);
-    for (const DirectionalLight& light : scene.directionalLights) {
+    for (std::size_t index = 0;
+         index < scene.directionalLights.size(); ++index) {
+        const DirectionalLight& light = scene.directionalLights[index];
         if (EmitsLight(light)) {
-            DirectionalLightPass(light, scene.camera);
+            DirectionalLightPass(light, scene.camera,
+                                 shadowPass_.GetDirectionalShadow(index));
         }
     }
     gBuffer_->BindForLightPass();
@@ -139,7 +163,8 @@ void DeferredPipeline::Render(const SceneView& scene,
     if (scene.skybox != nullptr) {
         scene.skybox->Draw(scene.camera);
     }
-    transparentPipeline.RenderTransparent(scene);
+    // The forward pipeline folds this pass's shadow maps into its array.
+    transparentPipeline.RenderTransparent(scene, shadowPass_);
     postProcess_->Present(gBuffer_->GetLightTexture(), scene.camera);
 }
 
@@ -262,7 +287,8 @@ void DeferredPipeline::BindGBufferTextures(Material& material) {
 
 void DeferredPipeline::PointLightPass(const PointLight& light,
                                       const Transform& volume,
-                                      const Camera& camera) {
+                                      const Camera& camera,
+                                      const PointShadow& shadow) {
     gBuffer_->BindForLightPass();
     glStencilFunc(GL_NOTEQUAL, 0, 0xFF);
     glDisable(GL_DEPTH_TEST);
@@ -272,6 +298,21 @@ void DeferredPipeline::PointLightPass(const PointLight& light,
     glEnable(GL_CULL_FACE);
     glCullFace(GL_FRONT);
     pointLightShader_->Use();
+    const GLuint cubeMap = shadow.map;
+    const bool shadows = light.AreShadowsEnabled() && cubeMap != 0;
+    if (shadows) {
+        glBindTextureUnit(kShadowTextureUnit, cubeMap);
+    }
+    glUniform1i(pointLightShader_->GetUniformLocation("cubeShadowMap"),
+                kShadowTextureUnit);
+    // The six face matrices travel as one upload; a light that has not
+    // cast keeps identities beside its (absent) map, never read.
+    const std::array<glm::mat4, kCubeFaceCount>& matrices = shadow.matrices;
+    glUniformMatrix4fv(pointLightShader_->GetUniformLocation("cubeLightVP[0]"),
+                       static_cast<GLsizei>(matrices.size()), GL_FALSE,
+                       glm::value_ptr(matrices[0]));
+    glUniform1f(pointLightShader_->GetUniformLocation("shadowStrength"),
+                shadows ? 1.0F : 0.0F);
     const glm::mat4 matrix = camera.GetViewProjectionMatrix();
     glUniformMatrix4fv(pointLightShader_->GetUniformLocation("gVC"), 1,
                        GL_FALSE, glm::value_ptr(matrix));
@@ -295,7 +336,8 @@ void DeferredPipeline::PointLightPass(const PointLight& light,
 
 void DeferredPipeline::SpotLightPass(const SpotLight& light,
                                      const Transform& volume,
-                                     const Camera& camera) {
+                                     const Camera& camera,
+                                     const SpotShadow& shadow) {
     gBuffer_->BindForLightPass();
     glStencilFunc(GL_NOTEQUAL, 0, 0xFF);
     glDisable(GL_DEPTH_TEST);
@@ -305,6 +347,22 @@ void DeferredPipeline::SpotLightPass(const SpotLight& light,
     glEnable(GL_CULL_FACE);
     glCullFace(GL_FRONT);
     spotLightShader_->Use();
+    // The map rides SetShadowTexture so the material binds it at the
+    // draw; the wrapper does not own it — ShadowPass outlives every
+    // frame that samples it.
+    const GLuint map = shadow.map;
+    const bool shadows = light.AreShadowsEnabled() && map != 0;
+    if (shadows) {
+        spotLightMaterial_->SetShadowTexture(
+            std::make_shared<Texture2D>(map, /*ownsTexture=*/false));
+        glBindTextureUnit(kShadowTextureUnit, map);
+    }
+    glUniform1i(spotLightShader_->GetUniformLocation("shadowTexSampler"),
+                kShadowTextureUnit);
+    glUniformMatrix4fv(spotLightShader_->GetUniformLocation("lightVP"), 1,
+                       GL_FALSE, glm::value_ptr(shadow.matrix));
+    glUniform1f(spotLightShader_->GetUniformLocation("shadowStrength"),
+                shadows ? 1.0F : 0.0F);
     const glm::mat4 matrix = camera.GetViewProjectionMatrix();
     glUniformMatrix4fv(spotLightShader_->GetUniformLocation("gVC"), 1, GL_FALSE,
                        glm::value_ptr(matrix));
@@ -335,7 +393,8 @@ void DeferredPipeline::SpotLightPass(const SpotLight& light,
 }
 
 void DeferredPipeline::DirectionalLightPass(const DirectionalLight& light,
-                                            const Camera& camera) {
+                                            const Camera& camera,
+                                            const DirectionalShadow& shadow) {
     gBuffer_->BindForLightPass();
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
@@ -343,6 +402,21 @@ void DeferredPipeline::DirectionalLightPass(const DirectionalLight& light,
     glBlendEquation(GL_FUNC_ADD);
     glBlendFunc(GL_ONE, GL_ONE);
     directionalLightMaterial_->Use();
+    // The draw below rebinds no textures, so this survives to it.
+    const GLuint map = shadow.map;
+    const bool shadows = light.AreShadowsEnabled() && map != 0;
+    if (shadows) {
+        glBindTextureUnit(kShadowTextureUnit, map);
+    }
+    glUniform1i(
+        directionalLightShader_->GetUniformLocation("shadowTexSampler"),
+        kShadowTextureUnit);
+    glUniformMatrix4fv(directionalLightShader_->GetUniformLocation("lightVP"),
+                       1, GL_FALSE,
+                       glm::value_ptr(shadow.matrix));
+    glUniform1f(
+        directionalLightShader_->GetUniformLocation("shadowStrength"),
+        shadows ? 1.0F : 0.0F);
     glUniform3f(directionalLightShader_->GetUniformLocation("s_vCamPos"),
                 camera.GetPos().x, camera.GetPos().y, camera.GetPos().z);
     SetLightColor(directionalLightShader_->GetUniformLocation("dirLightColor"),
