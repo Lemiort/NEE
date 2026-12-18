@@ -708,7 +708,7 @@ struct Pipelines {
     std::unique_ptr<ForwardPipeline> forward;
 };
 
-Pipelines MakePipelines() {
+Pipelines MakePipelines(bool withScreenSpaceReflections = false) {
     const auto shader = [](const char* vertex, const char* fragment) {
         return LoadShader(std::string("shaders/") + vertex,
                           fragment[0] == '\0'
@@ -728,6 +728,12 @@ Pipelines MakePipelines() {
     const auto directional =
         shader("DSDirectionalLight.vsh", "DSDirectionalLight.fsh");
     const auto shadowDebug = shader("fullscreen.vsh", "shadowDebug.fsh");
+    std::shared_ptr<Shader> ssrMarch;
+    std::shared_ptr<Shader> ssrFold;
+    if (withScreenSpaceReflections) {
+        ssrMarch = shader("fullscreen.vsh", "DSScreenSpaceReflections.fsh");
+        ssrFold = shader("fullscreen.vsh", "DSAddToLight.fsh");
+    }
     pipelines.postProcess = std::make_shared<PostProcess>(PostProcessResources{
         .toneMapShader =
             gsl_lite::not_null{shader("tonemap.vsh", "tonemap.fsh")},
@@ -751,7 +757,9 @@ Pipelines MakePipelines() {
             .pointLightMaterial = material(point),
             .spotLightMaterial = material(spot),
             .directionalLightMaterial = material(directional),
-            .shadowDebugShader = shadowDebug});
+            .shadowDebugShader = shadowDebug,
+            .ssrMarchShader = ssrMarch,
+            .ssrFoldShader = ssrFold});
     pipelines.forward = std::make_unique<ForwardPipeline>(
         gsl_lite::not_null{pipelines.meshShader});
     return pipelines;
@@ -3419,4 +3427,94 @@ TEST_F(OpenGLRender, MissedMarchFallsBackToTheSky) {
                     0.01F + 0.01F * expected[c]);
     }
     EXPECT_GT(texels[pixel], 0.05F);
+}
+
+TEST_F(OpenGLRender, DeferredPipelineFoldsScreenSpaceReflectionsOnlyWhenWired) {
+    // The wiring's three faces, one scene: a mirror-smooth metallic floor
+    // under an emissive panel, driven through the whole deferred pipeline.
+    // The floor's pixel whose reflection ray meets the panel takes the
+    // panel's pre-exposed colour once the pipeline both holds the pass's
+    // shaders and is given enabled settings; it stays the floor's own
+    // black when either is missing, and the frame is untouched when the
+    // settings disable the pass.
+    Pipelines bare = MakePipelines();
+    const auto floorMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{bare.meshShader});
+    // A full-metal white floor with a flat normal map: its F0 is the base
+    // colour, white, so the Fresnel reflectance is 1 at any angle and the
+    // stored normal is exact.
+    floorMaterial->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    floorMaterial->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    floorMaterial->SetOcclusionTexture(SolidTexture({255, 255, 255, 255}));
+    floorMaterial->SetMetallic(1.0F);
+    floorMaterial->SetRoughness(0.2F);  // below the band's start: full weight
+    Mesh floorMesh(gsl_lite::not_null{floorMaterial},
+                   Asset("models/cube2x2x2.obj").string());
+
+    const auto panelMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{bare.meshShader});
+    panelMaterial->SetEmissiveTexture(SolidTexture({255, 255, 255, 255}));
+    panelMaterial->SetEmissiveColor({0.25F, 0.5F, 1.0F});
+    Mesh panelMesh(gsl_lite::not_null{panelMaterial},
+                   Asset("models/cube2x2x2.obj").string());
+
+    RenderQueue queue;
+    // The floor's top face sits at y = -1 (the 2x2x2 cube scaled 4 at
+    // y = -5); the panel hangs at z = -4, its front face at z = -3.9.
+    queue.SubmitOpaqueMesh(
+        floorMesh,
+        Transform{.position = {0.0F, -5.0F, -4.0F}, .scale = glm::vec3(4.0F)},
+        floorMaterial);
+    queue.SubmitOpaqueMesh(
+        panelMesh,
+        Transform{.position = {0.0F, 0.8F, -4.0F},
+                  .scale = glm::vec3(1.0F, 0.8F, 0.1F)},
+        panelMaterial);
+
+    Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    // An EV100 of 1 halves the light: the emissive and the fold both
+    // pre-expose by the camera, and the expected colour below carries it.
+    camera.SetExposure(Exposure(1.0F));
+    const SceneView view{.camera = camera, .queue = queue};
+    // The pixel whose reflection ray meets the panel: the camera ray
+    // through it meets the floor (y = -1) at z ≈ -1.83, and reflecting
+    // about the floor's up normal sends it to the panel's front face.
+    const std::size_t floorPixel =
+        (static_cast<std::size_t>(3) * kSize + 64) * 4;
+    const auto render = [&](Pipelines& pipelines) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+        glClear(GL_COLOR_BUFFER_BIT);
+        pipelines.deferred->Render(view, *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize,
+                                kSize);
+    };
+
+    // The settings ask for reflections, but the pipeline was built without
+    // either shader: there is no pass to fold, and the floor's pixel keeps
+    // its own black.
+    bare.deferred->SetScreenSpaceReflections(
+        ScreenSpaceReflectionSettings{.enabled = true, .stepScale = 4.0F});
+    const auto unwired = render(bare);
+    EXPECT_NEAR(unwired[floorPixel], 0.0F, 1e-3F);
+
+    // The shaders are there but the settings disable the pass: the frame
+    // is the one without any reflections, texel for texel.
+    Pipelines muted = MakePipelines(/*withScreenSpaceReflections=*/true);
+    muted.deferred->SetScreenSpaceReflections(
+        ScreenSpaceReflectionSettings{.enabled = false});
+    EXPECT_EQ(render(muted), unwired);
+
+    // Both wired: the pixel takes the panel's colour, pre-exposed — the
+    // reflectance is 1 and the hit is near, central and unoccluded, so
+    // every fade carries full weight.
+    Pipelines wired = MakePipelines(/*withScreenSpaceReflections=*/true);
+    wired.deferred->SetScreenSpaceReflections(
+        ScreenSpaceReflectionSettings{.enabled = true, .stepScale = 4.0F});
+    const auto folded = render(wired);
+    EXPECT_NEAR(folded[floorPixel], 0.125F, 0.02F);
+    EXPECT_NEAR(folded[floorPixel + 1], 0.25F, 0.02F);
+    EXPECT_NEAR(folded[floorPixel + 2], 0.5F, 0.02F);
+    EXPECT_GT(folded[floorPixel + 2], 3.0F * folded[floorPixel]);
 }

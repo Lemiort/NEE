@@ -48,6 +48,11 @@ public:
 
     GLuint GetTexture(unsigned num);
 
+    // The frame's size in pixels: what a pass sampling the G-buffer's
+    // textures needs for its viewport and step sizes.
+    [[nodiscard]] GLsizei GetWidth() const { return m_width; }
+    [[nodiscard]] GLsizei GetHeight() const { return m_height; }
+
     [[nodiscard]] GLuint GetDepthTexture() const;
     // The light accumulation target, in half floats so light can pass 1.
     [[nodiscard]] GLuint GetLightTexture() const;
