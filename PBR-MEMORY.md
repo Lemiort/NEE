@@ -5,8 +5,9 @@
 > `docs/pbr-plan.md`. This file is the working handoff — **step 5 is in
 > progress**; read it top to bottom before touching anything.
 
-_Last updated: 17 December 2026 (shadows subtask 7 complete on disk — the
-shadows initiative is done; step 5 engine change committed 14 December)._
+_Last updated: 18 December 2026 (cascaded shadows implemented on branch
+`engine-cascaded-shadows`; the shadows initiative is done; step 5 engine
+change committed 14 December)._
 
 ## Project
 
@@ -387,3 +388,34 @@ Gotchas found while building it:
   vectors; name the vector first, then assign its span.
 - A material's constant emissive term dilutes red-channel shadow ratios:
   check shadow darkening on a channel the emissive does not touch.
+
+## Cascaded shadows — state (18 December 2026)
+
+> The directional light's shadow splits into four cascades of the camera's
+> depth range (plan: `docs/cascaded-shadows-plan.md`). **All six subtasks
+> are committed on branch `engine-cascaded-shadows` — `e0fc903` (matrix
+> math), `46eb979` (per-cascade maps), `80711e4` (deferred sampling),
+> `3cf1968` (forward cascades), `7601203` (English shader comments),
+> `92d4267` (snap verification) — stacked on the plan commit `9863a4a`
+> (PR #85); 185/185 tests pass.** The branch is local, not pushed yet.
+
+As built (details in the plan's as-built section):
+
+- `DirectionalShadowCascadeMatrices(light, camera, resolution)` fits each
+  cascade's ortho box to its frustum slice and snaps the edges outward
+  onto the texel grid anchored at the light-space origin, so a static
+  world point keeps its texel while the camera moves. The single-map path
+  keeps `kShadowFitRadius` for its own tests.
+- `ShadowPass` renders four maps per casting directional light;
+  `DirectionalShadow` carries the arrays and the accessors take the
+  cascade index. `shadow.glsl` gained `ShadowCascadeSelection` and
+  `kShadowCascadeFadeFraction 0.15`; both pipelines upload
+  `shadowSplits` and a `cameraForward` uniform for the view depth.
+- Forward directional layers are `[i * 4, i * 4 + 4)`;
+  `ShadowArrayDepth()` is 22 (8 + 2 + 12); `forwardDirLightVP` is
+  `[2 × 4]`.
+- Subtask 5 pinned the snap with two CPU tests (orbit poses, translation
+  steps; tolerance 5e-2 texel against a measured 0.014-texel round-trip
+  noise floor; removing the snap fails them decisively). The fade band stays at
+  0.15 and the bias stays global — both wait for a human eyeball pass on
+  the running demo.
