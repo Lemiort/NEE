@@ -397,7 +397,8 @@ Gotchas found while building it:
 > math), `46eb979` (per-cascade maps), `80711e4` (deferred sampling),
 > `3cf1968` (forward cascades), `7601203` (English shader comments),
 > `92d4267` (snap verification) — stacked on the plan commit `9863a4a`
-> (PR #85); 185/185 tests pass.** The branch is local, not pushed yet.
+> (PR #85, merged 18 December); 185/185 tests pass.** The branch is pushed
+> as draft PR #86 against `master`.
 
 As built (details in the plan's as-built section):
 
