@@ -26,6 +26,32 @@ inline constexpr float kShadowNearClip = 0.05F;
     const DirectionalLight& light, const Camera& camera,
     float fitRadius = kShadowFitRadius);
 
+// A directional light's shadow splits into this many cascades, each fitted
+// to its slice of the camera's depth range.
+inline constexpr std::size_t kDirectionalShadowCascades = 4;
+
+// The cascade boundaries as fractions of the camera's view depth range:
+// the splits at 0 / 0.03 / 0.1 / 0.3 / 1 of near..far put most texels near
+// the camera.
+inline constexpr std::array<float, kDirectionalShadowCascades + 1>
+    kShadowSplitRatios{0.0F, 0.03F, 0.1F, 0.3F, 1.0F};
+
+// The cross-fade band fraction around an internal cascade boundary; mirrors
+// shadow.glsl's kShadowCascadeFadeFraction so the fitted boxes cover every
+// view depth the shader samples.
+inline constexpr float kShadowCascadeFadeFraction = 0.15F;
+
+// The cascades' view-projections: cascade `i`'s orthographic box fits the
+// camera frustum's slice between split depths `i` and `i + 1`, widened by
+// the cross-fade bands the shader blends over at the bounding splits, its
+// edges snapped outward onto the map's texel grid (`resolution` texels per
+// unsnapped edge) so shadows do not shimmer. No world-radius clamp - the
+// cascades cover the camera's whole depth range. A zero direction yields
+// identities.
+[[nodiscard]] std::array<glm::mat4, kDirectionalShadowCascades>
+DirectionalShadowCascadeMatrices(const DirectionalLight& light,
+                                 const Camera& camera, int resolution);
+
 // Perspective view-projection of a spot light's view: the outer cone as the
 // field of view, the cone's range as the far plane, aspect one. A light
 // without a direction yields the identity.
@@ -38,5 +64,16 @@ inline constexpr std::size_t kCubeFaceCount = 6;
 // 90-degree perspective per face; the +-Y faces look along +-Z for up.
 [[nodiscard]] std::array<glm::mat4, kCubeFaceCount> PointLightCubeMatrices(
     const glm::vec3& position, float nearZ, float farZ);
+
+// An array of identity clip matrices. Value-initialization fills zeros,
+// not identities, hence the loop.
+template <std::size_t Count>
+[[nodiscard]] std::array<glm::mat4, Count> IdentityMatrices() {
+    std::array<glm::mat4, Count> matrices{};
+    for (glm::mat4& matrix : matrices) {
+        matrix = glm::mat4{1.0F};
+    }
+    return matrices;
+}
 
 #endif  // LIGHT_SHADOW_MATRICES_HPP_INCLUDED

@@ -20,13 +20,14 @@ class SceneView;
 class Shader;
 
 // One light's shadow data, bundled for the per-light passes that already
-// hold the light: its depth texture (0 until the light has cast) and the
-// world-to-light clip matrix that projects the scene into it (identity
-// until it has cast). The point light's six face matrices run +X, -X, +Y,
-// -Y, +Z, -Z.
+// hold the light: its depth textures (0 until the light has cast) and the
+// world-to-light clip matrices that project the scene into them (identity
+// until it has cast). The directional light's arrays run its cascades,
+// nearest first; the point light's six face matrices run +X, -X, +Y, -Y,
+// +Z, -Z.
 struct DirectionalShadow {
-    GLuint map{0};
-    glm::mat4 matrix{1.0F};
+    std::array<GLuint, kDirectionalShadowCascades> maps{};
+    std::array<glm::mat4, kDirectionalShadowCascades> matrices{};
 };
 struct SpotShadow {
     GLuint map{0};
@@ -38,11 +39,11 @@ struct PointShadow {
 };
 
 // Renders the opaque scene's depth once per shadow-casting light into a
-// depth-only map the light's later pass samples. Owns one map per light,
-// keyed by the light's index within its kind: a 2D map for directional and
-// spot lights, a cube map for point lights. A light that stops casting
-// leaves its last map and matrices in place. Construct while an OpenGL
-// context is current.
+// depth-only map the light's later pass samples. Owns its maps per light,
+// keyed by the light's index within its kind: a 2D map per cascade for
+// directional lights, one 2D map for spot lights, a cube map for point
+// lights. A light that stops casting leaves its last maps and matrices in
+// place. Construct while an OpenGL context is current.
 class ShadowPass {
 public:
     // Edge length in texels of every 2D map; cube maps keep their own face
@@ -58,13 +59,16 @@ public:
     // color, positive intensity and a usable aim.
     void Render(const SceneView& scene);
 
-    // Light `index`'s depth texture, 0 until that light has cast.
-    [[nodiscard]] GLuint GetDirectionalMap(std::size_t index) const noexcept;
+    // Light `index`'s cascade `cascade` depth texture, 0 until that light
+    // has cast.
+    [[nodiscard]] GLuint GetDirectionalMap(std::size_t index,
+                                           std::size_t cascade) const noexcept;
     [[nodiscard]] GLuint GetSpotMap(std::size_t index) const noexcept;
     [[nodiscard]] GLuint GetPointCubeMap(std::size_t index) const noexcept;
-    // Light `index`'s world-to-light clip matrices, identity until it has
-    // cast.
-    [[nodiscard]] glm::mat4 GetDirectionalMatrix(std::size_t index) const noexcept;
+    // Light `index`'s cascade `cascade` world-to-light clip matrix,
+    // identity until it has cast.
+    [[nodiscard]] glm::mat4 GetDirectionalMatrix(std::size_t index,
+                                                 std::size_t cascade) const noexcept;
     [[nodiscard]] glm::mat4 GetSpotMatrix(std::size_t index) const noexcept;
     [[nodiscard]] std::array<glm::mat4, kCubeFaceCount> GetPointCubeMatrices(
         std::size_t index) const noexcept;
@@ -94,9 +98,13 @@ private:
     std::unique_ptr<Shader> shader_;
     MeshShaderBindings bindings_{};
     MeshInstanceRenderer instanceRenderer_;
-    std::vector<std::unique_ptr<ShadowMapFBO>> directionalMaps_;
-    // Each map's world-to-light matrix(es), keyed like the maps.
-    std::vector<glm::mat4> directionalMatrices_;
+    // Per light, one map per cascade, keyed like the matrices below.
+    std::vector<std::array<std::unique_ptr<ShadowMapFBO>,
+                           kDirectionalShadowCascades>>
+        directionalMaps_;
+    // Each map's world-to-light matrix per cascade, keyed like the maps.
+    std::vector<std::array<glm::mat4, kDirectionalShadowCascades>>
+        directionalMatrices_;
     std::vector<std::unique_ptr<ShadowMapFBO>> spotMaps_;
     std::vector<glm::mat4> spotMatrices_;
     std::vector<std::unique_ptr<CubeShadowMapFBO>> pointCubeMaps_;

@@ -40,7 +40,9 @@ Goal: shadow-casting for scene lights with a per-light on/off switch.
    (inheritance hazard above), `PointLight` leaves it off.
 2. **One shadow map per shadow-casting light**, rendered per frame from the
    light's viewpoint (no cascade/stabilization scheme in v1; the directional
-   map is refit around the camera each frame).
+   map is refit around the camera each frame). The directional light has
+   since moved to a cascade scheme — `docs/cascaded-shadows-plan.md` —
+   while spot and point stayed single-map.
    - Directional: orthographic light camera, fitted to the camera frustum
      clipped to a configurable world radius (~50 m default).
    - Spot: perspective light camera, fov = outer cone angle, far = light
@@ -91,7 +93,7 @@ Goal: shadow-casting for scene lights with a per-light on/off switch.
    `(GL_DEPTH_COMPONENT, GL_FLOAT)` fails on NVIDIA 621.47; layers
    initialize through per-layer `glTextureSubImage3D` uploads of
    `0xFFFFFF` (depth 1.0).
-8. Comments follow local style: English in C++, Russian in shaders.
+8. Comments follow local style: English in C++ and in shaders.
 
 ## Subtasks (sequential; each must build clean and pass ctest)
 

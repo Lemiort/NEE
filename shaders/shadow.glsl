@@ -17,6 +17,55 @@ const float kShadowSlopeBias = 0.001;
 // PCF radius in texels: a 3x3 window around the fragment.
 const float kShadowPcfRadius = 1.0;
 
+// The directional shadow splits into this many cascades; the includer
+// defines kShadowCascadeCount for its layout (the default is the
+// engine's four, LightShadowMatrices.hpp).
+#ifndef kShadowCascadeCount
+#define kShadowCascadeCount 4
+#endif
+
+// The cross-fade band around an internal cascade boundary: this fraction
+// of each neighbouring cascade's span, the weight ramping 0 to 1 across
+// the band toward the higher cascade.
+#ifndef kShadowCascadeFadeFraction
+#define kShadowCascadeFadeFraction 0.15
+#endif
+
+// Which cascades a view depth samples and how the pair mixes. `splits`
+// are the kShadowCascadeCount + 1 ordered boundary depths (distance
+// along the camera's forward axis); the fragment's own cascade is the
+// last one whose split is at or below the depth. Around each internal
+// boundary a fade band - kShadowCascadeFadeFraction of each neighbouring
+// span wide - samples the pair straddling it instead, the weight ramping
+// 0 to 1 across the band toward the higher cascade; outside every band
+// low and high are the fragment's own cascade and the weight is unused.
+void ShadowCascadeSelection(float viewDepth,
+                            const float splits[kShadowCascadeCount + 1],
+                            out int low, out int high, out float weight) {
+    int home = 0;
+    for (int i = 1; i < kShadowCascadeCount; ++i) {
+        if (viewDepth >= splits[i])
+            home = i;
+    }
+    for (int j = 1; j < kShadowCascadeCount; ++j) {
+        const float lowSpan = splits[j] - splits[j - 1];
+        const float highSpan = splits[j + 1] - splits[j];
+        const float bandLow =
+            splits[j] - kShadowCascadeFadeFraction * lowSpan;
+        const float bandHigh =
+            splits[j] + kShadowCascadeFadeFraction * highSpan;
+        if (viewDepth >= bandLow && viewDepth <= bandHigh) {
+            low = j - 1;
+            high = j;
+            weight = (viewDepth - bandLow) / (bandHigh - bandLow);
+            return;
+        }
+    }
+    low = home;
+    high = home;
+    weight = 0.0;
+}
+
 // Dominant-axis face pick - the same rule hardware cube face selection
 // uses (spec Table 8.19). Indices follow the cube map's face order
 // (+X, -X, +Y, -Y, +Z, -Z), matching the render matrices. faceAim is the

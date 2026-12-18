@@ -19,14 +19,6 @@ bool EmitsLight(const Light& light) {
     return light.GetColor() != glm::vec3(0.0F);
 }
 
-// Value-initialization fills zeros, not identities, hence the loop.
-std::array<glm::mat4, kCubeFaceCount> IdentityCubeMatrices() {
-    std::array<glm::mat4, kCubeFaceCount> matrices{};
-    for (glm::mat4& matrix : matrices) {
-        matrix = glm::mat4{1.0F};
-    }
-    return matrices;
-}
 }  // namespace
 
 ShadowPass::ShadowPass(GLsizei resolution) : resolution_(resolution) {
@@ -53,17 +45,23 @@ void ShadowPass::Render(const SceneView& scene) {
         if (directionalMaps_.size() <= index) {
             directionalMaps_.resize(index + 1);
         }
-        if (directionalMaps_[index] == nullptr) {
-            directionalMaps_[index] =
-                std::make_unique<ShadowMapFBO>(resolution_);
+        for (std::unique_ptr<ShadowMapFBO>& map : directionalMaps_[index]) {
+            if (map == nullptr) {
+                map = std::make_unique<ShadowMapFBO>(resolution_);
+            }
         }
         if (directionalMatrices_.size() <= index) {
-            directionalMatrices_.resize(index + 1, glm::mat4{1.0F});
+            directionalMatrices_.resize(
+                index + 1, IdentityMatrices<kDirectionalShadowCascades>());
         }
-        const glm::mat4 matrix =
-            DirectionalLightShadowMatrix(light, scene.camera);
-        directionalMatrices_[index] = matrix;
-        RenderDepth(scene, matrix, *directionalMaps_[index]);
+        const std::array<glm::mat4, kDirectionalShadowCascades> matrices =
+            DirectionalShadowCascadeMatrices(light, scene.camera, resolution_);
+        directionalMatrices_[index] = matrices;
+        for (std::size_t cascade = 0;
+             cascade < kDirectionalShadowCascades; ++cascade) {
+            RenderDepth(scene, matrices[cascade],
+                        *directionalMaps_[index][cascade]);
+        }
     }
     for (std::size_t index = 0; index < scene.spotLights.size(); ++index) {
         const SpotLight& light = scene.spotLights[index];
@@ -100,7 +98,8 @@ void ShadowPass::Render(const SceneView& scene) {
             pointCubeMaps_[index] = std::make_unique<CubeShadowMapFBO>();
         }
         if (pointMatrices_.size() <= index) {
-            pointMatrices_.resize(index + 1, IdentityCubeMatrices());
+            pointMatrices_.resize(
+                index + 1, IdentityMatrices<kCubeFaceCount>());
         }
         const std::array<glm::mat4, kCubeFaceCount> matrices =
             PointLightCubeMatrices(light.GetPosition(), kShadowNearClip,
@@ -113,9 +112,12 @@ void ShadowPass::Render(const SceneView& scene) {
     }
 }
 
-GLuint ShadowPass::GetDirectionalMap(std::size_t index) const noexcept {
-    return index < directionalMaps_.size() && directionalMaps_[index] != nullptr
-               ? directionalMaps_[index]->GetTexture()
+GLuint ShadowPass::GetDirectionalMap(std::size_t index,
+                                     std::size_t cascade) const noexcept {
+    return index < directionalMaps_.size() &&
+                   cascade < kDirectionalShadowCascades &&
+                   directionalMaps_[index][cascade] != nullptr
+               ? directionalMaps_[index][cascade]->GetTexture()
                : 0;
 }
 
@@ -131,9 +133,12 @@ GLuint ShadowPass::GetPointCubeMap(std::size_t index) const noexcept {
                : 0;
 }
 
-glm::mat4 ShadowPass::GetDirectionalMatrix(std::size_t index) const noexcept {
-    return index < directionalMatrices_.size() ? directionalMatrices_[index]
-                                               : glm::mat4{1.0F};
+glm::mat4 ShadowPass::GetDirectionalMatrix(std::size_t index,
+                                           std::size_t cascade) const noexcept {
+    return index < directionalMatrices_.size() &&
+                   cascade < kDirectionalShadowCascades
+               ? directionalMatrices_[index][cascade]
+               : glm::mat4{1.0F};
 }
 
 glm::mat4 ShadowPass::GetSpotMatrix(std::size_t index) const noexcept {
@@ -144,14 +149,17 @@ glm::mat4 ShadowPass::GetSpotMatrix(std::size_t index) const noexcept {
 std::array<glm::mat4, kCubeFaceCount> ShadowPass::GetPointCubeMatrices(
     std::size_t index) const noexcept {
     return index < pointMatrices_.size() ? pointMatrices_[index]
-                                         : IdentityCubeMatrices();
+                                         : IdentityMatrices<kCubeFaceCount>();
 }
 
 DirectionalShadow ShadowPass::GetDirectionalShadow(
     std::size_t index) const noexcept {
     DirectionalShadow shadow;
-    shadow.map = GetDirectionalMap(index);
-    shadow.matrix = GetDirectionalMatrix(index);
+    for (std::size_t cascade = 0; cascade < kDirectionalShadowCascades;
+         ++cascade) {
+        shadow.maps[cascade] = GetDirectionalMap(index, cascade);
+        shadow.matrices[cascade] = GetDirectionalMatrix(index, cascade);
+    }
     return shadow;
 }
 
@@ -194,6 +202,13 @@ void ShadowPass::RenderDepthScene(const SceneView& scene,
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     glDisable(GL_STENCIL_TEST);
+    // The map's contents depend on the culling state: geometry straddling
+    // the light's near plane loses its light-facing faces to the clip, and
+    // unculled back faces then rasterize in their place at depths closer
+    // to the light, shadowing pixels they should not reach. The pass sets
+    // the state it needs instead of inheriting whatever ran before it.
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
     glClear(GL_DEPTH_BUFFER_BIT);
 
     shader_->Use();

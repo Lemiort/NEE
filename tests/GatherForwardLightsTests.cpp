@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <limits>
 #include <glm/geometric.hpp>
 #include <span>
 #include <string>
@@ -11,6 +12,7 @@
 #include "ForwardLightBuffer.hpp"
 #include "ForwardPipeline.hpp"
 #include "Light.hpp"
+#include "LightShadowMatrices.hpp"
 #include "PhotometricUnits.hpp"
 #include "Shader.hpp"
 #include "SpotLightCone.hpp"
@@ -51,6 +53,15 @@ int ShaderDefine(const std::string& source, std::string_view name) {
     const std::size_t start = source.find(marker);
     if (start == std::string::npos) return -1;
     return std::stoi(source.substr(start + marker.size()));
+}
+
+// The float a shader's `#define name value` line carries, NaN if absent.
+float ShaderFloatDefine(const std::string& source, std::string_view name) {
+    const std::string marker = "#define " + std::string(name) + " ";
+    const std::size_t start = source.find(marker);
+    if (start == std::string::npos)
+        return std::numeric_limits<float>::quiet_NaN();
+    return std::stof(source.substr(start + marker.size()));
 }
 
 }  // namespace
@@ -177,12 +188,17 @@ TEST(GatherForwardLights, DirectionalShadowsFollowTheDeferredToggleAndMapRule) {
     const std::vector<ForwardLightData> lights =
         GatherForwardLights(directional, kNoPoint, kNoSpot, shadows);
     ASSERT_EQ(lights.size(), 3U);
-    // Toggle on, map present: shadowed, layer base = source index, no faces.
+    // Toggle on, map present: shadowed, layer base = the light's first
+    // cascade (source index * the cascade count), no faces.
     EXPECT_EQ(lights[0].shadowInfo, glm::vec4(1.0F, 0.0F, 0.0F, 0.0F));
     // Toggle off: unshadowed, layout fields still follow the index.
-    EXPECT_EQ(lights[1].shadowInfo, glm::vec4(0.0F, 1.0F, 1.0F, 0.0F));
+    EXPECT_EQ(lights[1].shadowInfo,
+              glm::vec4(0.0F, static_cast<float>(kDirectionalShadowCascades),
+                        1.0F, 0.0F));
     // Map absent: unshadowed.
-    EXPECT_EQ(lights[2].shadowInfo, glm::vec4(0.0F, 2.0F, 2.0F, 0.0F));
+    EXPECT_EQ(lights[2].shadowInfo,
+              glm::vec4(0.0F, 2.0F * static_cast<float>(kDirectionalShadowCascades),
+                        2.0F, 0.0F));
 }
 
 TEST(GatherForwardLights, SpotShadowsStartAfterTheDirectionalSlots) {
@@ -197,9 +213,13 @@ TEST(GatherForwardLights, SpotShadowsStartAfterTheDirectionalSlots) {
     const std::vector<ForwardLightData> lights =
         GatherForwardLights(kNoDirectional, kNoPoint, spot, shadows);
     ASSERT_EQ(lights.size(), 2U);
-    // Layer base = directionalSlots + source index; spots take no face base.
-    EXPECT_EQ(lights[0].shadowInfo, glm::vec4(1.0F, 2.0F, 0.0F, 0.0F));
-    EXPECT_EQ(lights[1].shadowInfo, glm::vec4(0.0F, 3.0F, 1.0F, 0.0F));
+    // Layer base = the directional block (slots * cascades) + source index;
+    // spots take no face base.
+    const float spotBase =
+        static_cast<float>(2 * kDirectionalShadowCascades);
+    EXPECT_EQ(lights[0].shadowInfo, glm::vec4(1.0F, spotBase, 0.0F, 0.0F));
+    EXPECT_EQ(lights[1].shadowInfo,
+              glm::vec4(0.0F, spotBase + 1.0F, 1.0F, 0.0F));
 }
 
 TEST(GatherForwardLights, PointShadowsTakeSixLayersAndAFaceMatrixBasePerSlot) {
@@ -210,7 +230,8 @@ TEST(GatherForwardLights, PointShadowsTakeSixLayersAndAFaceMatrixBasePerSlot) {
                                400.0_cd));
     point[0].SetShadowsEnabled(true);
     point[1].SetShadowsEnabled(true);
-    // The 2D maps come first, then six layers a slot: dir 1 + spot 2 = 3.
+    // The 2D maps come first, then six layers a slot: the directional
+    // block (1 slot * 4 cascades) + 2 spots = 6.
     ForwardShadowState shadows = Layout(1, 2, 2);
     const std::vector<std::uint8_t> pointMaps{1, 1};
     shadows.pointMaps = pointMaps;
@@ -218,8 +239,11 @@ TEST(GatherForwardLights, PointShadowsTakeSixLayersAndAFaceMatrixBasePerSlot) {
     const std::vector<ForwardLightData> lights =
         GatherForwardLights(kNoDirectional, point, kNoSpot, shadows);
     ASSERT_EQ(lights.size(), 2U);
-    EXPECT_EQ(lights[0].shadowInfo, glm::vec4(1.0F, 3.0F, 0.0F, 0.0F));
-    EXPECT_EQ(lights[1].shadowInfo, glm::vec4(1.0F, 9.0F, 1.0F, 6.0F));
+    const float pointBase =
+        static_cast<float>(kDirectionalShadowCascades + 2);
+    EXPECT_EQ(lights[0].shadowInfo, glm::vec4(1.0F, pointBase, 0.0F, 0.0F));
+    EXPECT_EQ(lights[1].shadowInfo,
+              glm::vec4(1.0F, pointBase + 6.0F, 1.0F, 6.0F));
 }
 
 TEST(GatherForwardLights, LightsPastTheSlotCapLightWithoutShadows) {
@@ -234,8 +258,12 @@ TEST(GatherForwardLights, LightsPastTheSlotCapLightWithoutShadows) {
         GatherForwardLights(directional, kNoPoint, kNoSpot, shadows);
     ASSERT_EQ(lights.size(), 3U);
     EXPECT_EQ(lights[0].shadowInfo, glm::vec4(1.0F, 0.0F, 0.0F, 0.0F));
-    EXPECT_EQ(lights[1].shadowInfo, glm::vec4(1.0F, 1.0F, 1.0F, 0.0F));
-    EXPECT_EQ(lights[2].shadowInfo, glm::vec4(0.0F, 2.0F, 2.0F, 0.0F));
+    EXPECT_EQ(lights[1].shadowInfo,
+              glm::vec4(1.0F, static_cast<float>(kDirectionalShadowCascades),
+                        1.0F, 0.0F));
+    EXPECT_EQ(lights[2].shadowInfo,
+              glm::vec4(0.0F, 2.0F * static_cast<float>(kDirectionalShadowCascades),
+                        2.0F, 0.0F));
 
     // A zero cap shadows nothing, however many maps the pass rendered.
     ForwardShadowState noSlots;
@@ -272,9 +300,10 @@ TEST(GatherForwardLights, ShortMapSpansLeaveTheLightsTheyMissUnshadowed) {
     EXPECT_EQ(lights[1].shadowInfo.z, 1.0F);
 }
 
-// The shader's kForward*ShadowSlots defines and ForwardPipeline's constants
-// state one contract; this test is what keeps them in step.
-TEST(GatherForwardLights, ShaderSlotCapsMatchThePipelineConstants) {
+// The shader's kForward*ShadowSlots and kForwardDirShadowCascades defines
+// and ForwardPipeline's constants state one contract; this test is what
+// keeps them in step.
+TEST(GatherForwardLights, ShaderSlotCapsAndCascadeCountMatchThePipelineConstants) {
     const std::string source = ReadShaderSource("shaders/fragmentShader.fsh");
     EXPECT_EQ(ShaderDefine(source, "kForwardDirShadowSlots"),
               ForwardPipeline::kDirectionalShadowSlots);
@@ -282,4 +311,25 @@ TEST(GatherForwardLights, ShaderSlotCapsMatchThePipelineConstants) {
               ForwardPipeline::kSpotShadowSlots);
     EXPECT_EQ(ShaderDefine(source, "kForwardPointShadowSlots"),
               ForwardPipeline::kPointShadowSlots);
+    EXPECT_EQ(ShaderDefine(source, "kForwardDirShadowCascades"),
+              static_cast<int>(kDirectionalShadowCascades));
+}
+
+// DSDirectionalLight.fsh's cascade count and shadow.glsl's fade band mirror
+// LightShadowMatrices.hpp's constants; this test is what keeps them in step.
+TEST(GatherForwardLights, ShaderFadeBandAndCascadeCountMatchTheEngineConstants) {
+    const std::string deferred =
+        ReadShaderSource("shaders/DSDirectionalLight.fsh");
+    EXPECT_EQ(ShaderDefine(deferred, "kShadowCascadeCount"),
+              static_cast<int>(kDirectionalShadowCascades));
+    const std::string core = ReadShaderSource("shaders/shadow.glsl");
+    EXPECT_FLOAT_EQ(ShaderFloatDefine(core, "kShadowCascadeFadeFraction"),
+                    kShadowCascadeFadeFraction);
+}
+
+// The array's depth follows the layout GatherForwardLights assigns: every
+// directional slot's cascades, then the spot maps, then six layers per
+// point slot - 8 + 2 + 12 = 22 at the engine's caps.
+TEST(GatherForwardLights, ShadowArrayDepthCoversEveryKindLayers) {
+    EXPECT_EQ(ForwardPipeline::ShadowArrayDepth(), 22);
 }

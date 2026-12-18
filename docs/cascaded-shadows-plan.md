@@ -95,11 +95,11 @@ kForwardDirShadowCascades]`; the shader keeps `kForwardDirShadowSlots 2`
    covers different world distances in cascades with different depth
    ranges. Start shared; scale the bias by the cascade's depth range if the
    GPU tests show per-cascade acne or peter-panning.
-9. Comments follow local style: English in C++, Russian in shaders.
+9. Comments follow local style: English in C++ and in shaders.
 
 ## Subtasks (sequential; each must build clean and pass ctest)
 
-- [ ] **1. Cascade matrix math** — `LightShadowMatrices` gains
+- [x] **1. Cascade matrix math** — `LightShadowMatrices` gains
       `kDirectionalShadowCascades`, the split ratios and the frustum-slice fit
       helper; `DirectionalShadowCascadeMatrices(light, camera)` returns
       `std::array<glm::mat4, kDirectionalShadowCascades>` with texel snapping,
@@ -107,28 +107,101 @@ kForwardDirShadowCascades]`; the shader keeps `kForwardDirShadowSlots 2`
       unchanged. CPU tests: every cascade box holds its slice's corners, splits
       stay ordered inside `[near, far]`, snapped translations land on the texel
       grid.
-- [ ] **2. ShadowPass cascade maps** — render `kDirectionalShadowCascades`
+- [x] **2. ShadowPass cascade maps** — render `kDirectionalShadowCascades`
       maps per casting directional light, bundle the arrays in
       `DirectionalShadow`, cascade-index the accessors, point
       `RenderShadowDebug` at cascade 0. The existing GPU shadow tests pass
       unchanged.
-- [ ] **3. Deferred cascade sampling** — the selection helper in
+- [x] **3. Deferred cascade sampling** — the selection helper in
       `shadow.glsl`, `lightVP[kShadowCascadeCount]` plus splits and the
       camera-forward uniform in `DSDirectionalLight.fsh`, wiring in
       `DirectionalLightPass`. New GPU test: an occluder past the old 50 m clamp
       casts; `DirectionalShadowShowsWhatTheCpuReferenceComputes` mirrors the
       cascade math on the CPU.
-- [ ] **4. Forward cascades** — array depth and copy-loop stride,
+- [x] **4. Forward cascades** — array depth and copy-loop stride,
       `ForwardShadowState` layout and `GatherForwardLights` layer bases,
       `forwardDirLightVP` `[2 × 4]`, `LightShadow()` selection and cross-fade.
       CPU tests: layer bases, array depth, define consistency
       (`kForwardDirShadowSlots`, `kForwardDirShadowCascades`). GPU tests:
       darkening and forward/deferred parity within 1.5%.
-- [ ] **5. Shimmer and blend tuning** — texel snapping verified on a camera
+- [x] **5. Shimmer and blend tuning** — texel snapping verified on a camera
       orbit, boundary band width tuned, per-cascade bias if artifacts appear;
       full ctest green.
-- [ ] **6. Docs** — as-built notes into this plan, a pointer from
+- [x] **6. Docs** — as-built notes into this plan, a pointer from
       `docs/shadows-plan.md` decision 2 to the cascade scheme.
+
+## As built (branch `engine-cascaded-shadows`, 18 December 2026)
+
+Subtasks 1–5 landed as `e0fc903`, `46eb979`, `80711e4`, `3cf1968` and
+`92d4267`, stacked on the plan commit `9863a4a` (with the
+shader-comment convention commit `7601203` between). The facts the code
+now holds:
+
+- `LightShadowMatrices` gained `kDirectionalShadowCascades` (4),
+  `kShadowSplitRatios {0, 0.03, 0.1, 0.3, 1}` and
+  `DirectionalShadowCascadeMatrices(light, camera, resolution)`:
+  `FitFrustumSlice` fits each cascade's orthographic box to its slice's
+  frustum corners, and `SnapAxisToTexelGrid` snaps in absolute
+  light-space coordinates — the grid's zero sits at the light-space
+  origin, the low edge falls to its grid line and the high edge rises to
+  its, so the box keeps holding the slice — with the texel size the
+  unsnapped span implies. `DirectionalLightShadowMatrix` delegates to the
+  same slice helper, unchanged; `kShadowFitRadius` and `kShadowNearClip`
+  stay on the single-map path.
+- Each cascade's box reaches sun-side past its slice: an occluder always
+  sits between its receiver and the sun, so it can lie behind the camera,
+  outside every frustum corner, and a corner-fitted box drops it there —
+  the receiver samples an empty texel and the shadow vanishes, most
+  visibly when the camera nears the ground. The box therefore extends
+  toward the sun by the slice's own light-space reach, doubling its depth
+  range; the far edge needs none, no occluder sits beyond its receiver.
+  `EveryCascadeBoxExtendsSunSidePastItsSlice` pins the extension on every
+  cascade and sun direction; `NearTheGroundShadowsKeepTheirOccluders`
+  replays the demo's sphere-and-ground chain at the heights where the
+  symptom appeared. The doubled depth range doubles the world-space size
+  of the global bias constants, so the eyeball pass tunes them against
+  the extended ranges.
+- Fit slices widen to cover the shader's fade bands: a receiver inside a
+  band can lie past the minority cascade's plain slice, where that
+  cascade reports fully lit and the blend dilutes the shadow away. The
+  fit reproduces the band selection (`CascadeFitLowRatio` /
+  `CascadeFitHighRatio`, ±0.15 of the neighbouring spans, clamped to the
+  near/far range); `FadeBandReceiversStayInsideBothStraddlingCascades`
+  samples every internal boundary's band at the demo's pose and fails
+  without the widening. The pipelines keep uploading the plain splits:
+  the shader needs them to compute its own bands.
+- `ShadowPass` renders `kDirectionalShadowCascades` maps per casting
+  directional light; `DirectionalShadow` carries the map and matrix
+  arrays, `GetDirectionalMap`/`GetDirectionalMatrix` take the cascade
+  index (out-of-range guards to 0 / identity) and `GetDirectionalShadow`
+  hands out the bundle. `RenderShadowDebug` shows cascade 0.
+- `shadow.glsl` gained the cores-only `ShadowCascadeSelection` (view
+  depth and splits in; cascade pair and fade weight out) and
+  `kShadowCascadeFadeFraction 0.15`; the includer defines
+  `kShadowCascadeCount` (default 4), the `kShadowCubeMatrixCount`
+  pattern. Both pipelines upload `shadowSplits` — the ratios against the
+  camera's near/far — and a `cameraForward` uniform; view depth is the
+  fragment's offset along that axis.
+- Forward: directional light `i` owns layers `[i * 4, i * 4 + 4)`, spot
+  and point bases shift after the directional block, `ShadowArrayDepth()`
+  totals 8 + 2 + 12 = 22, and `forwardDirLightVP` grows to
+  `[kForwardDirShadowSlots * kForwardDirShadowCascades]`; `LightShadow()`
+  cross-fades the selected pair through `ShadowAtten2DArray`.
+- Snap verification:
+  `EveryCameraPoseSnapsCascadeEdgesOntoTheWorldTexelGrid` (eight orbit
+  and translation poses keep every snapped edge on whole-texel counts of
+  the one world grid) and
+  `TranslatingTheCameraSlidesCascadeEdgesInWholeTexels` (sub-metre camera
+  steps move each edge by whole texels), both in
+  `tests/LightShadowMatrixTests.cpp`. The tolerance is 5e-2 of a texel
+  against a measured 0.014-texel float round-trip noise floor; with the
+  snap removed the tests fail 445/512 and 182/192 checks. The fade band
+  stays at 0.15 and the bias stays global: both wait for a human eyeball
+  pass on the running demo.
+- GPU coverage: `DirectionalShadowReachesPastTheOldFitRadiusClamp` (an
+  occluder past the old 50 m clamp casts), the cascade math mirrored on
+  the CPU in `DirectionalShadowShowsWhatTheCpuReferenceComputes`, and
+  `ForwardAndDeferredAgreeWithEveryShadowKind` at 1.5 % parity.
 
 ## Build / test commands (from AGENTS.md)
 

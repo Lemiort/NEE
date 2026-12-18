@@ -46,7 +46,11 @@ std::vector<ForwardLightData> GatherForwardLights(
     const std::size_t dirSlots = SlotCount(shadows.layout.directionalSlots);
     const std::size_t spotSlots = SlotCount(shadows.layout.spotSlots);
     const std::size_t pointSlots = SlotCount(shadows.layout.pointSlots);
-    const std::size_t pointLayerBase = dirSlots + spotSlots;
+    // A directional light's cascades run contiguously, light i starting at
+    // i * kDirectionalShadowCascades; the spot and point kinds follow the
+    // directional block.
+    const std::size_t spotLayerBase = dirSlots * kDirectionalShadowCascades;
+    const std::size_t pointLayerBase = spotLayerBase + spotSlots;
     for (std::size_t index = 0; index < directionalLights.size(); ++index) {
         const DirectionalLight& light = directionalLights[index];
         const glm::vec3 direction = light.GetDirection();
@@ -62,7 +66,8 @@ std::vector<ForwardLightData> GatherForwardLights(
                  glm::vec4(light.GetColor(), light.GetIlluminance().Get()),
              .shadowInfo =
                  ShadowInfo(light, MapExists(shadows.directionalMaps, index),
-                            index < dirSlots, index, index, 0U)});
+                            index < dirSlots, index,
+                            index * kDirectionalShadowCascades, 0U)});
     }
     for (std::size_t index = 0; index < pointLights.size(); ++index) {
         const PointLight& light = pointLights[index];
@@ -98,7 +103,8 @@ std::vector<ForwardLightData> GatherForwardLights(
              .cone = glm::vec4(cone.innerCos, cone.outerCos, 0.0F, 0.0F),
              .shadowInfo =
                  ShadowInfo(light, MapExists(shadows.spotMaps, index),
-                            index < spotSlots, index, dirSlots + index, 0U)});
+                            index < spotSlots, index, spotLayerBase + index,
+                            0U)});
     }
     return lights;
 }

@@ -12,6 +12,7 @@
 #include "Camera.hpp"
 #include "ForwardLightBuffer.hpp"
 #include "Light.hpp"
+#include "LightShadowMatrices.hpp"
 #include "Mesh.hpp"
 #include "MeshInstanceRenderer.hpp"
 #include "RenderQueue.hpp"
@@ -29,13 +30,25 @@ public:
     // The forward shadow array's per-kind slot caps (docs/shadows-plan.md,
     // subtask 6): unit 3 is the only texture unit that survives Material's
     // per-draw rebinding, so the forward shader folds every casting
-    // light's map into one GL_TEXTURE_2D_ARRAY — directional layers, then
-    // spot, then six per point light. Lights past a cap render unshadowed
-    // (warned once per kind). The shader's kForward*ShadowSlots constants
-    // mirror these.
+    // light's map into one GL_TEXTURE_2D_ARRAY — every directional slot's
+    // cascades, then spot, then six per point light. Lights past a cap
+    // render unshadowed (warned once per kind). The shader's
+    // kForward*ShadowSlots constants mirror these, and
+    // kForwardDirShadowCascades the engine's cascade count.
     static constexpr int kDirectionalShadowSlots = 2;
     static constexpr int kSpotShadowSlots = 2;
     static constexpr int kPointShadowSlots = 2;
+
+    // The array's layer count under the layout GatherForwardLights
+    // assigns: every directional slot's cascades, then the spot maps,
+    // then six layers per point slot.
+    [[nodiscard]] static constexpr GLsizei ShadowArrayDepth() {
+        return static_cast<GLsizei>(
+            kDirectionalShadowSlots *
+                    static_cast<int>(kDirectionalShadowCascades) +
+            kSpotShadowSlots + static_cast<int>(kCubeFaceCount) *
+                                   kPointShadowSlots);
+    }
 
     explicit ForwardPipeline(
         gsl_lite::not_null<std::shared_ptr<Shader>> meshShader);
@@ -79,6 +92,8 @@ private:
     RenderStatistics statistics_;
     GLint cameraViewProjectionUniform_{};
     GLint cameraPositionUniform_{};
+    GLint cameraForwardUniform_{};
+    GLint shadowSplitsUniform_{};
     GLint lightCountUniform_{};
     GLint exposureScaleUniform_{};
     GLint shadowTexSamplerUniform_{};

@@ -19,9 +19,10 @@ struct ForwardLightData {
     glm::vec4 colorIntensity{0.0F};
     // x the cosine of the inner cone, y of the outer cone (spots only).
     glm::vec4 cone{0.0F};
-    // x the shadow flag, y the array layer the light's map starts at, z the
-    // light's index within its kind (ShadowPass's key), w a point light's
-    // face-matrix base (zero for the other kinds).
+    // x the shadow flag, y the array layer the light's shadow data starts
+    // at - a directional light's first cascade - z the light's index within
+    // its kind (ShadowPass's key), w a point light's face-matrix base
+    // (zero for the other kinds).
     glm::vec4 shadowInfo{0.0F};
 };
 static_assert(sizeof(ForwardLightData) == 5 * sizeof(glm::vec4));
