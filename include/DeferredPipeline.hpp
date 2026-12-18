@@ -37,8 +37,7 @@ struct DeferredPipelineResources {
     std::shared_ptr<Shader> shadowDebugShader{};
     // shaders/fullscreen.vsh with shaders/DSScreenSpaceReflections.fsh for
     // the march and shaders/DSAddToLight.fsh for the fold: the screen-space
-    // reflections. The pass needs both; either null leaves the reflections
-    // out.
+    // reflections; the pass needs both.
     std::shared_ptr<Shader> ssrMarchShader{};
     std::shared_ptr<Shader> ssrFoldShader{};
 };
@@ -52,9 +51,6 @@ public:
     // every cascade its own colour, shadows black - on the default
     // framebuffer.
     void RenderShadowDebug(const SceneView& scene);
-    // The screen-space reflections' settings; the pass is inert while
-    // enabled is false, and only exists at all when both of its shaders
-    // were given.
     void SetScreenSpaceReflections(
         const ScreenSpaceReflectionSettings& settings) {
         ssrSettings_ = settings;
@@ -105,7 +101,6 @@ private:
     RenderStatistics statistics_;
     VertexArray fullscreenVertexArray_;
     std::shared_ptr<Shader> shadowDebugShader_;
-    // The reflections pass, null when either of its shaders was absent.
     std::unique_ptr<ScreenSpaceReflections> ssrPass_;
     ScreenSpaceReflectionSettings ssrSettings_;
 };

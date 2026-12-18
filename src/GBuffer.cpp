@@ -93,11 +93,9 @@ bool GBuffer::Resize(GLsizei windowWidth, GLsizei windowHeight) {
     glCreateTextures(GL_TEXTURE_2D, 1, &m_depthTexture);
     glTextureStorage2D(m_depthTexture, 1, GL_DEPTH32F_STENCIL8, windowWidth,
                        windowHeight);
-    // The screen-space reflections pass samples the depth texture: the
-    // default min filter would ask for mipmaps the texture never gets, and an
-    // incomplete texture samples as blank. Depth is compared per texel, so
-    // nearest is the right filter anyway, and clamping keeps the edge texels
-    // from wrapping.
+    // The texture never gets mipmaps, which the default min filter would
+    // sample as incomplete. Depth is compared per texel, so nearest fits,
+    // and clamping keeps the edge texels from wrapping.
     glTextureParameteri(m_depthTexture, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTextureParameteri(m_depthTexture, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTextureParameteri(m_depthTexture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);

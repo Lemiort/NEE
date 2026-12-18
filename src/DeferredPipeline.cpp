@@ -106,8 +106,6 @@ DeferredPipeline::DeferredPipeline(DeferredPipelineResources resources)
       spotLightVolume_(gsl_lite::not_null{spotLightMaterial_},
                        "models/cone.obj"),
       shadowDebugShader_(std::move(resources.shadowDebugShader)) {
-    // The pass needs both shaders; either absent leaves the frame as it
-    // was.
     if (resources.ssrMarchShader != nullptr &&
         resources.ssrFoldShader != nullptr) {
         ssrPass_ = std::make_unique<ScreenSpaceReflections>(
@@ -173,19 +171,14 @@ void DeferredPipeline::Render(const SceneView& scene,
                                  shadowPass_.GetDirectionalShadow(index));
         }
     }
-    // The screen-space reflections fold onto the light target after the
-    // last light pass and before the sky, so the sky still overwrites its
-    // own pixels (decision 3 of docs/screen-space-reflections-plan.md).
-    // The pass is inert while the settings disable it, and only exists at
-    // all when both of its shaders were given.
+    // After the last light pass and before the sky, so the sky still
+    // overwrites its own pixels (decision 3 of the plan).
     if (ssrPass_ != nullptr && ssrSettings_.enabled) {
-        // The march falls back to the sky the pipeline is about to draw.
         ssrPass_->SetSky(postProcess_->GetSky());
         ssrPass_->Render(*gBuffer_, scene.camera, gBuffer_->GetWidth(),
                          gBuffer_->GetHeight(), ssrSettings_);
-        // The pass drew into framebuffers of its own and left cull face
-        // off; the sky and what follow draw on the G-buffer at the
-        // camera-sized viewport, as the light passes left it.
+        // The pass drew into framebuffers of its own with cull face off;
+        // the sky and what follow need the G-buffer at the camera's size.
         gBuffer_->BindForWriting();
         glViewport(0, 0, scene.camera.GetWidth(), scene.camera.GetHeight());
         glEnable(GL_CULL_FACE);

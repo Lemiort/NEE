@@ -789,14 +789,10 @@ int Application::InitScene(GLFWwindow& window) {
                       .rotationDegrees = glm::vec3(0.0F),
                       .scale = glm::vec3(0.05F)},
             mainMaterial, RenderLayer::Transparent, 0.45F, true);
-        // The screen-space reflections showcase: a polished steel platform
-        // past the sphere grid, under three coloured emissive lightboxes
-        // whose mirrors in the floor are the demo's proof of the pass
-        // (decision 9 of docs/screen-space-reflections-plan.md). The
-        // platform's roughness sits at the reflections' full-weight end of
-        // the band, and the panels stay low: the demo camera watches from
-        // between the ground and the sphere canopy, where only low panels
-        // mirror back onto the near platform.
+        // The reflections showcase: a polished steel platform mirroring
+        // three coloured emissive panels (decision 9 of the plan). The
+        // panels stay low: from the demo camera, between the ground and
+        // the sphere canopy, only low panels mirror onto the near platform.
         const auto platform =
             MakePlainMaterial(meshShader, white, flat,
                               {0.32F, 0.34F, 0.38F, 1.0F}, 1.0F, 0.15F);
@@ -805,10 +801,9 @@ int Application::InitScene(GLFWwindow& window) {
             Transform{.position = glm::vec3(0.0F, -3.2F, -10.5F),
                       .scale = glm::vec3(5.0F, 0.25F, 4.0F)},
             platform);
-        // The panels outshine the sky the platform mirrors from the demo's
-        // viewpoint, so the reflections stay legible against it: nits above
-        // the glow spheres' register, three colours so the reflection is not
-        // one smear.
+        // The panels outshine the sky the platform mirrors, so the
+        // reflections stay legible against it; three colours so the
+        // reflection is not one smear.
         const std::array panelColours{
             glm::vec3{4500.0F, 18000.0F, 27000.0F},  // cyan
             glm::vec3{27000.0F, 12000.0F, 1800.0F},  // amber
@@ -906,8 +901,6 @@ int Application::InitScene(GLFWwindow& window) {
             .shadowDebugShader = CreateShader(
                 {{"shaders/fullscreen.vsh", ShaderType::Vertex},
                  {"shaders/shadowDebug.fsh", ShaderType::Fragment}}),
-            // The screen-space reflections' march and fold, both over the
-            // shared fullscreen pass.
             .ssrMarchShader = CreateShader(
                 {{"shaders/fullscreen.vsh", ShaderType::Vertex},
                  {"shaders/DSScreenSpaceReflections.fsh",
@@ -915,12 +908,9 @@ int Application::InitScene(GLFWwindow& window) {
             .ssrFoldShader = CreateShader(
                 {{"shaders/fullscreen.vsh", ShaderType::Vertex},
                  {"shaders/DSAddToLight.fsh", ShaderType::Fragment}})});
-    // The demo opts into the reflections for its glossy-floor showcase
-    // (decision 9 of the plan); the defaults' roughness band gives the
-    // platform's polish full reflection weight. The march budget is the
-    // showcase's: a screen-constant step is millimetre-small across the
-    // dozen metres to the panels, so the step and the step count are raised
-    // until the march can actually reach them.
+    // The march budget is the showcase's: a screen-constant step is
+    // millimetre-small across the dozen metres to the panels, so the step
+    // and the step count are raised until the march can reach them.
     deferredPipeline->SetScreenSpaceReflections(
         ScreenSpaceReflectionSettings{.enabled = true,
                                       .maxSteps = 128,

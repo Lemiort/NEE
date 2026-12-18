@@ -48,8 +48,6 @@ public:
 
     GLuint GetTexture(unsigned num);
 
-    // The frame's size in pixels: what a pass sampling the G-buffer's
-    // textures needs for its viewport and step sizes.
     [[nodiscard]] GLsizei GetWidth() const { return m_width; }
     [[nodiscard]] GLsizei GetHeight() const { return m_height; }
 

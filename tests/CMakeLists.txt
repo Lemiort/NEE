@@ -27,9 +27,8 @@ gtest_discover_tests(sky_tests)
 nee_add_test(pbr_tests PbrTests.cpp)
 gtest_discover_tests(pbr_tests)
 
-# Pure maths (screen-space reflections' march maths); the pass header drags
-# the Camera and GBuffer objects in, so glfw links as in the other maths
-# suites. No GL context: only the free functions run.
+# The pass header drags Camera and GBuffer in, so glfw links as in the
+# other maths suites; no GL context: only the free functions run.
 nee_add_test(screen_space_reflections_tests ScreenSpaceReflectionsTests.cpp)
 target_link_libraries(screen_space_reflections_tests PRIVATE glfw)
 gtest_discover_tests(screen_space_reflections_tests)

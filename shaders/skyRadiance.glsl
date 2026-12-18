@@ -202,7 +202,7 @@ float Disc(vec3 ray, vec3 direction, float cosRadius)
 // says whether the ray hits the planet.
 vec3 SkyRadiance(vec3 ray, out vec3 seen, out bool belowHorizon)
 {
-    seen = vec3(1.0);  // how much of what lies beyond the air shows
+    seen = vec3(1.0);
     vec3 color;
     if (model == 1) {
         color = Scatter(ray, seen, belowHorizon);

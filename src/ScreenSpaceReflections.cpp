@@ -11,8 +11,7 @@
 #include "Pbr.hpp"
 
 namespace {
-// The shader's smoothstep, the twin of GLSL's. A collapsed band, which the
-// shader leaves undefined, steps cleanly here.
+// The twin of GLSL's smoothstep; a collapsed band steps cleanly.
 float SmoothStep(float edge0, float edge1, float x) {
     if (edge1 <= edge0)
         return x < edge0 ? 0.0F : 1.0F;
@@ -116,10 +115,7 @@ void ScreenSpaceReflections::UploadSkyUniforms(Shader& shader) const {
     const auto cosRadius = [](float degrees) {
         return glm::cos(glm::radians(degrees));
     };
-    // The same upload PostProcess::DrawSky makes of the radiance chunk's
-    // uniforms — the stars and the clouds stay out, the chunk does not have
-    // them — plus whether the sky is drawn at all: the fallback must leave
-    // the background black where DrawSky would.
+    // The same uniforms PostProcess::DrawSky uploads of the radiance chunk.
     glUniform1i(location("model"),
                 sky_.model == SkyModel::Atmosphere ? 1 : 0);
     vector("zenithColor", sky_.zenith);
@@ -165,15 +161,10 @@ void ScreenSpaceReflections::Render(GBuffer& gBuffer,
     glDisable(GL_BLEND);
     vertexArray_.Bind();
 
-    // The march into the scratch target: the G-buffer's targets on the units
-    // the light passes bind them, depth and the light accumulation target
-    // joining behind them.
     glBindFramebuffer(GL_FRAMEBUFFER, scratchFbo_);
     glViewport(0, 0, width, height);
-    // The march discards the pixels it has nothing to reflect, so the
-    // scratch must start empty or the fold would add stale texels onto the
-    // light target. glClearBufferfv clears the attachment without touching
-    // the app's clear colour.
+    // The march discards pixels it has nothing to reflect, so the scratch
+    // must start empty or the fold adds stale texels onto the light target.
     const GLfloat black[4] = {0.0F, 0.0F, 0.0F, 0.0F};
     glClearBufferfv(GL_COLOR, 0, black);
     marchShader_->Use();
@@ -212,15 +203,13 @@ void ScreenSpaceReflections::Render(GBuffer& gBuffer,
     glUniform1f(location("thickness"), settings.thickness);
     glUniform1f(location("roughnessStart"), settings.roughnessStart);
     glUniform1f(location("roughnessEnd"), settings.roughnessEnd);
-    // The camera's pre-exposure, as the light and sky shaders apply it.
     glUniform1f(location("exposureScale"),
                 std::pow(2.0F, -camera.GetExposure().ev100));
     UploadSkyUniforms(*marchShader_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
-    // The fold: the light texture as the draw target and the scratch added
-    // onto it, then detached again, so the pass never holds the G-buffer's
-    // texture between frames.
+    // The fold adds the scratch onto the light target, then detaches it so
+    // the pass never holds the G-buffer's texture between frames.
     glBindFramebuffer(GL_FRAMEBUFFER, foldFbo_);
     glNamedFramebufferTexture(foldFbo_, GL_COLOR_ATTACHMENT0,
                               gBuffer.GetLightTexture(), 0);
