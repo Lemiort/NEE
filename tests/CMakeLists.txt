@@ -61,6 +61,9 @@ gtest_discover_tests(light_shadow_matrix_tests)
 nee_add_test(simulation_thread_tests SimulationThreadTests.cpp)
 gtest_discover_tests(simulation_thread_tests PROPERTIES TIMEOUT 60)
 
+nee_add_test(async_asset_loader_tests AsyncAssetLoaderTests.cpp)
+gtest_discover_tests(async_asset_loader_tests PROPERTIES TIMEOUT 60)
+
 nee_add_test(material_texture_ownership_tests
     MaterialTextureOwnershipTests.cpp
     GpuResourceOwnershipTests.cpp

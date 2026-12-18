@@ -114,7 +114,7 @@ Users build an async load from the engine API; the three use cases:
 
 ## Subtasks (sequential; each must build clean and pass ctest)
 
-- [ ] **1. `AsyncAssetLoader` core (no GL)** — pool, `Enqueue`/`Poll`/
+- [x] **1. `AsyncAssetLoader` core (no GL)** — pool, `Enqueue`/`Poll`/
       `GetStatus`/`Cancel`, per-task failure delivery, join-by-declaration
       order like `SimulationThread`; CPU tests with fake tasks (new
       `tests/AsyncAssetLoaderTests.cpp` + `nee_add_test`): completion
