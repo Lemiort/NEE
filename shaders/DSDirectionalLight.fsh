@@ -48,17 +48,15 @@ uniform float shadowStrength;
 
 #include "shadow.glsl"
 
-// The map a cascade samples through. Every index stays constant: the
-// fragment's cascade comes from depth-buffer data, so it is not
-// dynamically uniform, and sampler arrays demand that.
-sampler2D CascadeShadowMap(int cascade) {
-    if (cascade == 0)
-        return shadowTexSampler;
-    if (cascade == 1)
-        return cascadeShadowSampler1;
-    if (cascade == 2)
-        return cascadeShadowSampler2;
-    return cascadeShadowSampler3;
+// One cascade's shadow attenuation. GLSL admits a sampler only as a
+// uniform or a function parameter - never a return value or an unqualified
+// local - so the caller names the map in an if-chain and passes it in. The
+// if-chain, not a sampler-array index, because the fragment's cascade comes
+// from depth-buffer data and sampler arrays demand dynamic uniformity.
+float CascadeShadowAtten(int cascade, vec3 worldPos, vec3 normal,
+                         vec3 toLight, sampler2D shadowMap, float strength) {
+    return ShadowAtten2D(worldPos, normal, toLight, lightVP[cascade],
+                         shadowMap, strength);
 }
 
 layout(location = 0) out vec4 fColor0;
@@ -100,14 +98,32 @@ void main()
     float fadeWeight;
     ShadowCascadeSelection(viewDepth, shadowSplits, lowCascade, highCascade,
                            fadeWeight);
-    float shadowLow = ShadowAtten2D(position, normal, toLight,
-                                    lightVP[lowCascade],
-                                    CascadeShadowMap(lowCascade),
-                                    shadowStrength);
-    float shadowHigh = ShadowAtten2D(position, normal, toLight,
-                                     lightVP[highCascade],
-                                     CascadeShadowMap(highCascade),
-                                     shadowStrength);
+    float shadowLow;
+    if (lowCascade == 0)
+        shadowLow = CascadeShadowAtten(lowCascade, position, normal, toLight,
+                                       shadowTexSampler, shadowStrength);
+    else if (lowCascade == 1)
+        shadowLow = CascadeShadowAtten(lowCascade, position, normal, toLight,
+                                       cascadeShadowSampler1, shadowStrength);
+    else if (lowCascade == 2)
+        shadowLow = CascadeShadowAtten(lowCascade, position, normal, toLight,
+                                       cascadeShadowSampler2, shadowStrength);
+    else
+        shadowLow = CascadeShadowAtten(lowCascade, position, normal, toLight,
+                                       cascadeShadowSampler3, shadowStrength);
+    float shadowHigh;
+    if (highCascade == 0)
+        shadowHigh = CascadeShadowAtten(highCascade, position, normal, toLight,
+                                        shadowTexSampler, shadowStrength);
+    else if (highCascade == 1)
+        shadowHigh = CascadeShadowAtten(highCascade, position, normal, toLight,
+                                        cascadeShadowSampler1, shadowStrength);
+    else if (highCascade == 2)
+        shadowHigh = CascadeShadowAtten(highCascade, position, normal, toLight,
+                                        cascadeShadowSampler2, shadowStrength);
+    else
+        shadowHigh = CascadeShadowAtten(highCascade, position, normal, toLight,
+                                        cascadeShadowSampler3, shadowStrength);
 
     // Illuminance in lux is pre-exposed by the camera so sunlit values fit
     // the half-float light target. The shadow touches only this source's
