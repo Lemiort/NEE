@@ -726,6 +726,7 @@ Pipelines MakePipelines() {
     const auto spot = shader("DSSpotLight.vsh", "DSSpotLight.fsh");
     const auto directional =
         shader("DSDirectionalLight.vsh", "DSDirectionalLight.fsh");
+    const auto shadowDebug = shader("fullscreen.vsh", "shadowDebug.fsh");
     pipelines.postProcess = std::make_shared<PostProcess>(PostProcessResources{
         .toneMapShader =
             gsl_lite::not_null{shader("tonemap.vsh", "tonemap.fsh")},
@@ -748,7 +749,8 @@ Pipelines MakePipelines() {
             .stencilMaterial = material(stencil),
             .pointLightMaterial = material(point),
             .spotLightMaterial = material(spot),
-            .directionalLightMaterial = material(directional)});
+            .directionalLightMaterial = material(directional),
+            .shadowDebugShader = shadowDebug});
     pipelines.forward = std::make_unique<ForwardPipeline>(
         gsl_lite::not_null{pipelines.meshShader});
     return pipelines;
@@ -2063,6 +2065,71 @@ TEST_F(OpenGLRender, DirectionalShadowShowsWhatTheCpuReferenceComputes) {
     EXPECT_NEAR(light[blocked], 0.0F, 1e-4F);
     // Fully lit: the BRDF over the sun, to half-float precision.
     EXPECT_NEAR(light[open], expectedOpen, 0.01F);
+}
+
+TEST_F(OpenGLRender, ShadowDebugViewColorsCascadesAndBlacksOutShadows) {
+    // The shadow debug view draws the scene with pure lighting: every
+    // fragment carries the colour of the cascade covering it, multiplied by
+    // the sun's attenuation. The wall's view depth 8 sits wholly inside
+    // cascade 1's slice, clear of every fade band, so the open wall pixel
+    // carries cascade 1's green and the occluder's shadow drives the
+    // blocked pixel to black. The grayscale depth dump this replaced fails
+    // both: its pixels keep r == g == b, and the wall region - outside
+    // cascade 0's map - sits at the map's clear depth.
+    Pipelines pipelines = MakePipelines();
+    // Wall and occluder exactly as the CPU reference test places them: the
+    // wall's front face at z = -8, the 0.35 cube between sun and wall, the
+    // same camera and sun.
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    material->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    material->SetMetallic(0.0F);
+    material->SetRoughness(0.8F);
+    Mesh mesh(gsl_lite::not_null{material},
+              Asset("models/cube2x2x2.obj").string());
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.0F, 0.0F, -8.5F},
+                  .scale = glm::vec3(10.0F, 10.0F, 0.5F)},
+        material);
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {-1.0F, 0.0F, -6.5F},
+                  .scale = glm::vec3(0.35F)},
+        material);
+
+    DirectionalLight sun(1.0F, 0.0F, -1.0F, 1.0F, 1.0F, 1.0F, 4.0_lx);
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    const std::array<DirectionalLight, 1> directionals{sun};
+    const SceneView view{.camera = camera,
+                         .directionalLights = directionals,
+                         .queue = queue};
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+    glClear(GL_COLOR_BUFFER_BIT);
+    pipelines.deferred->RenderShadowDebug(view);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+
+    // The two wall pixels the CPU reference test pins: (68, 64) sits wholly
+    // under the occluder's shadow, (126, 64) some 3.3 m clear of it.
+    const auto pixel = [](int x, int y) {
+        std::array<std::uint8_t, 4> rgba{};
+        glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+        return rgba;
+    };
+    const auto blocked = pixel(68, 64);
+    const auto open = pixel(126, 64);
+    // Open wall: cascade 1's green, unshadowed - red and blue stay far
+    // below green.
+    EXPECT_GT(open[1], 150);
+    EXPECT_LT(open[0], 60);
+    EXPECT_LT(open[2], 60);
+    // Blocked wall: the shadow drives every channel to black.
+    EXPECT_LT(blocked[0], 10);
+    EXPECT_LT(blocked[1], 10);
+    EXPECT_LT(blocked[2], 10);
 }
 
 TEST_F(OpenGLRender, DirectionalShadowReachesPastTheOldFitRadiusClamp) {

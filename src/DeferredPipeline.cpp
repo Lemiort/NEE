@@ -187,19 +187,22 @@ void DeferredPipeline::RenderShadowDebug(const SceneView& scene) {
     if (shadowDebugShader_ == nullptr) {
         return;
     }
+    // The view reads the scene's position and normal from the G-buffer.
+    GeometryPass(scene);
     shadowPass_.Render(scene);
-    // The first 2D map that has cast: directional before spot, cascade 0 as
-    // the stand-in. Point lights keep six-face cube maps, which this view
-    // does not show.
-    GLuint map = 0;
-    for (std::size_t index = 0; map == 0 &&
-                              index < scene.directionalLights.size();
+    // The sun: the first directional light that emits, whether or not it
+    // has cast - with shadows off the view still shows the cascade bands.
+    const DirectionalLight* sun = nullptr;
+    DirectionalShadow shadow{};
+    for (std::size_t index = 0; index < scene.directionalLights.size();
          ++index) {
-        map = shadowPass_.GetDirectionalMap(index, 0);
-    }
-    for (std::size_t index = 0;
-         map == 0 && index < scene.spotLights.size(); ++index) {
-        map = shadowPass_.GetSpotMap(index);
+        const DirectionalLight& light = scene.directionalLights[index];
+        if (!EmitsLight(light)) {
+            continue;
+        }
+        sun = &light;
+        shadow = shadowPass_.GetDirectionalShadow(index);
+        break;
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     const float width = static_cast<float>(scene.camera.GetWidth());
@@ -209,13 +212,63 @@ void DeferredPipeline::RenderShadowDebug(const SceneView& scene) {
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
     glClear(GL_COLOR_BUFFER_BIT);
-    if (map == 0) {
+    if (sun == nullptr) {
         glEnable(GL_CULL_FACE);
         return;
     }
     shadowDebugShader_->Use();
-    glBindTextureUnit(0, map);
-    glUniform1i(shadowDebugShader_->GetUniformLocation("shadowMap"), 0);
+    // The G-buffer's position and normal on the units the light passes'
+    // G-buffer samplers read, one map per cascade as the directional
+    // light pass binds them.
+    glBindTextureUnit(
+        4, gBuffer_->GetTexture(GBuffer::GBUFFER_TEXTURE_TYPE_POSITION));
+    glBindTextureUnit(
+        6, gBuffer_->GetTexture(GBuffer::GBUFFER_TEXTURE_TYPE_NORMAL));
+    glBindTextureUnit(kShadowTextureUnit, shadow.maps[0]);
+    for (std::size_t cascade = 1; cascade < shadow.maps.size(); ++cascade) {
+        glBindTextureUnit(kFirstExtraCascadeTextureUnit +
+                              static_cast<int>(cascade) - 1,
+                          shadow.maps[cascade]);
+    }
+    const auto sampler = [&shader = *shadowDebugShader_](
+                             const std::string& name, GLint unit) {
+        glUniform1i(shader.GetUniformLocation(name.c_str()), unit);
+    };
+    sampler("gSampler4", 4);
+    sampler("gSampler6", 6);
+    sampler("shadowTexSampler", kShadowTextureUnit);
+    for (std::size_t cascade = 1; cascade < shadow.maps.size(); ++cascade) {
+        sampler("cascadeShadowSampler" + std::to_string(cascade),
+                kFirstExtraCascadeTextureUnit +
+                    static_cast<int>(cascade) - 1);
+    }
+    glUniformMatrix4fv(
+        shadowDebugShader_->GetUniformLocation("lightVP[0]"),
+        static_cast<GLsizei>(shadow.matrices.size()), GL_FALSE,
+        glm::value_ptr(shadow.matrices[0]));
+    // The cascade boundaries in view depth and the axis they measure
+    // along: the same upload the directional light pass makes.
+    const float nearZ = scene.camera.GetZNear();
+    const float farZ = scene.camera.GetZFar();
+    std::array<float, kDirectionalShadowCascades + 1> splits{};
+    for (std::size_t i = 0; i < splits.size(); ++i) {
+        splits[i] = nearZ + kShadowSplitRatios[i] * (farZ - nearZ);
+    }
+    glUniform1fv(
+        shadowDebugShader_->GetUniformLocation("shadowSplits[0]"),
+        static_cast<GLsizei>(splits.size()), splits.data());
+    const glm::vec3 forward = scene.camera.GetTarget();
+    glUniform3f(shadowDebugShader_->GetUniformLocation("cameraForward"),
+                forward.x, forward.y, forward.z);
+    const glm::vec3 eye = scene.camera.GetPos();
+    glUniform3f(shadowDebugShader_->GetUniformLocation("s_vCamPos"), eye.x,
+                eye.y, eye.z);
+    const glm::vec3 direction = sun->GetDirection();
+    glUniform3f(shadowDebugShader_->GetUniformLocation("dirLightDirection"),
+                direction.x, direction.y, direction.z);
+    glUniform1f(
+        shadowDebugShader_->GetUniformLocation("shadowStrength"),
+        sun->AreShadowsEnabled() && shadow.maps[0] != 0 ? 1.0F : 0.0F);
     // The fullscreen triangle passes no uv, so the shader derives it from
     // its own coordinates over the target size.
     glUniform2f(shadowDebugShader_->GetUniformLocation("targetSize"), width,
