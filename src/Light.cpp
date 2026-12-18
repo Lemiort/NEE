@@ -38,6 +38,14 @@ void DirectionalLight::SetColor(glm::vec3 value) noexcept {
     SetColorValue(value);
 }
 
+float DirectionalLight::GetSunAngularSize() const noexcept {
+    return sunAngularSize_;
+}
+
+void DirectionalLight::SetSunAngularSize(float radians) noexcept {
+    sunAngularSize_ = radians;
+}
+
 PointLight::PointLight(float x, float y, float z, float r, float g, float b,
                        LuminousIntensity lightIntensity)
     : radius_(CalculateLightRadius(r, g, b, lightIntensity.Get())),

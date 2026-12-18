@@ -31,8 +31,10 @@ uniform float exposureScale;
 
 // Shadows: one world-to-light-clip matrix per cascade, the split depths
 // bounding them, the camera's forward axis (view depth is measured along
-// it), one depth map per cascade and the shadow strength (1 full shadow,
-// 0 no light at all). Declared here so shadow.glsl can use them.
+// it), one depth map per cascade, the shadow strength (1 full shadow,
+// 0 no light at all), the sun's angular size in radians and each cascade's
+// PCSS scale (texels per depth unit). Declared here so shadow.glsl can use
+// them.
 uniform mat4 lightVP[kShadowCascadeCount];
 uniform float shadowSplits[kShadowCascadeCount + 1];
 uniform vec3 cameraForward;
@@ -41,6 +43,8 @@ uniform sampler2D cascadeShadowSampler1;
 uniform sampler2D cascadeShadowSampler2;
 uniform sampler2D cascadeShadowSampler3;
 uniform float shadowStrength;
+uniform float sunAngularSize;
+uniform float cascadeTexelsPerDepth[kShadowCascadeCount];
 
 // Cores only: the pass samples the cascade pair itself, so the wrapper
 // over the scalar lightVP would not compile.
@@ -103,11 +107,13 @@ void main()
     float shadowLow = ShadowAtten2D(position, normal, toLight,
                                     lightVP[lowCascade],
                                     CascadeShadowMap(lowCascade),
-                                    shadowStrength);
+                                    shadowStrength, sunAngularSize,
+                                    cascadeTexelsPerDepth[lowCascade]);
     float shadowHigh = ShadowAtten2D(position, normal, toLight,
                                      lightVP[highCascade],
                                      CascadeShadowMap(highCascade),
-                                     shadowStrength);
+                                     shadowStrength, sunAngularSize,
+                                     cascadeTexelsPerDepth[highCascade]);
 
     // Illuminance in lux is pre-exposed by the camera so sunlit values fit
     // the half-float light target. The shadow touches only this source's

@@ -745,6 +745,119 @@ TEST(LightShadowMatrices, AimlessSunCascadeYieldsIdentities) {
     }
 }
 
+TEST(LightShadowMatrices, EachCascadeFitsItsPcssScaleToTheFittedBox) {
+    // The 4-arg overload fills each cascade's PCSS scale: the map's texel
+    // density on the receiver plane (resolution texels over the box's
+    // narrower light-space extent) times the box's depth span, so the
+    // shader's penumbraTexels = sunAngularSize * depthGap * ratio lands in
+    // texels. Re-derived here two independent ways: the span from the
+    // widened fit slice's own corners (the box grows sun-side by the
+    // slice's reach, so its depth span is twice the slice's), the width
+    // from the snapped edges the matrix itself encodes. A cascade that
+    // fitted the plain slice, skipped the sun-side extension, or took the
+    // unsnapped extent would land off these numbers.
+    const Camera camera(800, 600, 60.0F, 0.1F, 100.0F);
+    constexpr int kResolution = 1024;
+    for (const glm::vec3& raw : kSunDirections) {
+        DirectionalLight sun{};
+        sun.SetDirection(raw);
+        std::array<float, kDirectionalShadowCascades> texelsPerDepth{};
+        const std::array<glm::mat4, kDirectionalShadowCascades> matrices =
+            DirectionalShadowCascadeMatrices(sun, camera, kResolution,
+                                             texelsPerDepth);
+        const LightCameraBasis basis = LightCameraBasisFor(raw);
+        for (std::size_t cascade = 0; cascade < matrices.size(); ++cascade) {
+            const std::array<glm::vec3, 8> corners = FrustumSliceCorners(
+                camera, CascadeFitLowDepth(camera, cascade),
+                CascadeFitHighDepth(camera, cascade));
+            float minDepth = std::numeric_limits<float>::max();
+            float maxDepth = std::numeric_limits<float>::lowest();
+            for (const glm::vec3& corner : corners) {
+                const float depth =
+                    glm::dot(corner - camera.GetPos(), basis.aim);
+                minDepth = std::min(minDepth, depth);
+                maxDepth = std::max(maxDepth, depth);
+            }
+            const float sunSideReach = maxDepth - minDepth;
+            const float depthSpan = maxDepth - (minDepth - sunSideReach);
+            const CascadeEdges edges = MeasureCascadeEdges(
+                matrices[cascade], camera.GetPos(), basis);
+            const float width = std::min(edges.highX - edges.lowX,
+                                         edges.highY - edges.lowY);
+            const float expected = static_cast<float>(kResolution) *
+                                   depthSpan / width;
+            EXPECT_GT(texelsPerDepth[cascade], 0.0F)
+                << "cascade " << cascade << ", sun " << raw.x << ", "
+                << raw.y << ", " << raw.z;
+            // The slack rides the float round-trips (the corner dots and
+            // the affine edge reconstruction); a geometry variant shifts
+            // the ratio by far more - halving the span halves it, and one
+            // texel of snap slack per side is a tenth of a percent of the
+            // width at this resolution.
+            EXPECT_NEAR(texelsPerDepth[cascade], expected, expected * 1e-4F)
+                << "cascade " << cascade << ", sun " << raw.x << ", "
+                << raw.y << ", " << raw.z;
+        }
+    }
+}
+
+TEST(LightShadowMatrices, NonPositiveResolutionLeavesThePcssScaleAtZero) {
+    // A non-positive resolution fits no texel grid: the boxes still come
+    // out (the snap skips itself) and every ratio stays zero, leaving the
+    // shader's PCF radius at its floor. The span arrives pre-filled to pin
+    // that the fit zeroes it rather than leaving the caller's junk.
+    const Camera camera(800, 600, 60.0F, 0.1F, 100.0F);
+    DirectionalLight sun{};
+    sun.SetDirection(glm::vec3{-0.4F, -1.0F, -0.3F});
+    for (const int resolution : {0, -5}) {
+        SCOPED_TRACE(resolution);
+        std::array<float, kDirectionalShadowCascades> texelsPerDepth{
+            1.0F, 2.0F, 3.0F, 4.0F};
+        const std::array<glm::mat4, kDirectionalShadowCascades> matrices =
+            DirectionalShadowCascadeMatrices(sun, camera, resolution,
+                                             texelsPerDepth);
+        for (std::size_t cascade = 0; cascade < matrices.size(); ++cascade) {
+            EXPECT_TRUE(IsFinite(matrices[cascade]))
+                << "cascade " << cascade;
+            EXPECT_EQ(texelsPerDepth[cascade], 0.0F)
+                << "cascade " << cascade;
+        }
+    }
+}
+
+TEST(LightShadowMatrices, AimlessSunCascadeLeavesThePcssScaleAtZero) {
+    // The zero-direction early-out: identities, and the span zeroed on
+    // the way out.
+    const Camera camera(800, 600, 60.0F, 0.1F, 100.0F);
+    DirectionalLight sun{};  // direction defaults to zero: no aim at all
+    std::array<float, kDirectionalShadowCascades> texelsPerDepth{
+        7.0F, 7.0F, 7.0F, 7.0F};
+    const std::array<glm::mat4, kDirectionalShadowCascades> matrices =
+        DirectionalShadowCascadeMatrices(sun, camera, 1024, texelsPerDepth);
+    for (std::size_t cascade = 0; cascade < matrices.size(); ++cascade) {
+        EXPECT_EQ(matrices[cascade], glm::mat4{1.0F})
+            << "cascade " << cascade;
+        EXPECT_EQ(texelsPerDepth[cascade], 0.0F) << "cascade " << cascade;
+    }
+}
+
+TEST(LightShadowMatrices, ThreeArgCallFitsTheSameBoxesAsTheFourArgOne) {
+    // The 3-arg overload is the 4-arg one with an empty span; every
+    // existing caller rides it, so the two must agree box for box.
+    const Camera camera(800, 600, 60.0F, 0.1F, 100.0F);
+    DirectionalLight sun{};
+    sun.SetDirection(glm::vec3{1.0F, -0.6F, 0.2F});
+    const std::array<glm::mat4, kDirectionalShadowCascades> threeArg =
+        DirectionalShadowCascadeMatrices(sun, camera, 2048);
+    std::array<float, kDirectionalShadowCascades> texelsPerDepth{};
+    const std::array<glm::mat4, kDirectionalShadowCascades> fourArg =
+        DirectionalShadowCascadeMatrices(sun, camera, 2048, texelsPerDepth);
+    for (std::size_t cascade = 0; cascade < threeArg.size(); ++cascade) {
+        EXPECT_EQ(threeArg[cascade], fourArg[cascade])
+            << "cascade " << cascade;
+    }
+}
+
 TEST(SpotShadowMatrices, AxisHitsTheMapCentre) {
     const SpotLight spot(0.0F, 0.0F, -10.0F, 1.0F, 1.0F, 1.0F, 0.0F, 0.0F,
                          0.0F, 30.0F, 400.0_cd);

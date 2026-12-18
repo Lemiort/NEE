@@ -64,6 +64,19 @@ bool CastsBeyondSlots(std::span<const Light> lights,
     }
     return false;
 }
+
+// The sun's angular size: the first directional light that emits, the
+// same pick the shadow debug view makes. No emitting light means the
+// shader's penumbrae stay at the fixed window's width.
+float SunAngularSize(const SceneView& scene) {
+    for (const DirectionalLight& light : scene.directionalLights) {
+        if (light.GetColor() != glm::vec3(0.0F) &&
+            light.GetIlluminance().Get() > 0.0F) {
+            return light.GetSunAngularSize();
+        }
+    }
+    return 0.0F;
+}
 }  // namespace
 
 ForwardPipeline::ForwardPipeline(
@@ -75,6 +88,10 @@ ForwardPipeline::ForwardPipeline(
     cameraForwardUniform_ = meshShader_->GetUniformLocation("cameraForward");
     shadowSplitsUniform_ =
         meshShader_->GetUniformLocation("shadowSplits[0]");
+    sunAngularSizeUniform_ =
+        meshShader_->GetUniformLocation("sunAngularSize");
+    cascadeTexelsPerDepthUniform_ =
+        meshShader_->GetUniformLocation("cascadeTexelsPerDepth[0]");
     lightCountUniform_ = meshShader_->GetUniformLocation("forwardLightCount");
     exposureScaleUniform_ = meshShader_->GetUniformLocation("exposureScale");
     shadowTexSamplerUniform_ =
@@ -169,6 +186,28 @@ void ForwardPipeline::PrepareLighting(const SceneView& scene,
     const glm::vec3 cameraForward = scene.camera.GetTarget();
     glUniform3f(cameraForwardUniform_, cameraForward.x, cameraForward.y,
                 cameraForward.z);
+    // The sun's angular size and the slots' PCSS scales: the penumbrae
+    // the shader widens the PCF windows to. Slot i's four scales ride
+    // its layer base, i * kDirectionalShadowCascades, like the matrix
+    // block above; a light the pass never rendered reads zero and keeps
+    // the fixed window.
+    glUniform1f(sunAngularSizeUniform_, SunAngularSize(scene));
+    std::array<float, static_cast<std::size_t>(kDirectionalShadowSlots) *
+                          static_cast<std::size_t>(kDirectionalShadowCascades)>
+        texelsPerDepth{};
+    for (std::size_t slot = 0;
+         slot < static_cast<std::size_t>(kDirectionalShadowSlots); ++slot) {
+        const std::array<float, kDirectionalShadowCascades> ratios =
+            shadows.GetDirectionalTexelsPerDepth(slot);
+        for (std::size_t cascade = 0;
+             cascade < kDirectionalShadowCascades; ++cascade) {
+            texelsPerDepth[slot * kDirectionalShadowCascades + cascade] =
+                ratios[cascade];
+        }
+    }
+    glUniform1fv(cascadeTexelsPerDepthUniform_,
+                 static_cast<GLsizei>(texelsPerDepth.size()),
+                 texelsPerDepth.data());
     RefreshMapFlags(directionalMapFlags_, scene.directionalLights.size(),
                     [&shadows](std::size_t index) {
                         return shadows.GetDirectionalMap(index, 0) != 0;

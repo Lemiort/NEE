@@ -28,6 +28,9 @@ class Shader;
 struct DirectionalShadow {
     std::array<GLuint, kDirectionalShadowCascades> maps{};
     std::array<glm::mat4, kDirectionalShadowCascades> matrices{};
+    // Per-cascade PCSS scale (LightShadowMatrices.hpp), zero until the
+    // light has cast.
+    std::array<float, kDirectionalShadowCascades> texelsPerDepth{};
 };
 struct SpotShadow {
     GLuint map{0};
@@ -69,6 +72,9 @@ public:
     // identity until it has cast.
     [[nodiscard]] glm::mat4 GetDirectionalMatrix(std::size_t index,
                                                  std::size_t cascade) const noexcept;
+    // Light `index`'s per-cascade PCSS scale, zeros until it has cast.
+    [[nodiscard]] std::array<float, kDirectionalShadowCascades>
+    GetDirectionalTexelsPerDepth(std::size_t index) const noexcept;
     [[nodiscard]] glm::mat4 GetSpotMatrix(std::size_t index) const noexcept;
     [[nodiscard]] std::array<glm::mat4, kCubeFaceCount> GetPointCubeMatrices(
         std::size_t index) const noexcept;
@@ -105,6 +111,9 @@ private:
     // Each map's world-to-light matrix per cascade, keyed like the maps.
     std::vector<std::array<glm::mat4, kDirectionalShadowCascades>>
         directionalMatrices_;
+    // Each cascade's PCSS scale, keyed like the maps.
+    std::vector<std::array<float, kDirectionalShadowCascades>>
+        directionalTexelsPerDepth_;
     std::vector<std::unique_ptr<ShadowMapFBO>> spotMaps_;
     std::vector<glm::mat4> spotMatrices_;
     std::vector<std::unique_ptr<CubeShadowMapFBO>> pointCubeMaps_;

@@ -269,6 +269,14 @@ void DeferredPipeline::RenderShadowDebug(const SceneView& scene) {
     glUniform1f(
         shadowDebugShader_->GetUniformLocation("shadowStrength"),
         sun->AreShadowsEnabled() && shadow.maps[0] != 0 ? 1.0F : 0.0F);
+    // The sun's angular size and the cascades' PCSS scales, the same
+    // upload the directional light pass makes.
+    glUniform1f(shadowDebugShader_->GetUniformLocation("sunAngularSize"),
+                sun->GetSunAngularSize());
+    glUniform1fv(
+        shadowDebugShader_->GetUniformLocation("cascadeTexelsPerDepth[0]"),
+        static_cast<GLsizei>(shadow.texelsPerDepth.size()),
+        shadow.texelsPerDepth.data());
     // The fullscreen triangle passes no uv, so the shader derives it from
     // its own coordinates over the target size.
     glUniform2f(shadowDebugShader_->GetUniformLocation("targetSize"), width,
@@ -549,6 +557,14 @@ void DeferredPipeline::DirectionalLightPass(const DirectionalLight& light,
     }
     glUniform1fv(directionalLightShader_->GetUniformLocation("shadowSplits[0]"),
                  static_cast<GLsizei>(splits.size()), splits.data());
+    // The sun's angular size and the cascades' PCSS scales: the penumbra
+    // the shader widens the PCF window to.
+    glUniform1f(directionalLightShader_->GetUniformLocation("sunAngularSize"),
+                light.GetSunAngularSize());
+    glUniform1fv(
+        directionalLightShader_->GetUniformLocation("cascadeTexelsPerDepth[0]"),
+        static_cast<GLsizei>(shadow.texelsPerDepth.size()),
+        shadow.texelsPerDepth.data());
     // View depth is measured along this: the camera's forward axis.
     const glm::vec3 forward = camera.GetTarget();
     glUniform3f(directionalLightShader_->GetUniformLocation("cameraForward"),

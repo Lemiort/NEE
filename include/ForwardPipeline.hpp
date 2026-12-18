@@ -94,6 +94,8 @@ private:
     GLint cameraPositionUniform_{};
     GLint cameraForwardUniform_{};
     GLint shadowSplitsUniform_{};
+    GLint sunAngularSizeUniform_{};
+    GLint cascadeTexelsPerDepthUniform_{};
     GLint lightCountUniform_{};
     GLint exposureScaleUniform_{};
     GLint shadowTexSamplerUniform_{};

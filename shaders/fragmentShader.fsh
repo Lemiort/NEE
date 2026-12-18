@@ -80,10 +80,16 @@ uniform float shadowFaceScale;
 // The sun's cascade boundaries in view depth, and the camera's forward
 // axis a directional fragment measures its view depth along. The camera
 // position the vertex shader already carries, declared here too so the
-// fragment can difference it against fPosition.
+// fragment can difference it against fPosition. The sun's angular size -
+// shared across the slots like the splits - and each slot's per-cascade
+// PCSS scale ride along; the cascades run contiguously per slot like the
+// matrices above, so a fragment indexes them with its light's layer base.
 uniform float shadowSplits[kForwardDirShadowCascades + 1];
 uniform vec3 cameraForward;
 uniform vec3 s_vCamPos;
+uniform float sunAngularSize;
+uniform float cascadeTexelsPerDepth[kForwardDirShadowSlots *
+                                   kForwardDirShadowCascades];
 
 out vec4 fColor;
 
@@ -134,20 +140,25 @@ float LightShadow(ForwardLight light, vec3 worldPos, vec3 normal,
         float fadeWeight;
         ShadowCascadeSelection(viewDepth, shadowSplits, lowCascade,
                                highCascade, fadeWeight);
+        const int lowLayer = layer + lowCascade;
+        const int highLayer = layer + highCascade;
         float shadowLow = ShadowAtten2DArray(worldPos, normal, toLight,
-                                             forwardDirLightVP[layer + lowCascade],
-                                             shadowTexSampler,
-                                             layer + lowCascade, 1.0);
+                                             forwardDirLightVP[lowLayer],
+                                             shadowTexSampler, lowLayer, 1.0,
+                                             sunAngularSize,
+                                             cascadeTexelsPerDepth[lowLayer]);
         float shadowHigh = ShadowAtten2DArray(worldPos, normal, toLight,
-                                              forwardDirLightVP[layer + highCascade],
-                                              shadowTexSampler,
-                                              layer + highCascade, 1.0);
+                                              forwardDirLightVP[highLayer],
+                                              shadowTexSampler, highLayer,
+                                              1.0, sunAngularSize,
+                                              cascadeTexelsPerDepth[highLayer]);
         return mix(shadowLow, shadowHigh, fadeWeight);
     }
     if (type == kSpotLight)
+        // A spot map carries no cascade PCSS scale: the fixed window.
         return ShadowAtten2DArray(worldPos, normal, toLight,
                                   forwardSpotLightVP[source], shadowTexSampler,
-                                  layer, 1.0);
+                                  layer, 1.0, 0.0, 0.0);
     return ShadowAttenCubeArray(worldPos, normal, toLight, forwardCubeLightVP,
                                 int(light.shadowInfo.w + 0.5), shadowTexSampler,
                                 layer, light.positionType.xyz, 1.0,

@@ -160,6 +160,16 @@ glm::mat4 DirectionalLightShadowMatrix(const DirectionalLight& light,
 std::array<glm::mat4, kDirectionalShadowCascades>
 DirectionalShadowCascadeMatrices(const DirectionalLight& light,
                                  const Camera& camera, int resolution) {
+    return DirectionalShadowCascadeMatrices(light, camera, resolution, {});
+}
+
+std::array<glm::mat4, kDirectionalShadowCascades>
+DirectionalShadowCascadeMatrices(const DirectionalLight& light,
+                                 const Camera& camera, int resolution,
+                                 std::span<float> texelsPerDepth) {
+    for (float& ratio : texelsPerDepth) {
+        ratio = 0.0F;
+    }
     std::array<glm::mat4, kDirectionalShadowCascades> matrices =
         IdentityMatrices<kDirectionalShadowCascades>();
     const glm::vec3 direction = light.GetDirection();
@@ -216,6 +226,21 @@ DirectionalShadowCascadeMatrices(const DirectionalLight& light,
             lowX - eyeX, highX - eyeX, lowY - eyeY, highY - eyeY,
             slice.minDepth - sunSideReach, slice.maxDepth);
         matrices[cascade] = projection * view;
+        if (cascade < texelsPerDepth.size()) {
+            // PCSS scale: the receiver plane's texel density (resolution
+            // texels over the box's narrower light-space extent) times the
+            // box's depth span, so the shader's penumbraTexels =
+            // sunAngularSize × depthGap × ratio lands in texels. A
+            // non-positive resolution fits no texel grid, leaving only the
+            // PCF radius floor.
+            const float depthSpan =
+                slice.maxDepth - (slice.minDepth - sunSideReach);
+            const float width = std::min(highX - lowX, highY - lowY);
+            texelsPerDepth[cascade] = resolution > 0 && width > 0.0F
+                                          ? static_cast<float>(resolution) *
+                                                    depthSpan / width
+                                          : 0.0F;
+        }
     }
     return matrices;
 }

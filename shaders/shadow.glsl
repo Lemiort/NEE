@@ -7,6 +7,13 @@
 // cores only (the forward shader folds every shadow-casting source into one
 // sampler2DArray), or kShadowUseCubeMap to select the cube wrapper instead
 // of the 2D one (DSPointLight.fsh).
+//
+// The 2D cores cast percentage-closer soft shadows: a blocker search finds
+// the occluder nearest the receiver, the sun's angular size times the
+// occluder's depth gap sets the penumbra's width in texels, and the PCF
+// window widens to it - floored at the plain 3x3 window, capped to bound
+// the taps. A core fed texelsPerDepth <= 0 keeps the fixed window with no
+// search (the spot lights' maps carry no cascade scale).
 
 // Depth bias in map units (0..1 across the light's depth range): the
 // constant part fights acne, the slope part scales with (1 - N.L)/N.L,
@@ -14,8 +21,14 @@
 // grazing surfaces.
 const float kShadowConstantBias = 0.001;
 const float kShadowSlopeBias = 0.001;
-// PCF radius in texels: a 3x3 window around the fragment.
+// PCF radius in texels: the fixed 3x3 window's radius, and the floor the
+// penumbra's width is raised to.
 const float kShadowPcfRadius = 1.0;
+// The widest PCF window's radius in texels: bounds the tap count a deep
+// penumbra costs.
+const float kShadowMaxPcfRadius = 4.0;
+// The blocker search's reach in texels around the receiver's own texel.
+const int kBlockerSearchRadius = 2;
 
 // The directional shadow splits into this many cascades; the includer
 // defines kShadowCascadeCount for its layout (the default is the
@@ -112,11 +125,104 @@ void ShadowCubeFaceBasis(vec3 dir, out int face, out vec3 faceAim,
     }
 }
 
+// PCSS blocker search: the occluder nearest the receiver sets the
+// penumbra's width, so the search walks the map's texels outward from the
+// receiver's own and stops at the first ring holding one - a texel counts
+// as an occluder below the same depth the PCF compares against. The
+// winning ring's hit depths span the occluder; their midpoint is the
+// average blocker depth. False when nothing occludes: the receiver stands
+// in full sun and the search's taps were the fragment's whole shadow cost.
+bool SearchBlockerDepth(sampler2D shadowMap, vec2 uv, vec2 texelSize,
+                        float blockerDepthLimit, out float avgBlockerDepth) {
+    // An occluder right under the receiver decides on its own.
+    float centreDepth = texture(shadowMap, uv).r;
+    if (centreDepth < blockerDepthLimit) {
+        avgBlockerDepth = centreDepth;
+        return true;
+    }
+    for (int ringRadius = 1; ringRadius <= kBlockerSearchRadius;
+         ++ringRadius) {
+        float ringMinDepth = 1.0;
+        float ringMaxDepth = 0.0;
+        int hits = 0;
+        // Walk the ring's square perimeter once, corner to corner: each
+        // of the four sides takes 2 * ringRadius steps, the step turning
+        // a quarter turn per side.
+        ivec2 offset = ivec2(-ringRadius, -ringRadius);
+        ivec2 step = ivec2(1, 0);
+        for (int side = 0; side < 4; ++side) {
+            for (int walk = 0; walk < 2 * ringRadius; ++walk) {
+                float depth =
+                    texture(shadowMap, uv + vec2(offset) * texelSize).r;
+                if (depth < blockerDepthLimit) {
+                    ringMinDepth = min(ringMinDepth, depth);
+                    ringMaxDepth = max(ringMaxDepth, depth);
+                    hits++;
+                }
+                offset += step;
+            }
+            step = ivec2(-step.y, step.x);
+        }
+        if (hits > 0) {
+            avgBlockerDepth = 0.5 * (ringMinDepth + ringMaxDepth);
+            return true;
+        }
+    }
+    avgBlockerDepth = 0.0;
+    return false;
+}
+
+// The array map's blocker search: the same rings over one layer of a
+// GL_TEXTURE_2D_ARRAY.
+bool SearchBlockerDepth(sampler2DArray shadowMaps, vec2 uv, vec2 texelSize,
+                        float blockerDepthLimit, int layer,
+                        out float avgBlockerDepth) {
+    float centreDepth =
+        texture(shadowMaps, vec3(uv, float(layer))).r;
+    if (centreDepth < blockerDepthLimit) {
+        avgBlockerDepth = centreDepth;
+        return true;
+    }
+    for (int ringRadius = 1; ringRadius <= kBlockerSearchRadius;
+         ++ringRadius) {
+        float ringMinDepth = 1.0;
+        float ringMaxDepth = 0.0;
+        int hits = 0;
+        ivec2 offset = ivec2(-ringRadius, -ringRadius);
+        ivec2 step = ivec2(1, 0);
+        for (int side = 0; side < 4; ++side) {
+            for (int walk = 0; walk < 2 * ringRadius; ++walk) {
+                float depth = texture(shadowMaps,
+                                      vec3(uv + vec2(offset) * texelSize,
+                                           float(layer)))
+                                  .r;
+                if (depth < blockerDepthLimit) {
+                    ringMinDepth = min(ringMinDepth, depth);
+                    ringMaxDepth = max(ringMaxDepth, depth);
+                    hits++;
+                }
+                offset += step;
+            }
+            step = ivec2(-step.y, step.x);
+        }
+        if (hits > 0) {
+            avgBlockerDepth = 0.5 * (ringMinDepth + ringMaxDepth);
+            return true;
+        }
+    }
+    avgBlockerDepth = 0.0;
+    return false;
+}
+
 // Fragment shadowing from a 2D light depth map: 1 = full light, 0 = fully
 // occluded. Outside the map or beyond the light's near/far planes there is
-// no shadow data, so the fragment counts as fully lit.
+// no shadow data, so the fragment counts as fully lit. The PCSS scale
+// texelsPerDepth converts a depth gap to texels on this map (zero or
+// negative keeps the fixed window); sunAngularSize is the sun's angular
+// radius in radians.
 float ShadowAtten2D(vec3 worldPos, vec3 normal, vec3 toLight,
-                    mat4 lightVP, sampler2D shadowMap, float strength) {
+                    mat4 lightVP, sampler2D shadowMap, float strength,
+                    float sunAngularSize, float texelsPerDepth) {
     if (strength <= 0.0)
         return 1.0;
 
@@ -136,18 +242,36 @@ float ShadowAtten2D(vec3 worldPos, vec3 normal, vec3 toLight,
     float bias = kShadowConstantBias +
                  kShadowSlopeBias * (1.0 - ndl) / max(ndl, 1e-4);
 
-    // 3x3 PCF over neighbouring texels (NEAREST filtering: interpolation
-    // would blur the per-texel depth comparison).
     vec2 texel = vec2(1.0) / vec2(textureSize(shadowMap, 0));
+
+    // The window's radius in texels: the fixed window without a PCSS
+    // scale, otherwise the penumbra's width - the sun's angular size
+    // times the occluder's depth gap times the map's scale - floored at
+    // the fixed window and capped to bound the taps.
+    int radius = int(kShadowPcfRadius);
+    if (texelsPerDepth > 0.0) {
+        float blockerDepth;
+        if (!SearchBlockerDepth(shadowMap, uv, texel, depth - bias,
+                                blockerDepth))
+            return 1.0;  // no occluder near the receiver: full sun
+        const float penumbraTexels = sunAngularSize *
+                                     (depth - blockerDepth) * texelsPerDepth;
+        radius = int(min(max(penumbraTexels, kShadowPcfRadius),
+                         kShadowMaxPcfRadius));
+    }
+
+    // PCF over the window's texels (NEAREST filtering: interpolation
+    // would blur the per-texel depth comparison).
     float lit = 0.0;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            vec2 tapUv = uv + vec2(x, y) * kShadowPcfRadius * texel;
+    for (int y = -radius; y <= radius; ++y) {
+        for (int x = -radius; x <= radius; ++x) {
+            vec2 tapUv = uv + vec2(x, y) * texel;
             float stored = texture(shadowMap, tapUv).r;
             lit += stored >= depth - bias ? 1.0 : 0.0;
         }
     }
-    float pcf = lit / 9.0;
+    const float tapCount = float((2 * radius + 1) * (2 * radius + 1));
+    float pcf = lit / tapCount;
 
     return mix(1.0, pcf, strength);
 }
@@ -157,7 +281,8 @@ float ShadowAtten2D(vec3 worldPos, vec3 normal, vec3 toLight,
 // map into one array so a single sampler type can live on one texture unit.
 float ShadowAtten2DArray(vec3 worldPos, vec3 normal, vec3 toLight,
                          mat4 lightVP, sampler2DArray shadowMaps,
-                         int baseLayer, float strength) {
+                         int baseLayer, float strength,
+                         float sunAngularSize, float texelsPerDepth) {
     if (strength <= 0.0)
         return 1.0;
 
@@ -178,16 +303,30 @@ float ShadowAtten2DArray(vec3 worldPos, vec3 normal, vec3 toLight,
                  kShadowSlopeBias * (1.0 - ndl) / max(ndl, 1e-4);
 
     vec2 texel = vec2(1.0) / vec2(textureSize(shadowMaps, 0).xy);
+
+    int radius = int(kShadowPcfRadius);
+    if (texelsPerDepth > 0.0) {
+        float blockerDepth;
+        if (!SearchBlockerDepth(shadowMaps, uv, texel, depth - bias,
+                                baseLayer, blockerDepth))
+            return 1.0;
+        const float penumbraTexels = sunAngularSize *
+                                     (depth - blockerDepth) * texelsPerDepth;
+        radius = int(min(max(penumbraTexels, kShadowPcfRadius),
+                         kShadowMaxPcfRadius));
+    }
+
     float lit = 0.0;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            vec2 tapUv = uv + vec2(x, y) * kShadowPcfRadius * texel;
+    for (int y = -radius; y <= radius; ++y) {
+        for (int x = -radius; x <= radius; ++x) {
+            vec2 tapUv = uv + vec2(x, y) * texel;
             float stored =
                 texture(shadowMaps, vec3(tapUv, float(baseLayer))).r;
             lit += stored >= depth - bias ? 1.0 : 0.0;
         }
     }
-    float pcf = lit / 9.0;
+    const float tapCount = float((2 * radius + 1) * (2 * radius + 1));
+    float pcf = lit / tapCount;
 
     return mix(1.0, pcf, strength);
 }
@@ -333,9 +472,11 @@ float ShadowAttenCubeArray(vec3 worldPos, vec3 normal, vec3 toLight,
 #ifndef kShadowCoresOnly
 // Wrappers over the includer's uniforms (see the file header).
 #ifndef kShadowUseCubeMap
+// The wrapper's light casts no soft shadows: no sun angular size or PCSS
+// scale rides the includer's uniforms, so the core keeps its fixed window.
 float ShadowAttenuation(vec3 worldPos, vec3 normal, vec3 toLight) {
     return ShadowAtten2D(worldPos, normal, toLight, lightVP,
-                         shadowTexSampler, shadowStrength);
+                         shadowTexSampler, shadowStrength, 0.0, 0.0);
 }
 #else
 float CubeShadowAttenuation(vec3 worldPos, vec3 normal, vec3 toLight) {

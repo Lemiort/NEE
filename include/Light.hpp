@@ -10,6 +10,10 @@
 // A direction shorter than this carries no aim.
 inline constexpr float kMinimumDirectionLength = 1e-6F;
 
+// The sun's default angular size in radians: roughly twice the real sun's
+// 0.0093, an artistic widening - the penumbra PCSS casts scales with it.
+inline constexpr float kDefaultSunAngularSize = 0.02F;
+
 // Whether a light direction is long enough to aim by.
 [[nodiscard]] inline bool HasUsableDirection(const glm::vec3& direction) noexcept {
     return glm::length(direction) > kMinimumDirectionLength;
@@ -53,10 +57,15 @@ public:
     void SetIlluminance(Illuminance illuminance) noexcept {
         illuminance_ = illuminance;
     }
+    // The disc the sun subtends in the sky, in radians of angular diameter:
+    // the penumbra PCSS gives its shadows widens with it.
+    [[nodiscard]] float GetSunAngularSize() const noexcept;
+    void SetSunAngularSize(float radians) noexcept;
 
 private:
     glm::vec3 direction_{0.0F};
     Illuminance illuminance_{};
+    float sunAngularSize_{kDefaultSunAngularSize};
 };
 
 class PointLight : public Light, public Transformable {

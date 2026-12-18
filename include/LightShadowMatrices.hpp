@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstddef>
+#include <span>
 
 #include <glm/ext/matrix_float4x4.hpp>
 #include <glm/ext/vector_float3.hpp>
@@ -51,6 +52,17 @@ inline constexpr float kShadowCascadeFadeFraction = 0.15F;
 [[nodiscard]] std::array<glm::mat4, kDirectionalShadowCascades>
 DirectionalShadowCascadeMatrices(const DirectionalLight& light,
                                  const Camera& camera, int resolution);
+
+// The same fitting, and fills `texelsPerDepth` with each cascade's PCSS
+// scale: penumbraTexels = sunAngularSize × depthGap × ratio, where the
+// ratio is the map's texel density on the receiver plane (`resolution`
+// texels over the box's narrower light-space extent) times the box's
+// depth span. A non-positive resolution fits no texel grid and yields
+// zeros.
+[[nodiscard]] std::array<glm::mat4, kDirectionalShadowCascades>
+DirectionalShadowCascadeMatrices(const DirectionalLight& light,
+                                 const Camera& camera, int resolution,
+                                 std::span<float> texelsPerDepth);
 
 // Perspective view-projection of a spot light's view: the outer cone as the
 // field of view, the cone's range as the far plane, aspect one. A light

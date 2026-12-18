@@ -2214,6 +2214,239 @@ TEST_F(OpenGLRender, DirectionalShadowReachesPastTheOldFitRadiusClamp) {
     EXPECT_NEAR(shadowsOn[open], shadowsOff[open], 0.01F);
 }
 
+// The PCSS probe's fixed inputs. The receiver's fragments sit at depth
+// 0.5 with normal and sun direction both +Z, so the slope bias vanishes
+// and the comparison bias is the constant 0.001 alone. The sun's angular
+// size is 0.5 rad and the map's PCSS scale is 20 texels per depth unit,
+// so the penumbra's width in texels is ten times the occluder's depth
+// gap; the three occluder depths below put that width at the PCF floor,
+// mid-window, and past the tap cap, respectively.
+static_assert(kSize == 128);  // the probe's column indices assume it
+constexpr float kProbeSunAngularSize = 0.5F;
+constexpr float kProbeTexelsPerDepth = 20.0F;
+constexpr float kContactOccluderDepth = 0.5F - 1.0F / 256.0F;
+constexpr float kFarOccluderDepth = 0.25F;
+constexpr float kBeyondCapOccluderDepth = 0.0F;
+
+// Measures the sun's shadow-edge transition against a synthetic depth
+// map, driving shadow.glsl's cores directly - the production pipeline's
+// cascades put the penumbra below a screen pixel's width, so what must be
+// pinned is the cores' behaviour under controlled sunAngularSize and
+// texelsPerDepth.
+//
+// The map holds an occluder slab over its right half (column kSize/2
+// onward) at `occluderDepth` and the clear depth 1.0 elsewhere. The
+// light camera is a plain scale (lightVP), so uv follows gl_FragCoord
+// one screen pixel per map texel and every fragment's depth is exactly
+// 0.5; the normal and the sun direction are both +Z. The receiver's
+// fragments cross the slab's silhouette edge along the row y = kSize/2,
+// and the return is the attenuation of every column of that row: a
+// widened PCSS window spreads the partial columns around the edge, the
+// fixed window keeps them to two.
+std::vector<float> MeasureSoftShadowEdge(bool arrayMap, float occluderDepth,
+                                         float texelsPerDepth) {
+    const std::string core = ReadShaderSource(Asset("shaders/shadow.glsl"));
+    const std::string fragment =
+        "#version 460 core\n"
+        "#define kShadowCoresOnly\n" +
+        core +
+        (arrayMap
+             ? "\nuniform sampler2DArray shadowMaps;\n"
+               "uniform mat4 lightVP;\n"
+               "uniform float sunAngularSize;\n"
+               "uniform float texelsPerDepth;\n"
+               "out vec4 color;\n"
+               "void main() {\n"
+               "    vec3 worldPos = vec3((gl_FragCoord.xy - vec2(" +
+               std::to_string(kSize / 2) + ".0)) / " +
+               std::to_string(kSize) + ".0, 0.0);\n"
+               "    float atten = ShadowAtten2DArray(worldPos,\n"
+               "                                      vec3(0.0, 0.0, 1.0),\n"
+               "                                      vec3(0.0, 0.0, 1.0),\n"
+               "                                      lightVP, shadowMaps,\n"
+               "                                      0, 1.0, sunAngularSize,\n"
+               "                                      texelsPerDepth);\n"
+               "    color = vec4(vec3(atten), 1.0);\n"
+               "}\n"
+             : "\nuniform sampler2D shadowMap;\n"
+               "uniform mat4 lightVP;\n"
+               "uniform float sunAngularSize;\n"
+               "uniform float texelsPerDepth;\n"
+               "out vec4 color;\n"
+               "void main() {\n"
+               "    vec3 worldPos = vec3((gl_FragCoord.xy - vec2(" +
+               std::to_string(kSize / 2) + ".0)) / " + std::to_string(kSize) +
+               ".0, 0.0);\n"
+               "    float atten = ShadowAtten2D(worldPos,\n"
+               "                                vec3(0.0, 0.0, 1.0),\n"
+               "                                vec3(0.0, 0.0, 1.0), lightVP,\n"
+               "                                shadowMap, 1.0,\n"
+               "                                sunAngularSize, texelsPerDepth);\n"
+               "    color = vec4(vec3(atten), 1.0);\n"
+               "}\n");
+
+    // The occluder slab's depths, one float per texel: the right half at
+    // `occluderDepth`, the rest at the clear depth.
+    std::vector<float> depths(static_cast<std::size_t>(kSize) * kSize);
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            depths[static_cast<std::size_t>(y) * kSize + x] =
+                x >= kSize / 2 ? occluderDepth : 1.0F;
+        }
+    }
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    const GLenum target = arrayMap ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D;
+    glBindTexture(target, texture);
+    // 32F, not the production 24: the upload takes floats directly, and
+    // every depth the probe writes is exactly representable either way.
+    if (arrayMap) {
+        glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT32F, kSize,
+                     kSize, 1, 0, GL_DEPTH_COMPONENT, GL_FLOAT,
+                     depths.data());
+    } else {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, kSize, kSize,
+                     0, GL_DEPTH_COMPONENT, GL_FLOAT, depths.data());
+    }
+    glTextureParameteri(texture, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTextureParameteri(texture, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTextureParameteri(texture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTextureParameteri(texture, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    if (arrayMap) {
+        glTextureParameteri(texture, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    }
+
+    // The light camera: a plain scale, so worldPos (gl_FragCoord mapped
+    // to [-0.5, 0.5]) lands at uv = gl_FragCoord / kSize and depth 0.5.
+    glm::mat4 lightVP{1.0F};
+    lightVP[0][0] = 2.0F;
+    lightVP[1][1] = 2.0F;
+
+    auto shader = std::make_shared<Shader>();
+    shader->AddShader(ReadShaderSource(Asset("shaders/fullscreen.vsh")),
+                      ShaderType::Vertex);
+    shader->AddShader(fragment, ShaderType::Fragment);
+    shader->Link();
+
+    RenderTarget targetFbo;
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glClearColor(0.0F, 0.0F, 0.0F, 0.0F);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    shader->Use();
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(target, texture);
+    glUniform1i(shader->GetUniformLocation(arrayMap ? "shadowMaps"
+                                                    : "shadowMap"),
+                0);
+    glUniformMatrix4fv(shader->GetUniformLocation("lightVP"), 1, GL_FALSE,
+                       glm::value_ptr(lightVP));
+    glUniform1f(shader->GetUniformLocation("sunAngularSize"),
+                kProbeSunAngularSize);
+    glUniform1f(shader->GetUniformLocation("texelsPerDepth"), texelsPerDepth);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindTexture(target, 0);
+    glDeleteTextures(1, &texture);
+
+    const Image image = targetFbo.Read();
+    std::vector<float> row(kSize);
+    for (int x = 0; x < kSize; ++x) {
+        row[static_cast<std::size_t>(x)] =
+            image[(static_cast<std::size_t>(kSize / 2) * kSize + x) * 4] /
+            255.0F;
+    }
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    return row;
+}
+
+// The columns whose attenuation sits strictly between full sun and full
+// shadow: the penumbra's width on screen.
+int CountPartialColumns(const std::vector<float>& row) {
+    return static_cast<int>(std::ranges::count_if(
+        row, [](float atten) { return atten > 0.0F && atten < 1.0F; }));
+}
+
+TEST_F(OpenGLRender, DirectionalSoftShadowWidensItsEdgeWithOccluderDistance) {
+    // The 2D core's PCSS: the occluder's depth gap under the receiver
+    // sets the penumbra's width in texels, and the PCF window widens to
+    // it. The probe's scale makes the width ten times the gap, so the
+    // touching occluder's 1/256 gap lands on the floor radius (the fixed
+    // window's two partial columns), the quarter-unit gap on radius 2
+    // (four), and the half-unit gap past the cap on radius 4 (six
+    // partial columns, 62 through 67 - columns 61 and below find no
+    // blocker within the search's reach and stay full sun). Without the
+    // PCSS the fixed window gives every case the same two columns and
+    // the widening assertions fail.
+    const auto contact =
+        MeasureSoftShadowEdge(false, kContactOccluderDepth,
+                              kProbeTexelsPerDepth);
+    const auto far =
+        MeasureSoftShadowEdge(false, kFarOccluderDepth, kProbeTexelsPerDepth);
+    const auto beyondCap = MeasureSoftShadowEdge(
+        false, kBeyondCapOccluderDepth, kProbeTexelsPerDepth);
+    const auto withoutScale =
+        MeasureSoftShadowEdge(false, kFarOccluderDepth, 0.0F);
+
+    // A touching occluder stays sharp: the floor raises the penumbra to
+    // the fixed window, whose transition is two columns wide.
+    EXPECT_EQ(CountPartialColumns(contact), 2);
+    // The farther occluder widens the transition - the headlight
+    // assertion: strictly more partial columns than the touching case.
+    EXPECT_EQ(CountPartialColumns(far), 4);
+    EXPECT_GT(CountPartialColumns(far), CountPartialColumns(contact));
+    // Past the cap's penumbra still widens to radius 4, short of the
+    // search's reach.
+    EXPECT_EQ(CountPartialColumns(beyondCap), 6);
+    // No PCSS scale keeps the fixed window: the far occluder's edge no
+    // wider than the touching case's.
+    EXPECT_EQ(CountPartialColumns(withoutScale), 2);
+    // The transition straddles the silhouette edge at column kSize/2:
+    // one column sun-side of it fully lit, one shadow-side fully
+    // shadowed, for the fixed window.
+    EXPECT_EQ(contact[62], 1.0F);
+    EXPECT_EQ(contact[65], 0.0F);
+    // Exact attenuation pins the radii. At radius 2 the column two
+    // texels sun-side of the edge (62) sees twenty lit taps of
+    // twenty-five - only the edge column itself occludes - and column
+    // 65, one texel shadow-side, sees five of twenty-five. At radius 4
+    // column 62 sees fifty-four of eighty-one: the window reaches three
+    // occluded columns of its nine. At the floor the edge-adjacent
+    // column 63 sees six of nine.
+    EXPECT_NEAR(far[62], 20.0F / 25.0F, 1.0F / 255.0F);
+    EXPECT_NEAR(far[65], 5.0F / 25.0F, 1.0F / 255.0F);
+    EXPECT_NEAR(contact[63], 6.0F / 9.0F, 1.0F / 255.0F);
+    EXPECT_NEAR(beyondCap[62], 54.0F / 81.0F, 1.0F / 255.0F);
+}
+
+TEST_F(OpenGLRender,
+       DirectionalArraySoftShadowWidensItsEdgeWithOccluderDistance) {
+    // The array core - the forward pass folds every shadow-casting
+    // source's map into one sampler2DArray - widens its edge the same
+    // way the 2D core does: same probe, same depths, same expected
+    // widths. The two cores carry the blocker search and the window
+    // logic separately, so each is pinned on its own.
+    const auto contact =
+        MeasureSoftShadowEdge(true, kContactOccluderDepth,
+                              kProbeTexelsPerDepth);
+    const auto far =
+        MeasureSoftShadowEdge(true, kFarOccluderDepth, kProbeTexelsPerDepth);
+    const auto beyondCap = MeasureSoftShadowEdge(
+        true, kBeyondCapOccluderDepth, kProbeTexelsPerDepth);
+
+    EXPECT_EQ(CountPartialColumns(contact), 2);
+    EXPECT_EQ(CountPartialColumns(far), 4);
+    EXPECT_GT(CountPartialColumns(far), CountPartialColumns(contact));
+    EXPECT_EQ(CountPartialColumns(beyondCap), 6);
+    EXPECT_EQ(contact[62], 1.0F);
+    EXPECT_EQ(contact[65], 0.0F);
+    EXPECT_NEAR(far[62], 20.0F / 25.0F, 1.0F / 255.0F);
+    EXPECT_NEAR(far[65], 5.0F / 25.0F, 1.0F / 255.0F);
+    EXPECT_NEAR(contact[63], 6.0F / 9.0F, 1.0F / 255.0F);
+    EXPECT_NEAR(beyondCap[62], 54.0F / 81.0F, 1.0F / 255.0F);
+}
+
 TEST_F(OpenGLRender, SpotShadowsDarkenWhatTheOccluderBlocks) {
     // Mirroring the directional test: the spot's depth map darkens
     // exactly what the occluder blocks. Spot shadows ship off, so the

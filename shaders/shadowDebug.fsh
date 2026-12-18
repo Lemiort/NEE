@@ -24,6 +24,8 @@ uniform sampler2D cascadeShadowSampler1;
 uniform sampler2D cascadeShadowSampler2;
 uniform sampler2D cascadeShadowSampler3;
 uniform float shadowStrength;
+uniform float sunAngularSize;
+uniform float cascadeTexelsPerDepth[kShadowCascadeCount];
 uniform vec3 s_vCamPos;
 
 // The G-buffer's position and normal, on the units the light passes'
@@ -95,11 +97,13 @@ void main()
     float shadowLow = ShadowAtten2D(position, normal, toLight,
                                     lightVP[lowCascade],
                                     CascadeShadowMap(lowCascade),
-                                    shadowStrength);
+                                    shadowStrength, sunAngularSize,
+                                    cascadeTexelsPerDepth[lowCascade]);
     float shadowHigh = ShadowAtten2D(position, normal, toLight,
                                      lightVP[highCascade],
                                      CascadeShadowMap(highCascade),
-                                     shadowStrength);
+                                     shadowStrength, sunAngularSize,
+                                     cascadeTexelsPerDepth[highCascade]);
 
     float shadow = mix(shadowLow, shadowHigh, fadeWeight);
     vec3 band = mix(CascadeColor(lowCascade), CascadeColor(highCascade),
