@@ -153,16 +153,13 @@ void ForwardPipeline::PrepareLighting(const SceneView& scene,
     glUniform1f(exposureScaleUniform_, ExposureScale(scene.camera));
     glUniform3f(cameraPositionUniform_, scene.camera.GetPos().x,
                 scene.camera.GetPos().y, scene.camera.GetPos().z);
-    // The sun's cascades: the boundaries in view depth - the same
-    // fractions of the camera's depth range the matrix helper fits each
-    // cascade to - and the camera's forward axis the shader measures
-    // view depth along.
+    // The sun's cascades: the geometric boundary depths the matrix helper
+    // fits each cascade to - and the camera's forward axis the shader
+    // measures view depth along.
     const float nearZ = scene.camera.GetZNear();
     const float farZ = scene.camera.GetZFar();
-    std::array<float, kDirectionalShadowCascades + 1> shadowSplits{};
-    for (std::size_t i = 0; i < shadowSplits.size(); ++i) {
-        shadowSplits[i] = nearZ + kShadowSplitRatios[i] * (farZ - nearZ);
-    }
+    const std::array<float, kDirectionalShadowCascades + 1> shadowSplits =
+        CascadeSplitDepths(nearZ, farZ);
     glUniform1fv(shadowSplitsUniform_,
                  static_cast<GLsizei>(shadowSplits.size()),
                  shadowSplits.data());

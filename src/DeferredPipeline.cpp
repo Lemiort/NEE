@@ -250,10 +250,8 @@ void DeferredPipeline::RenderShadowDebug(const SceneView& scene) {
     // along: the same upload the directional light pass makes.
     const float nearZ = scene.camera.GetZNear();
     const float farZ = scene.camera.GetZFar();
-    std::array<float, kDirectionalShadowCascades + 1> splits{};
-    for (std::size_t i = 0; i < splits.size(); ++i) {
-        splits[i] = nearZ + kShadowSplitRatios[i] * (farZ - nearZ);
-    }
+    const std::array<float, kDirectionalShadowCascades + 1> splits =
+        CascadeSplitDepths(nearZ, farZ);
     glUniform1fv(
         shadowDebugShader_->GetUniformLocation("shadowSplits[0]"),
         static_cast<GLsizei>(splits.size()), splits.data());
@@ -539,14 +537,12 @@ void DeferredPipeline::DirectionalLightPass(const DirectionalLight& light,
         directionalLightShader_->GetUniformLocation("lightVP[0]"),
         static_cast<GLsizei>(shadow.matrices.size()), GL_FALSE,
         glm::value_ptr(shadow.matrices[0]));
-    // The cascade boundaries in view depth: the same fractions of the
-    // camera's depth range the matrix helper fits each cascade to.
+    // The cascade boundaries in view depth: the geometric progression the
+    // matrix helper fits each cascade to.
     const float nearZ = camera.GetZNear();
     const float farZ = camera.GetZFar();
-    std::array<float, kDirectionalShadowCascades + 1> splits{};
-    for (std::size_t i = 0; i < splits.size(); ++i) {
-        splits[i] = nearZ + kShadowSplitRatios[i] * (farZ - nearZ);
-    }
+    const std::array<float, kDirectionalShadowCascades + 1> splits =
+        CascadeSplitDepths(nearZ, farZ);
     glUniform1fv(directionalLightShader_->GetUniformLocation("shadowSplits[0]"),
                  static_cast<GLsizei>(splits.size()), splits.data());
     // View depth is measured along this: the camera's forward axis.

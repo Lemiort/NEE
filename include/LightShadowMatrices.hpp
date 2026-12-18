@@ -30,11 +30,11 @@ inline constexpr float kShadowNearClip = 0.05F;
 // to its slice of the camera's depth range.
 inline constexpr std::size_t kDirectionalShadowCascades = 4;
 
-// The cascade boundaries as fractions of the camera's view depth range:
-// the splits at 0 / 0.03 / 0.1 / 0.3 / 1 of near..far put most texels near
-// the camera.
-inline constexpr std::array<float, kDirectionalShadowCascades + 1>
-    kShadowSplitRatios{0.0F, 0.03F, 0.1F, 0.3F, 1.0F};
+// The cascade boundary view depths: a geometric progression from near to
+// far, each boundary an equal logarithmic step, so each cascade's depth
+// span grows with its distance instead of with the far plane.
+[[nodiscard]] std::array<float, kDirectionalShadowCascades + 1>
+CascadeSplitDepths(float nearZ, float farZ);
 
 // The cross-fade band fraction around an internal cascade boundary; mirrors
 // shadow.glsl's kShadowCascadeFadeFraction so the fitted boxes cover every
@@ -42,12 +42,12 @@ inline constexpr std::array<float, kDirectionalShadowCascades + 1>
 inline constexpr float kShadowCascadeFadeFraction = 0.15F;
 
 // The cascades' view-projections: cascade `i`'s orthographic box fits the
-// camera frustum's slice between split depths `i` and `i + 1`, widened by
-// the cross-fade bands the shader blends over at the bounding splits, its
-// edges snapped outward onto the map's texel grid (`resolution` texels per
-// unsnapped edge) so shadows do not shimmer. No world-radius clamp - the
-// cascades cover the camera's whole depth range. A zero direction yields
-// identities.
+// camera frustum's slice between the geometric split depths `i` and
+// `i + 1`, widened by the cross-fade bands the shader blends over at the
+// bounding splits, its edges snapped outward onto the map's texel grid
+// (`resolution` texels per unsnapped edge) so shadows do not shimmer. No
+// world-radius clamp - the cascades cover the camera's whole depth range.
+// A zero direction yields identities.
 [[nodiscard]] std::array<glm::mat4, kDirectionalShadowCascades>
 DirectionalShadowCascadeMatrices(const DirectionalLight& light,
                                  const Camera& camera, int resolution);
