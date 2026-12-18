@@ -65,4 +65,15 @@ inline constexpr std::size_t kCubeFaceCount = 6;
 [[nodiscard]] std::array<glm::mat4, kCubeFaceCount> PointLightCubeMatrices(
     const glm::vec3& position, float nearZ, float farZ);
 
+// An array of identity clip matrices. Value-initialization fills zeros,
+// not identities, hence the loop.
+template <std::size_t Count>
+[[nodiscard]] std::array<glm::mat4, Count> IdentityMatrices() {
+    std::array<glm::mat4, Count> matrices{};
+    for (glm::mat4& matrix : matrices) {
+        matrix = glm::mat4{1.0F};
+    }
+    return matrices;
+}
+
 #endif  // LIGHT_SHADOW_MATRICES_HPP_INCLUDED

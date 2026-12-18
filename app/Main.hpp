@@ -142,8 +142,6 @@ private:
     std::unique_ptr<ImGuiOverlay> overlay_;
     float timeScale_ = 1.0F;
     float skySunDegrees_ = 20.0F;
-    // Command-line capture tooling state; see SetInitialCameraPose and
-    // EnableAutoCapture.
     bool hasInitialCameraPose_ = false;
     glm::vec3 initialCameraPos_;
     float initialCameraYaw_ = 0.0F;

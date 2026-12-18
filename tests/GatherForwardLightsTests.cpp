@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <limits>
 #include <glm/geometric.hpp>
 #include <span>
 #include <string>
@@ -52,6 +53,15 @@ int ShaderDefine(const std::string& source, std::string_view name) {
     const std::size_t start = source.find(marker);
     if (start == std::string::npos) return -1;
     return std::stoi(source.substr(start + marker.size()));
+}
+
+// The float a shader's `#define name value` line carries, NaN if absent.
+float ShaderFloatDefine(const std::string& source, std::string_view name) {
+    const std::string marker = "#define " + std::string(name) + " ";
+    const std::size_t start = source.find(marker);
+    if (start == std::string::npos)
+        return std::numeric_limits<float>::quiet_NaN();
+    return std::stof(source.substr(start + marker.size()));
 }
 
 }  // namespace
@@ -303,6 +313,18 @@ TEST(GatherForwardLights, ShaderSlotCapsAndCascadeCountMatchThePipelineConstants
               ForwardPipeline::kPointShadowSlots);
     EXPECT_EQ(ShaderDefine(source, "kForwardDirShadowCascades"),
               static_cast<int>(kDirectionalShadowCascades));
+}
+
+// DSDirectionalLight.fsh's cascade count and shadow.glsl's fade band mirror
+// LightShadowMatrices.hpp's constants; this test is what keeps them in step.
+TEST(GatherForwardLights, ShaderFadeBandAndCascadeCountMatchTheEngineConstants) {
+    const std::string deferred =
+        ReadShaderSource("shaders/DSDirectionalLight.fsh");
+    EXPECT_EQ(ShaderDefine(deferred, "kShadowCascadeCount"),
+              static_cast<int>(kDirectionalShadowCascades));
+    const std::string core = ReadShaderSource("shaders/shadow.glsl");
+    EXPECT_FLOAT_EQ(ShaderFloatDefine(core, "kShadowCascadeFadeFraction"),
+                    kShadowCascadeFadeFraction);
 }
 
 // The array's depth follows the layout GatherForwardLights assigns: every

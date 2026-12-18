@@ -19,23 +19,6 @@ bool EmitsLight(const Light& light) {
     return light.GetColor() != glm::vec3(0.0F);
 }
 
-// Value-initialization fills zeros, not identities, hence the loop.
-std::array<glm::mat4, kCubeFaceCount> IdentityCubeMatrices() {
-    std::array<glm::mat4, kCubeFaceCount> matrices{};
-    for (glm::mat4& matrix : matrices) {
-        matrix = glm::mat4{1.0F};
-    }
-    return matrices;
-}
-
-// Value-initialization fills zeros, not identities, hence the loop.
-std::array<glm::mat4, kDirectionalShadowCascades> IdentityCascadeMatrices() {
-    std::array<glm::mat4, kDirectionalShadowCascades> matrices{};
-    for (glm::mat4& matrix : matrices) {
-        matrix = glm::mat4{1.0F};
-    }
-    return matrices;
-}
 }  // namespace
 
 ShadowPass::ShadowPass(GLsizei resolution) : resolution_(resolution) {
@@ -68,7 +51,8 @@ void ShadowPass::Render(const SceneView& scene) {
             }
         }
         if (directionalMatrices_.size() <= index) {
-            directionalMatrices_.resize(index + 1, IdentityCascadeMatrices());
+            directionalMatrices_.resize(
+                index + 1, IdentityMatrices<kDirectionalShadowCascades>());
         }
         const std::array<glm::mat4, kDirectionalShadowCascades> matrices =
             DirectionalShadowCascadeMatrices(light, scene.camera, resolution_);
@@ -114,7 +98,8 @@ void ShadowPass::Render(const SceneView& scene) {
             pointCubeMaps_[index] = std::make_unique<CubeShadowMapFBO>();
         }
         if (pointMatrices_.size() <= index) {
-            pointMatrices_.resize(index + 1, IdentityCubeMatrices());
+            pointMatrices_.resize(
+                index + 1, IdentityMatrices<kCubeFaceCount>());
         }
         const std::array<glm::mat4, kCubeFaceCount> matrices =
             PointLightCubeMatrices(light.GetPosition(), kShadowNearClip,
@@ -164,7 +149,7 @@ glm::mat4 ShadowPass::GetSpotMatrix(std::size_t index) const noexcept {
 std::array<glm::mat4, kCubeFaceCount> ShadowPass::GetPointCubeMatrices(
     std::size_t index) const noexcept {
     return index < pointMatrices_.size() ? pointMatrices_[index]
-                                         : IdentityCubeMatrices();
+                                         : IdentityMatrices<kCubeFaceCount>();
 }
 
 DirectionalShadow ShadowPass::GetDirectionalShadow(

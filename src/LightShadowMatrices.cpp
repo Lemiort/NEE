@@ -46,8 +46,6 @@ FrustumSliceBox FitFrustumSlice(const Camera& camera, const glm::vec3& aim,
                                 const glm::vec3& lightUp, float lowDepth,
                                 float highDepth) {
     const glm::vec3 eye = camera.GetPos();
-    // The camera frustum's eight corners in world space, unprojected through
-    // the inverse view-projection.
     const glm::mat4 inverseViewProjection =
         glm::inverse(camera.GetViewProjectionMatrix());
     std::array<glm::vec3, 4> nearCorners{};
@@ -162,11 +160,8 @@ glm::mat4 DirectionalLightShadowMatrix(const DirectionalLight& light,
 std::array<glm::mat4, kDirectionalShadowCascades>
 DirectionalShadowCascadeMatrices(const DirectionalLight& light,
                                  const Camera& camera, int resolution) {
-    // Value-initialization fills zeros, not identities, hence the loop.
-    std::array<glm::mat4, kDirectionalShadowCascades> matrices{};
-    for (glm::mat4& matrix : matrices) {
-        matrix = glm::mat4{1.0F};
-    }
+    std::array<glm::mat4, kDirectionalShadowCascades> matrices =
+        IdentityMatrices<kDirectionalShadowCascades>();
     const glm::vec3 direction = light.GetDirection();
     if (!HasUsableDirection(direction)) {
         return matrices;
