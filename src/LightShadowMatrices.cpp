@@ -27,6 +27,78 @@ glm::vec3 LightCameraUp(const glm::vec3& aim) {
     return std::abs(aim.y) > kParallelUp ? glm::vec3{0.0F, 0.0F, 1.0F}
                                          : glm::vec3{0.0F, 1.0F, 0.0F};
 }
+
+// The light-space bounds of a camera-frustum slice: its eight corners,
+// where the slice's two depth planes cut the frustum, bounded from the
+// camera position along the light's right, up and aim axes.
+struct FrustumSliceBox {
+    float minX, maxX;
+    float minY, maxY;
+    float minDepth, maxDepth;
+};
+
+// The eight frustum corners between two view depths, unprojected through
+// the inverse view-projection and bounded in the light's axes. A perspective
+// frustum's cross-section scales with its depth, so each corner sits on the
+// eye ray through the near-plane corner at the same NDC xy.
+FrustumSliceBox FitFrustumSlice(const Camera& camera, const glm::vec3& aim,
+                                const glm::vec3& right,
+                                const glm::vec3& lightUp, float lowDepth,
+                                float highDepth) {
+    const glm::vec3 eye = camera.GetPos();
+    // The camera frustum's eight corners in world space, unprojected through
+    // the inverse view-projection.
+    const glm::mat4 inverseViewProjection =
+        glm::inverse(camera.GetViewProjectionMatrix());
+    std::array<glm::vec3, 4> nearCorners{};
+    std::size_t corner = 0;
+    for (const glm::vec2 xy : {glm::vec2{-1.0F, -1.0F},
+                               glm::vec2{1.0F, -1.0F},
+                               glm::vec2{-1.0F, 1.0F},
+                               glm::vec2{1.0F, 1.0F}}) {
+        const glm::vec4 world =
+            inverseViewProjection * glm::vec4(xy.x, xy.y, -1.0F, 1.0F);
+        nearCorners[corner++] = glm::vec3(world) / world.w;
+    }
+    FrustumSliceBox box{};
+    box.minX = std::numeric_limits<float>::max();
+    box.maxX = std::numeric_limits<float>::lowest();
+    box.minY = std::numeric_limits<float>::max();
+    box.maxY = std::numeric_limits<float>::lowest();
+    box.minDepth = std::numeric_limits<float>::max();
+    box.maxDepth = std::numeric_limits<float>::lowest();
+    const float nearZ = camera.GetZNear();
+    for (float depth : {lowDepth, highDepth}) {
+        const float scale = depth / nearZ;
+        for (const glm::vec3& nearCorner : nearCorners) {
+            const glm::vec3 relative = (nearCorner - eye) * scale;
+            const float x = glm::dot(relative, right);
+            const float y = glm::dot(relative, lightUp);
+            const float distance = glm::dot(relative, aim);
+            box.minX = std::min(box.minX, x);
+            box.maxX = std::max(box.maxX, x);
+            box.minY = std::min(box.minY, y);
+            box.maxY = std::max(box.maxY, y);
+            box.minDepth = std::min(box.minDepth, distance);
+            box.maxDepth = std::max(box.maxDepth, distance);
+        }
+    }
+    return box;
+}
+
+// Snaps one light-space axis onto the map's texel grid: the grid's zero
+// sits at the light-space origin, so a static world point keeps its texel
+// while the camera moves and shadows do not shimmer. The low edge falls to
+// its grid line and the high edge rises to its, so the box keeps holding
+// the slice; a non-positive resolution skips the snap.
+void SnapAxisToTexelGrid(float& low, float& high, int resolution) {
+    if (resolution <= 0) {
+        return;
+    }
+    const float texelSize = (high - low) / static_cast<float>(resolution);
+    low = std::floor(low / texelSize) * texelSize;
+    high = std::ceil(high / texelSize) * texelSize;
+}
 }  // namespace
 
 glm::mat4 DirectionalLightShadowMatrix(const DirectionalLight& light,
@@ -43,45 +115,17 @@ glm::mat4 DirectionalLightShadowMatrix(const DirectionalLight& light,
     const glm::vec3 lightUp = glm::cross(right, aim);
     const glm::vec3 eye = camera.GetPos();
 
-    // The camera frustum's eight corners in world space, unprojected through
-    // the inverse view-projection.
-    const glm::mat4 inverseViewProjection =
-        glm::inverse(camera.GetViewProjectionMatrix());
-    float minX = std::numeric_limits<float>::max();
-    float maxX = std::numeric_limits<float>::lowest();
-    float minY = std::numeric_limits<float>::max();
-    float maxY = std::numeric_limits<float>::lowest();
-    float minDistance = std::numeric_limits<float>::max();
-    float maxDistance = std::numeric_limits<float>::lowest();
-    for (const glm::vec2 corner : {glm::vec2{-1.0F, -1.0F},
-                                   glm::vec2{1.0F, -1.0F},
-                                   glm::vec2{-1.0F, 1.0F},
-                                   glm::vec2{1.0F, 1.0F}}) {
-        for (float depth : {-1.0F, 1.0F}) {
-            glm::vec4 world = inverseViewProjection *
-                              glm::vec4{corner.x, corner.y, depth, 1.0F};
-            world /= world.w;
-            const glm::vec3 relative = glm::vec3(world) - eye;
-            const float x = glm::dot(relative, right);
-            const float y = glm::dot(relative, lightUp);
-            const float distance = glm::dot(relative, aim);
-            minX = std::min(minX, x);
-            maxX = std::max(maxX, x);
-            minY = std::min(minY, y);
-            maxY = std::max(maxY, y);
-            minDistance = std::min(minDistance, distance);
-            maxDistance = std::max(maxDistance, distance);
-        }
-    }
+    const FrustumSliceBox slice = FitFrustumSlice(
+        camera, aim, right, lightUp, camera.GetZNear(), camera.GetZFar());
 
     // Centre the box on the camera, clamped to the fit radius.
     const auto halfExtent = [fitRadius](float low, float high) {
         const float reach = std::max(std::max(-low, high), kMinHalfExtent);
         return std::clamp(reach, kMinHalfExtent, fitRadius);
     };
-    const float halfX = halfExtent(minX, maxX);
-    const float halfY = halfExtent(minY, maxY);
-    const float halfZ = halfExtent(minDistance, maxDistance);
+    const float halfX = halfExtent(slice.minX, slice.maxX);
+    const float halfY = halfExtent(slice.minY, slice.maxY);
+    const float halfZ = halfExtent(slice.minDepth, slice.maxDepth);
 
     const glm::mat4 view = glm::lookAtRH(eye, eye + aim, up);
     // orthoRH_NO maps eye-space z = -zNear to -1 and z = -zFar to +1, so
@@ -89,6 +133,57 @@ glm::mat4 DirectionalLightShadowMatrix(const DirectionalLight& light,
     const glm::mat4 projection =
         glm::orthoRH_NO(-halfX, halfX, -halfY, halfY, -halfZ, halfZ);
     return projection * view;
+}
+
+std::array<glm::mat4, kDirectionalShadowCascades>
+DirectionalShadowCascadeMatrices(const DirectionalLight& light,
+                                 const Camera& camera, int resolution) {
+    // Value-initialization fills zeros, not identities, hence the loop.
+    std::array<glm::mat4, kDirectionalShadowCascades> matrices{};
+    for (glm::mat4& matrix : matrices) {
+        matrix = glm::mat4{1.0F};
+    }
+    const glm::vec3 direction = light.GetDirection();
+    if (!HasUsableDirection(direction)) {
+        return matrices;
+    }
+    const glm::vec3 aim = glm::normalize(direction);
+    const glm::vec3 up = LightCameraUp(aim);
+    // The same basis lookAtRH builds: right-handed, aim along -Z.
+    const glm::vec3 right = glm::normalize(glm::cross(aim, up));
+    const glm::vec3 lightUp = glm::cross(right, aim);
+    const glm::vec3 eye = camera.GetPos();
+    const float nearZ = camera.GetZNear();
+    const float farZ = camera.GetZFar();
+    const glm::mat4 view = glm::lookAtRH(eye, eye + aim, up);
+
+    for (std::size_t cascade = 0; cascade < kDirectionalShadowCascades;
+         ++cascade) {
+        const float lowDepth =
+            nearZ + kShadowSplitRatios[cascade] * (farZ - nearZ);
+        const float highDepth =
+            nearZ + kShadowSplitRatios[cascade + 1] * (farZ - nearZ);
+        const FrustumSliceBox slice =
+            FitFrustumSlice(camera, aim, right, lightUp, lowDepth, highDepth);
+        // The slice's bounds sit relative to the camera; the texel grid
+        // anchors at the light-space origin, so snap in absolute
+        // coordinates and shift back into the view's frame afterwards.
+        const float eyeX = glm::dot(eye, right);
+        const float eyeY = glm::dot(eye, lightUp);
+        float lowX = slice.minX + eyeX;
+        float highX = slice.maxX + eyeX;
+        float lowY = slice.minY + eyeY;
+        float highY = slice.maxY + eyeY;
+        SnapAxisToTexelGrid(lowX, highX, resolution);
+        SnapAxisToTexelGrid(lowY, highY, resolution);
+        // orthoRH_NO maps eye-space z = -zNear to -1 and z = -zFar to +1,
+        // so stored depth grows away from the sun.
+        const glm::mat4 projection = glm::orthoRH_NO(
+            lowX - eyeX, highX - eyeX, lowY - eyeY, highY - eyeY,
+            slice.minDepth, slice.maxDepth);
+        matrices[cascade] = projection * view;
+    }
+    return matrices;
 }
 
 glm::mat4 SpotLightShadowMatrix(const SpotLight& light) {

@@ -26,6 +26,26 @@ inline constexpr float kShadowNearClip = 0.05F;
     const DirectionalLight& light, const Camera& camera,
     float fitRadius = kShadowFitRadius);
 
+// A directional light's shadow splits into this many cascades, each fitted
+// to its slice of the camera's depth range.
+inline constexpr std::size_t kDirectionalShadowCascades = 4;
+
+// The cascade boundaries as fractions of the camera's view depth range:
+// the splits at 0 / 0.03 / 0.1 / 0.3 / 1 of near..far put most texels near
+// the camera.
+inline constexpr std::array<float, kDirectionalShadowCascades + 1>
+    kShadowSplitRatios{0.0F, 0.03F, 0.1F, 0.3F, 1.0F};
+
+// The cascades' view-projections: cascade `i`'s orthographic box fits the
+// camera frustum's slice between split depths `i` and `i + 1`, its edges
+// snapped outward onto the map's texel grid (`resolution` texels per
+// unsnapped edge) so shadows do not shimmer. No world-radius clamp - the
+// cascades cover the camera's whole depth range. A zero direction yields
+// identities.
+[[nodiscard]] std::array<glm::mat4, kDirectionalShadowCascades>
+DirectionalShadowCascadeMatrices(const DirectionalLight& light,
+                                 const Camera& camera, int resolution);
+
 // Perspective view-projection of a spot light's view: the outer cone as the
 // field of view, the cone's range as the far plane, aspect one. A light
 // without a direction yields the identity.

@@ -99,7 +99,7 @@ kForwardDirShadowCascades]`; the shader keeps `kForwardDirShadowSlots 2`
 
 ## Subtasks (sequential; each must build clean and pass ctest)
 
-- [ ] **1. Cascade matrix math** — `LightShadowMatrices` gains
+- [x] **1. Cascade matrix math** — `LightShadowMatrices` gains
       `kDirectionalShadowCascades`, the split ratios and the frustum-slice fit
       helper; `DirectionalShadowCascadeMatrices(light, camera)` returns
       `std::array<glm::mat4, kDirectionalShadowCascades>` with texel snapping,

@@ -6,9 +6,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 
 #include <glm/ext/matrix_float4x4.hpp>
 #include <glm/ext/vector_float2.hpp>
@@ -65,6 +67,58 @@ constexpr std::array<glm::vec3, kCubeFaceCount> kFaceDirections{
     glm::vec3{0.0F, -1.0F, 0.0F},
     glm::vec3{0.0F, 0.0F, 1.0F},
     glm::vec3{0.0F, 0.0F, -1.0F}};
+
+// The view depth of a cascade split: a fraction of the camera's depth
+// range, the same fractions the cascade matrices use.
+float CascadeSplitDepth(const Camera& camera, std::size_t split) {
+    return camera.GetZNear() +
+           kShadowSplitRatios[split] * (camera.GetZFar() - camera.GetZNear());
+}
+
+// The camera frustum's eight corners between two view depths: the near
+// plane's corners pushed out from the eye along their eye rays, re-derived
+// here from the camera's own matrices.
+std::array<glm::vec3, 8> FrustumSliceCorners(const Camera& camera,
+                                             float lowDepth,
+                                             float highDepth) {
+    const glm::vec3 eye = camera.GetPos();
+    const glm::mat4 inverseViewProjection =
+        glm::inverse(camera.GetViewProjectionMatrix());
+    std::array<glm::vec3, 4> nearCorners{};
+    std::size_t corner = 0;
+    for (const glm::vec2 xy : {glm::vec2{-1.0F, -1.0F},
+                               glm::vec2{1.0F, -1.0F},
+                               glm::vec2{-1.0F, 1.0F},
+                               glm::vec2{1.0F, 1.0F}}) {
+        const glm::vec4 world =
+            inverseViewProjection * glm::vec4(xy.x, xy.y, -1.0F, 1.0F);
+        nearCorners[corner++] = glm::vec3(world) / world.w;
+    }
+    std::array<glm::vec3, 8> corners{};
+    std::size_t placed = 0;
+    const float nearZ = camera.GetZNear();
+    for (float depth : {lowDepth, highDepth}) {
+        const float scale = depth / nearZ;
+        for (const glm::vec3& nearCorner : nearCorners) {
+            corners[placed++] = eye + (nearCorner - eye) * scale;
+        }
+    }
+    return corners;
+}
+
+// The light-space coordinate of a map uv along an axis: uv is affine in
+// the light position, so two probes a metre apart pin it down. The
+// coordinate sits in absolute light space, the frame the texel grid
+// anchors to.
+float MapCoordinateAtU(const glm::mat4& viewProjection,
+                       const glm::vec3& probe, const glm::vec3& axis,
+                       float uv, bool horizontal) {
+    const glm::vec2 uvA = ToTextureCoords(viewProjection, probe);
+    const glm::vec2 uvB = ToTextureCoords(viewProjection, probe + axis);
+    const float u = horizontal ? uvA.x : uvA.y;
+    const float perMetre = (horizontal ? uvB.x : uvB.y) - u;
+    return glm::dot(probe, axis) + (uv - u) / perMetre;
+}
 }  // namespace
 
 TEST(LightShadowMatrices, SunAtSeveralAnglesPutsTheCameraAtTheMapCentre) {
@@ -157,6 +211,132 @@ TEST(LightShadowMatrices, FitRadiusClampsTheOrthographicBox) {
     // ... fifteen do not. Unclamped, the box would reach the frustum's
     // far corners (~115 m along the aim) and keep both points inside.
     EXPECT_GT(ToDepth(viewProjection, camera.GetPos() + aim * 15.0F), 1.0F);
+}
+
+TEST(LightShadowMatrices, EveryCascadeBoxHoldsItsSliceCorners) {
+    const Camera camera(800, 600, 60.0F, 0.1F, 100.0F);
+    constexpr int kResolution = 1024;
+    // A corner may sit a float rounding's width off the map's edge.
+    constexpr float kEdgeSlack = 1e-3F;
+    for (const glm::vec3& raw : kSunDirections) {
+        DirectionalLight sun{};
+        sun.SetDirection(raw);
+        const std::array<glm::mat4, kDirectionalShadowCascades> matrices =
+            DirectionalShadowCascadeMatrices(sun, camera, kResolution);
+        for (std::size_t cascade = 0; cascade < matrices.size(); ++cascade) {
+            EXPECT_TRUE(IsFinite(matrices[cascade]))
+                << "cascade " << cascade;
+            EXPECT_NE(glm::determinant(matrices[cascade]), 0.0F)
+                << "cascade " << cascade;
+            const std::array<glm::vec3, 8> corners = FrustumSliceCorners(
+                camera, CascadeSplitDepth(camera, cascade),
+                CascadeSplitDepth(camera, cascade + 1));
+            for (const glm::vec3& corner : corners) {
+                const glm::vec2 uv = ToTextureCoords(matrices[cascade], corner);
+                const float depth = ToDepth(matrices[cascade], corner);
+                EXPECT_GE(uv.x, -kEdgeSlack) << "cascade " << cascade;
+                EXPECT_LE(uv.x, 1.0F + kEdgeSlack) << "cascade " << cascade;
+                EXPECT_GE(uv.y, -kEdgeSlack) << "cascade " << cascade;
+                EXPECT_LE(uv.y, 1.0F + kEdgeSlack) << "cascade " << cascade;
+                EXPECT_GE(depth, -kEdgeSlack) << "cascade " << cascade;
+                EXPECT_LE(depth, 1.0F + kEdgeSlack) << "cascade " << cascade;
+            }
+        }
+    }
+}
+
+TEST(LightShadowMatrices, CascadeSplitsStayOrderedInsideTheDepthRange) {
+    EXPECT_EQ(kShadowSplitRatios.size(), kDirectionalShadowCascades + 1);
+    EXPECT_FLOAT_EQ(kShadowSplitRatios.front(), 0.0F);
+    EXPECT_FLOAT_EQ(kShadowSplitRatios.back(), 1.0F);
+    for (std::size_t split = 1; split < kShadowSplitRatios.size(); ++split) {
+        EXPECT_GE(kShadowSplitRatios[split], kShadowSplitRatios[split - 1]);
+        EXPECT_LE(kShadowSplitRatios[split], 1.0F);
+    }
+    // The demo camera's depth range splits where the plan puts them: most
+    // texels near the camera, every boundary inside near..far.
+    const Camera camera(800, 600, 60.0F, 0.1F, 1000.0F);
+    float previous = camera.GetZNear();
+    for (float ratio : kShadowSplitRatios) {
+        const float boundary = camera.GetZNear() +
+                               ratio * (camera.GetZFar() - camera.GetZNear());
+        EXPECT_GE(boundary, previous);
+        EXPECT_GE(boundary, camera.GetZNear());
+        EXPECT_LE(boundary, camera.GetZFar());
+        previous = boundary;
+    }
+}
+
+TEST(LightShadowMatrices, SnappedCascadeEdgesLandOnTheTexelGrid) {
+    const Camera camera(800, 600, 60.0F, 0.1F, 100.0F);
+    constexpr int kResolution = 1024;
+    for (const glm::vec3& raw : kSunDirections) {
+        DirectionalLight sun{};
+        sun.SetDirection(raw);
+        const std::array<glm::mat4, kDirectionalShadowCascades> matrices =
+            DirectionalShadowCascadeMatrices(sun, camera, kResolution);
+        const glm::vec3 aim = glm::normalize(raw);
+        // The light camera's basis, the convention lookAtRH builds.
+        const glm::vec3 up = std::abs(aim.y) > 0.999F
+                                 ? glm::vec3{0.0F, 0.0F, 1.0F}
+                                 : glm::vec3{0.0F, 1.0F, 0.0F};
+        const glm::vec3 right = glm::normalize(glm::cross(aim, up));
+        const glm::vec3 lightUp = glm::cross(right, aim);
+        for (std::size_t cascade = 0; cascade < matrices.size(); ++cascade) {
+            const std::array<glm::vec3, 8> corners = FrustumSliceCorners(
+                camera, CascadeSplitDepth(camera, cascade),
+                CascadeSplitDepth(camera, cascade + 1));
+            // The unsnapped slice's absolute bounds along each snapped
+            // axis, re-derived here: the grid holds a texel per unsnapped
+            // edge, so every snapped edge is a whole texel count from the
+            // light-space origin.
+            float minX = std::numeric_limits<float>::max();
+            float maxX = std::numeric_limits<float>::lowest();
+            float minY = std::numeric_limits<float>::max();
+            float maxY = std::numeric_limits<float>::lowest();
+            for (const glm::vec3& corner : corners) {
+                minX = std::min(minX, glm::dot(corner, right));
+                maxX = std::max(maxX, glm::dot(corner, right));
+                minY = std::min(minY, glm::dot(corner, lightUp));
+                maxY = std::max(maxY, glm::dot(corner, lightUp));
+            }
+            const float texelX = (maxX - minX) / kResolution;
+            const float texelY = (maxY - minY) / kResolution;
+            const float edgeLowX = MapCoordinateAtU(matrices[cascade],
+                                                    camera.GetPos(), right,
+                                                    0.0F, true);
+            const float edgeHighX = MapCoordinateAtU(matrices[cascade],
+                                                     camera.GetPos(), right,
+                                                     1.0F, true);
+            const float edgeLowY = MapCoordinateAtU(matrices[cascade],
+                                                    camera.GetPos(), lightUp,
+                                                    0.0F, false);
+            const float edgeHighY = MapCoordinateAtU(matrices[cascade],
+                                                     camera.GetPos(), lightUp,
+                                                     1.0F, false);
+            EXPECT_NEAR(edgeLowX / texelX, std::round(edgeLowX / texelX), 1e-2F)
+                << "cascade " << cascade;
+            EXPECT_NEAR(edgeHighX / texelX, std::round(edgeHighX / texelX),
+                        1e-2F)
+                << "cascade " << cascade;
+            EXPECT_NEAR(edgeLowY / texelY, std::round(edgeLowY / texelY), 1e-2F)
+                << "cascade " << cascade;
+            EXPECT_NEAR(edgeHighY / texelY, std::round(edgeHighY / texelY),
+                        1e-2F)
+                << "cascade " << cascade;
+        }
+    }
+}
+
+TEST(LightShadowMatrices, AimlessSunCascadeYieldsIdentities) {
+    const Camera camera(800, 600, 60.0F, 0.1F, 100.0F);
+    DirectionalLight sun{};  // direction defaults to zero: no aim at all
+    const std::array<glm::mat4, kDirectionalShadowCascades> matrices =
+        DirectionalShadowCascadeMatrices(sun, camera, 1024);
+    for (std::size_t cascade = 0; cascade < matrices.size(); ++cascade) {
+        EXPECT_EQ(matrices[cascade], glm::mat4{1.0F})
+            << "cascade " << cascade;
+    }
 }
 
 TEST(SpotShadowMatrices, AxisHitsTheMapCentre) {
