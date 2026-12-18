@@ -128,7 +128,7 @@ rains) roughness-dropped streets are the showcase.
       target and compares against the CPU `SkyRadiance` within tolerance,
       with directions chosen so the excluded features cannot dominate; the
       existing sky tests stay green.
-- [ ] **2. SSR pass core** — `ScreenSpaceReflections` with
+- [x] **2. SSR pass core** — `ScreenSpaceReflections` with
       `shaders/DSScreenSpaceReflections.fsh`: the world-space march,
       reprojection, depth compare and binary refinement of decision 6, the
       scratch target and additive blend of decision 3, the Fresnel-times-

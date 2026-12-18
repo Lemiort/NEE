@@ -1,0 +1,240 @@
+#include "ScreenSpaceReflections.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <glm/common.hpp>
+#include <glm/geometric.hpp>
+#include <glm/gtc/type_ptr.hpp>
+#include <glm/trigonometric.hpp>
+#include <utility>
+
+#include "Pbr.hpp"
+
+namespace {
+// The shader's smoothstep, the twin of GLSL's. A collapsed band, which the
+// shader leaves undefined, steps cleanly here.
+float SmoothStep(float edge0, float edge1, float x) {
+    if (edge1 <= edge0)
+        return x < edge0 ? 0.0F : 1.0F;
+    const float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0F, 1.0F);
+    return t * t * (3.0F - 2.0F * t);
+}
+}  // namespace
+
+glm::vec3 ReflectionDirection(const glm::vec3& toViewer,
+                              const glm::vec3& normal) {
+    return glm::reflect(-glm::normalize(toViewer), glm::normalize(normal));
+}
+
+std::optional<glm::vec2> ReprojectToScreen(const glm::mat4& viewProjection,
+                                           const glm::vec3& position) {
+    const glm::vec4 clip = viewProjection * glm::vec4(position, 1.0F);
+    if (clip.w <= 1e-6F)
+        return std::nullopt;
+    return glm::vec2(0.5F * clip.x / clip.w + 0.5F,
+                     0.5F * clip.y / clip.w + 0.5F);
+}
+
+float ScreenPixelFootprint(float fovDegrees, GLsizei viewportHeight) {
+    return 2.0F * std::tan(glm::radians(fovDegrees) * 0.5F) /
+           std::max(viewportHeight, 1);
+}
+
+float RoughnessWeight(float roughness, float roughnessStart,
+                      float roughnessEnd) {
+    return 1.0F - SmoothStep(roughnessStart, roughnessEnd, roughness);
+}
+
+float DistanceFade(float distance, float maxDistance, float fadeStart,
+                   float fadeEnd) {
+    return 1.0F -
+           SmoothStep(fadeStart * maxDistance, fadeEnd * maxDistance, distance);
+}
+
+float ScreenEdgeFade(const glm::vec2& uv, float screenFadeStart) {
+    const float edge =
+        2.0F * std::max(std::abs(uv.x - 0.5F), std::abs(uv.y - 0.5F));
+    return 1.0F - SmoothStep(screenFadeStart, 1.0F, edge);
+}
+
+glm::vec3 ReflectionF0(const glm::vec3& baseColor, float metallic) {
+    return glm::mix(glm::vec3(kDielectricReflectance), baseColor, metallic);
+}
+
+ScreenSpaceReflections::ScreenSpaceReflections(
+    gsl_lite::not_null<std::shared_ptr<Shader>> marchShader,
+    gsl_lite::not_null<std::shared_ptr<Shader>> foldShader)
+    : marchShader_(std::move(marchShader)),
+      foldShader_(std::move(foldShader)) {
+    glCreateFramebuffers(1, &scratchFbo_);
+    glCreateFramebuffers(1, &foldFbo_);
+}
+
+ScreenSpaceReflections::~ScreenSpaceReflections() {
+    Release();
+    glDeleteFramebuffers(1, &scratchFbo_);
+    glDeleteFramebuffers(1, &foldFbo_);
+}
+
+void ScreenSpaceReflections::SetSky(const SkySettings& sky) {
+    sky_ = sky;
+}
+
+void ScreenSpaceReflections::Release() {
+    if (scratchTexture_ == 0)
+        return;
+    glNamedFramebufferTexture(scratchFbo_, GL_COLOR_ATTACHMENT0, 0, 0);
+    glDeleteTextures(1, &scratchTexture_);
+    scratchTexture_ = 0;
+}
+
+void ScreenSpaceReflections::Resize(GLsizei width, GLsizei height) {
+    Release();
+    width_ = width;
+    height_ = height;
+    glCreateTextures(GL_TEXTURE_2D, 1, &scratchTexture_);
+    glTextureStorage2D(scratchTexture_, 1, GL_RGBA16F, width, height);
+    glTextureParameteri(scratchTexture_, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTextureParameteri(scratchTexture_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTextureParameteri(scratchTexture_, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTextureParameteri(scratchTexture_, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glNamedFramebufferTexture(scratchFbo_, GL_COLOR_ATTACHMENT0,
+                              scratchTexture_, 0);
+    glNamedFramebufferDrawBuffer(scratchFbo_, GL_COLOR_ATTACHMENT0);
+}
+
+void ScreenSpaceReflections::UploadSkyUniforms(Shader& shader) const {
+    const auto location = [&shader](const char* name) {
+        return shader.GetUniformLocation(name);
+    };
+    const auto vector = [&location](const char* name, const glm::vec3& value) {
+        glUniform3fv(location(name), 1, glm::value_ptr(value));
+    };
+    const auto number = [&location](const char* name, float value) {
+        glUniform1f(location(name), value);
+    };
+    const auto cosRadius = [](float degrees) {
+        return glm::cos(glm::radians(degrees));
+    };
+    // The same upload PostProcess::DrawSky makes of the radiance chunk's
+    // uniforms — the stars and the clouds stay out, the chunk does not have
+    // them — plus whether the sky is drawn at all: the fallback must leave
+    // the background black where DrawSky would.
+    glUniform1i(location("model"),
+                sky_.model == SkyModel::Atmosphere ? 1 : 0);
+    vector("zenithColor", sky_.zenith);
+    vector("horizonColor", sky_.horizon);
+    vector("groundColor", sky_.ground);
+    vector("glowColor", sky_.glowColor);
+    number("glowExponent", sky_.glowExponent);
+    vector("sunDirection", sky_.sun.direction);
+    vector("sunColor", sky_.sun.color * sky_.sun.illuminance.Get());
+    number("sunCosRadius", cosRadius(sky_.sun.radiusDegrees));
+    vector("moonDirection", sky_.moon.direction);
+    vector("moonColor", sky_.moon.color * sky_.moon.illuminance.Get());
+    number("moonCosRadius", cosRadius(sky_.moon.radiusDegrees));
+    const SkyAtmosphere& air = sky_.atmosphere;
+    number("planetRadius", air.planetRadiusKm);
+    number("atmosphereRadius", air.planetRadiusKm + air.thicknessKm);
+    number("viewerAltitude", air.viewerAltitudeKm);
+    vector("rayleighScattering", air.rayleighScattering);
+    number("rayleighScaleHeight", air.rayleighScaleHeightKm);
+    number("mieScattering", air.mieScattering);
+    number("mieExtinction", air.mieExtinction);
+    number("mieScaleHeight", air.mieScaleHeightKm);
+    number("mieAnisotropy", air.mieAnisotropy);
+    vector("ozoneAbsorption", air.ozoneAbsorption);
+    number("ozoneAltitude", air.ozoneAltitudeKm);
+    number("ozoneHalfWidth", air.ozoneHalfWidthKm);
+    vector("horizonGlow", sky_.horizonGlow);
+    number("horizonGlowHeight", sky_.horizonGlowHeight);
+    number("skyStrength", sky_.enabled ? 1.0F : 0.0F);
+}
+
+void ScreenSpaceReflections::Render(GBuffer& gBuffer,
+                                    const Camera& camera, GLsizei width,
+                                    GLsizei height,
+                                    const ScreenSpaceReflectionSettings& settings) {
+    if (!settings.enabled || width <= 0 || height <= 0)
+        return;
+    if (width != width_ || height != height_)
+        Resize(width, height);
+
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    vertexArray_.Bind();
+
+    // The march into the scratch target: the G-buffer's targets on the units
+    // the light passes bind them, depth and the light accumulation target
+    // joining behind them.
+    glBindFramebuffer(GL_FRAMEBUFFER, scratchFbo_);
+    glViewport(0, 0, width, height);
+    // The march discards the pixels it has nothing to reflect, so the
+    // scratch must start empty or the fold would add stale texels onto the
+    // light target. glClearBufferfv clears the attachment without touching
+    // the app's clear colour.
+    const GLfloat black[4] = {0.0F, 0.0F, 0.0F, 0.0F};
+    glClearBufferfv(GL_COLOR, 0, black);
+    marchShader_->Use();
+    glBindTextureUnit(
+        4, gBuffer.GetTexture(GBuffer::GBUFFER_TEXTURE_TYPE_POSITION));
+    glBindTextureUnit(
+        5, gBuffer.GetTexture(GBuffer::GBUFFER_TEXTURE_TYPE_BASECOLOR));
+    glBindTextureUnit(
+        6, gBuffer.GetTexture(GBuffer::GBUFFER_TEXTURE_TYPE_NORMAL));
+    glBindTextureUnit(7,
+                      gBuffer.GetTexture(GBuffer::GBUFFER_TEXTURE_TYPE_METALLIC_ROUGHNESS));
+    glBindTextureUnit(8, gBuffer.GetDepthTexture());
+    glBindTextureUnit(9, gBuffer.GetLightTexture());
+    const auto location = [this](const char* name) {
+        return marchShader_->GetUniformLocation(name);
+    };
+    glUniform1i(location("gSampler4"), 4);
+    glUniform1i(location("gSampler5"), 5);
+    glUniform1i(location("gSampler6"), 6);
+    glUniform1i(location("gSampler7"), 7);
+    glUniform1i(location("gDepthSampler"), 8);
+    glUniform1i(location("gLightSampler"), 9);
+
+    const glm::mat4 viewProjection = camera.GetViewProjectionMatrix();
+    glUniformMatrix4fv(location("gViewProjection"), 1, GL_FALSE,
+                       glm::value_ptr(viewProjection));
+    glUniform3fv(location("cameraPosition"), 1,
+                 glm::value_ptr(camera.GetPos()));
+    glUniform2f(location("targetSize"), static_cast<float>(width),
+                static_cast<float>(height));
+    glUniform1f(location("pixelFootprint"),
+                ScreenPixelFootprint(camera.GetFov(), height));
+    glUniform1i(location("maxSteps"), settings.maxSteps);
+    glUniform1f(location("maxDistance"), settings.maxDistance);
+    glUniform1f(location("stepScale"), settings.stepScale);
+    glUniform1f(location("thickness"), settings.thickness);
+    glUniform1f(location("roughnessStart"), settings.roughnessStart);
+    glUniform1f(location("roughnessEnd"), settings.roughnessEnd);
+    // The camera's pre-exposure, as the light and sky shaders apply it.
+    glUniform1f(location("exposureScale"),
+                std::pow(2.0F, -camera.GetExposure().ev100));
+    UploadSkyUniforms(*marchShader_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
+    // The fold: the light texture as the draw target and the scratch added
+    // onto it, then detached again, so the pass never holds the G-buffer's
+    // texture between frames.
+    glBindFramebuffer(GL_FRAMEBUFFER, foldFbo_);
+    glNamedFramebufferTexture(foldFbo_, GL_COLOR_ATTACHMENT0,
+                              gBuffer.GetLightTexture(), 0);
+    glNamedFramebufferDrawBuffer(foldFbo_, GL_COLOR_ATTACHMENT0);
+    glViewport(0, 0, width, height);
+    foldShader_->Use();
+    glBindTextureUnit(0, scratchTexture_);
+    glUniform1i(foldShader_->GetUniformLocation("source"), 0);
+    glUniform2f(foldShader_->GetUniformLocation("targetSize"),
+                static_cast<float>(width), static_cast<float>(height));
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDisable(GL_BLEND);
+    glNamedFramebufferTexture(foldFbo_, GL_COLOR_ATTACHMENT0, 0, 0);
+}
