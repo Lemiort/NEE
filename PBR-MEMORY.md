@@ -6,8 +6,9 @@
 > progress**; read it top to bottom before touching anything.
 
 _Last updated: 18 December 2026 (cascaded shadows implemented on branch
-`engine-cascaded-shadows`; the shadows initiative is done; step 5 engine
-change committed 14 December)._
+`engine-cascaded-shadows`; near-ground shadow loss fixed there — cascade
+boxes now reach sun-side past their slices; the shadows initiative is
+done; step 5 engine change committed 14 December)._
 
 ## Project
 

@@ -148,6 +148,19 @@ now holds:
   unsnapped span implies. `DirectionalLightShadowMatrix` delegates to the
   same slice helper, unchanged; `kShadowFitRadius` and `kShadowNearClip`
   stay on the single-map path.
+- Each cascade's box reaches sun-side past its slice: an occluder always
+  sits between its receiver and the sun, so it can lie behind the camera,
+  outside every frustum corner, and a corner-fitted box drops it there —
+  the receiver samples an empty texel and the shadow vanishes, most
+  visibly when the camera nears the ground. The box therefore extends
+  toward the sun by the slice's own light-space reach, doubling its depth
+  range; the far edge needs none, no occluder sits beyond its receiver.
+  `EveryCascadeBoxExtendsSunSidePastItsSlice` pins the extension on every
+  cascade and sun direction; `NearTheGroundShadowsKeepTheirOccluders`
+  replays the demo's sphere-and-ground chain at the heights where the
+  symptom appeared. The doubled depth range doubles the world-space size
+  of the global bias constants, so the eyeball pass tunes them against
+  the extended ranges.
 - `ShadowPass` renders `kDirectionalShadowCascades` maps per casting
   directional light; `DirectionalShadow` carries the map and matrix
   arrays, `GetDirectionalMap`/`GetDirectionalMatrix` take the cascade

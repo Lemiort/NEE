@@ -20,6 +20,7 @@
 #include <glm/matrix.hpp>
 #include <glm/trigonometric.hpp>
 
+#include "Bounds.hpp"
 #include "Camera.hpp"
 #include "Light.hpp"
 #include "PhotometricUnits.hpp"
@@ -299,6 +300,111 @@ TEST(LightShadowMatrices, EveryCascadeBoxHoldsItsSliceCorners) {
                 EXPECT_LE(depth, 1.0F + kEdgeSlack) << "cascade " << cascade;
             }
         }
+    }
+}
+
+TEST(LightShadowMatrices, EveryCascadeBoxExtendsSunSidePastItsSlice) {
+    // An occluder always sits between its receiver and the sun, so it can
+    // lie on the slice's sun side - behind the camera, outside every
+    // frustum corner - and a box fitted only to the corners drops it
+    // there: the receiver samples an empty texel and the shadow vanishes.
+    // Every cascade therefore extends its box sun-side by the slice's own
+    // light-space reach; no occluder sits beyond its receiver, so the far
+    // edge stays on the slice.
+    const Camera camera(800, 600, 60.0F, 0.1F, 100.0F);
+    constexpr int kResolution = 1024;
+    for (const glm::vec3& raw : kSunDirections) {
+        DirectionalLight sun{};
+        sun.SetDirection(raw);
+        const std::array<glm::mat4, kDirectionalShadowCascades> matrices =
+            DirectionalShadowCascadeMatrices(sun, camera, kResolution);
+        const LightCameraBasis basis = LightCameraBasisFor(raw);
+        for (std::size_t cascade = 0; cascade < matrices.size(); ++cascade) {
+            const std::array<glm::vec3, 8> corners = FrustumSliceCorners(
+                camera, CascadeSplitDepth(camera, cascade),
+                CascadeSplitDepth(camera, cascade + 1));
+            float minDepth = std::numeric_limits<float>::max();
+            float maxDepth = std::numeric_limits<float>::lowest();
+            glm::vec3 farthestCorner{};
+            for (const glm::vec3& corner : corners) {
+                const float depth =
+                    glm::dot(corner - camera.GetPos(), basis.aim);
+                minDepth = std::min(minDepth, depth);
+                if (depth > maxDepth) {
+                    maxDepth = depth;
+                    farthestCorner = corner;
+                }
+            }
+            const float reach = maxDepth - minDepth;
+            for (const glm::vec3& corner : corners) {
+                // Half a reach sun-side of any corner still lands inside
+                // the map; a corner-fitted box clips it away.
+                const glm::vec3 probe = corner - basis.aim * (0.5F * reach);
+                EXPECT_GT(ToDepth(matrices[cascade], probe), 0.0F)
+                    << "cascade " << cascade << ", sun " << raw.x << ", "
+                    << raw.y << ", " << raw.z;
+            }
+            // Half a reach beyond the farthest corner already falls off
+            // the map: the far edge did not grow with the near one.
+            const glm::vec3 beyond =
+                farthestCorner + basis.aim * (0.5F * reach);
+            EXPECT_GT(ToDepth(matrices[cascade], beyond), 1.0F)
+                << "cascade " << cascade << ", sun " << raw.x << ", "
+                << raw.y << ", " << raw.z;
+        }
+    }
+}
+
+TEST(LightShadowMatrices, NearTheGroundShadowsKeepTheirOccluders) {
+    // The reported failure: the camera hovers just above the demo's ground
+    // plane looking away from the sun, so the occluder of every visible
+    // nearby shadow - a sphere floating ten metres sun-side of its
+    // receiver - sits behind the camera, outside every frustum corner. A
+    // corner-fitted box drops it, the receiver samples an empty texel and
+    // the shadow vanishes; the sun-side extension keeps it in the map.
+    const float sunHeight = glm::radians(20.0F);
+    const glm::vec3 aim{0.0F, -std::sin(sunHeight), std::cos(sunHeight)};
+    DirectionalLight sun{};
+    sun.SetDirection(aim);
+    constexpr int kResolution = 4096;
+    // Heights at which the demo's closest ground shadows come into view;
+    // at every one, the occluder sits behind the camera.
+    for (const float eyeHeight : {-1.0F, -2.0F, -2.9F}) {
+        const Camera camera(1600, 900, 30.0F, 0.1F, 1000.0F,
+                            {0.0F, eyeHeight, 0.0F}, {0.0F, 0.0F, 1.0F},
+                            {0.0F, 1.0F, 0.0F});
+        const std::array<glm::mat4, kDirectionalShadowCascades> matrices =
+            DirectionalShadowCascadeMatrices(sun, camera, kResolution);
+        // The demo ground sits at y = -3; the receiver eight metres ahead
+        // is inside the frustum at every height above.
+        const glm::vec3 receiver{0.0F, -3.0F, 8.0F};
+        Bounds receiverBounds;
+        receiverBounds.Grow(receiver);
+        EXPECT_TRUE(Frustum::FromViewProjection(
+                        camera.GetViewProjectionMatrix())
+                        .Intersects(receiverBounds))
+            << "eye height " << eyeHeight;
+        // The occluder ten metres sun-side of the receiver: behind the
+        // camera, floating above the ground.
+        const glm::vec3 occluder = receiver - aim * 10.0F;
+        EXPECT_LT(occluder.z, 0.0F) << "the occluder sits behind the camera";
+        // The receiver's view depth, 8 m, sits in cascade 0's slice, well
+        // clear of the first fade band.
+        const glm::mat4 home = matrices[0];
+        const auto landsInsideMap = [&home](const glm::vec3& point) {
+            const glm::vec2 uv = ToTextureCoords(home, point);
+            const float depth = ToDepth(home, point);
+            return uv.x >= 0.0F && uv.x <= 1.0F && uv.y >= 0.0F &&
+                   uv.y <= 1.0F && depth > 0.0F && depth < 1.0F;
+        };
+        EXPECT_TRUE(landsInsideMap(receiver))
+            << "receiver, eye height " << eyeHeight;
+        EXPECT_TRUE(landsInsideMap(occluder))
+            << "occluder, eye height " << eyeHeight;
+        // The occluder is nearer the sun than its receiver, so its stored
+        // depth wins the comparison.
+        EXPECT_LT(ToDepth(home, occluder), ToDepth(home, receiver))
+            << "eye height " << eyeHeight;
     }
 }
 
