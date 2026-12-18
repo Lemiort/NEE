@@ -1289,6 +1289,143 @@ TEST_F(OpenGLRender, AtmosphereDrawsWhatSkyRadianceComputes) {
     }
 }
 
+TEST_F(OpenGLRender, SkyRadianceChunkComputesWhatSkyRadianceComputes) {
+    // shaders/skyRadiance.glsl must agree with its C++ twin, which the CPU
+    // tests check against physics: render the chunk's radiance for a spread
+    // of directions into a float target and compare each value. Stars,
+    // clouds and the discs stay out of the chunk's entry function, so the
+    // settings below leave the stars and the clouds off.
+    constexpr auto kFragment = R"(#version 460 core
+#include "skyRadiance.glsl"
+uniform vec3 rayDirection;
+out vec4 fColor;
+void main()
+{
+    vec3 seen;
+    bool belowHorizon;
+    fColor = vec4(SkyRadiance(normalize(rayDirection), seen, belowHorizon),
+                  1.0);
+})";
+    auto shader = std::make_shared<Shader>();
+    shader->AddShader(ReadShaderSource(Asset("shaders/fullscreen.vsh")),
+                      ShaderType::Vertex);
+    shader->AddShader(ExpandShaderIncludes(kFragment, Asset("shaders")),
+                      ShaderType::Fragment);
+    shader->Link();
+
+    // A single float texel holds one direction's radiance at full precision.
+    GLuint framebuffer = 0;
+    glCreateFramebuffers(1, &framebuffer);
+    GLuint texture = 0;
+    glCreateTextures(GL_TEXTURE_2D, 1, &texture);
+    glTextureStorage2D(texture, 1, GL_RGBA32F, 1, 1);
+    glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, texture, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    ASSERT_EQ(glCheckFramebufferStatus(GL_FRAMEBUFFER),
+              GL_FRAMEBUFFER_COMPLETE);
+    glViewport(0, 0, 1, 1);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    VertexArray vao;
+    vao.Bind();
+
+    // The chunk's uniforms, sent as PostProcess::DrawSky sends them.
+    const auto setSky = [&shader](const SkySettings& sky) {
+        const auto location = [&shader](const char* name) {
+            return shader->GetUniformLocation(name);
+        };
+        const auto vector = [&location](const char* name, const glm::vec3& v) {
+            glUniform3fv(location(name), 1, glm::value_ptr(v));
+        };
+        const auto number = [&location](const char* name, float value) {
+            glUniform1f(location(name), value);
+        };
+        const auto cosRadius = [](float degrees) {
+            return glm::cos(glm::radians(degrees));
+        };
+        glUniform1i(location("model"),
+                    sky.model == SkyModel::Atmosphere ? 1 : 0);
+        vector("zenithColor", sky.zenith);
+        vector("horizonColor", sky.horizon);
+        vector("groundColor", sky.ground);
+        vector("glowColor", sky.glowColor);
+        number("glowExponent", sky.glowExponent);
+        vector("sunDirection", sky.sun.direction);
+        vector("sunColor", sky.sun.color * sky.sun.illuminance.Get());
+        number("sunCosRadius", cosRadius(sky.sun.radiusDegrees));
+        vector("moonDirection", sky.moon.direction);
+        vector("moonColor", sky.moon.color * sky.moon.illuminance.Get());
+        number("moonCosRadius", cosRadius(sky.moon.radiusDegrees));
+        const SkyAtmosphere& air = sky.atmosphere;
+        number("planetRadius", air.planetRadiusKm);
+        number("atmosphereRadius", air.planetRadiusKm + air.thicknessKm);
+        number("viewerAltitude", air.viewerAltitudeKm);
+        vector("rayleighScattering", air.rayleighScattering);
+        number("rayleighScaleHeight", air.rayleighScaleHeightKm);
+        number("mieScattering", air.mieScattering);
+        number("mieExtinction", air.mieExtinction);
+        number("mieScaleHeight", air.mieScaleHeightKm);
+        number("mieAnisotropy", air.mieAnisotropy);
+        vector("ozoneAbsorption", air.ozoneAbsorption);
+        number("ozoneAltitude", air.ozoneAltitudeKm);
+        number("ozoneHalfWidth", air.ozoneHalfWidthKm);
+        vector("horizonGlow", sky.horizonGlow);
+        number("horizonGlowHeight", sky.horizonGlowHeight);
+    };
+
+    shader->Use();
+
+    // Up, along the horizon, toward and away from the sun, down through the
+    // ground, and slanted.
+    const std::array<glm::vec3, 7> directions{
+        glm::vec3(0.0F, 1.0F, 0.0F),
+        glm::vec3(1.0F, 0.0F, 0.0F),
+        glm::vec3(0.3F, 0.03F, -1.0F),
+        glm::vec3(-0.3F, 0.5F, 1.0F),
+        glm::vec3(0.3F, -0.2F, -1.0F),
+        glm::vec3(0.0F, -1.0F, 0.0F),
+        glm::vec3(-0.6F, 0.4F, 0.5F),
+    };
+
+    SkySettings sky{.enabled = true, .model = SkyModel::Atmosphere};
+    sky.ground = {0.05F, 0.05F, 0.05F};
+    sky.sun = {.direction = {0.3F, 0.03F, -1.0F}, .illuminance = 4.0_lx};
+    sky.moon = {.direction = {-0.5F, 0.4F, 0.7F}, .illuminance = 0.2_lx};
+    sky.horizonGlow = {0.02F, 0.01F, 0.005F};
+    for (const auto model : {SkyModel::Atmosphere, SkyModel::Gradient}) {
+        SCOPED_TRACE(model == SkyModel::Atmosphere ? "atmosphere"
+                                                   : "gradient");
+        sky.model = model;
+        if (model == SkyModel::Gradient)
+            sky.glowColor = {0.3F, 0.15F, 0.05F};
+        setSky(sky);
+        for (const auto& ray : directions) {
+            SCOPED_TRACE(testing::Message() << ray.x << ", " << ray.y << ", "
+                                            << ray.z);
+            glUniform3fv(shader->GetUniformLocation("rayDirection"), 1,
+                         glm::value_ptr(ray));
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            std::array<float, 4> rgba{};
+            glReadPixels(0, 0, 1, 1, GL_RGBA, GL_FLOAT, rgba.data());
+            const glm::vec3 expected = SkyRadiance(sky, ray);
+            for (int c = 0; c < 3; ++c) {
+                // GPU and CPU run the same arithmetic in a different order,
+                // with different exp, pow and sqrt and with FMA contraction:
+                // a thousandth of the value, plus a floor of a ten-thousandth
+                // of a nit for the dark directions, stays far below what an
+                // 8-bit target can show.
+                EXPECT_NEAR(rgba[c], expected[c],
+                            1e-4F + 1e-3F * std::max(0.0F, expected[c]));
+            }
+        }
+    }
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteTextures(1, &texture);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
 TEST_F(OpenGLRender, PbrShaderComputesWhatPbrReflectanceComputes) {
     // shaders/pbr.glsl must agree with its C++ twin, which the CPU tests
     // check against physics: render the BRDF of many surfaces and angles into

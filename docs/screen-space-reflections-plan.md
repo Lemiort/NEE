@@ -120,7 +120,7 @@ rains) roughness-dropped streets are the showcase.
 
 ## Subtasks (sequential; each must build clean and pass ctest)
 
-- [ ] **1. Shared sky radiance chunk** — extract the atmosphere radiance half
+- [x] **1. Shared sky radiance chunk** — extract the atmosphere radiance half
       of `shaders/sky.fsh` (scattering, sun/moon discs, horizon glow — no
       stars, no clouds) into `shaders/skyRadiance.glsl` with the atmosphere
       uniforms; `sky.fsh` includes it and draws pixel-identically. A GL test
