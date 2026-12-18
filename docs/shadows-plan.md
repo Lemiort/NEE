@@ -146,9 +146,11 @@ Goal: shadow-casting for scene lights with a per-light on/off switch.
       build + ctest green.
 - [x] **8. Shadow debug view** — a `RenderMode::ShadowMap` step appended
       to `kRenderModes`, so the F5 cycle and the demo's render-mode combo pick
-      it up; `DeferredPipeline::RenderShadowDebug` renders the shadow pass and
-      shows the scene's first 2D map (directional before spot) as grayscale
-      depth via `shaders/shadowDebug.fsh` on `shaders/fullscreen.vsh`.
+      it up; `DeferredPipeline::RenderShadowDebug` shows the scene from the
+      camera with pure lighting — every cascade its own colour, the fade
+      bands cross-fading the straddling pair, shadows black — reading the
+      G-buffer and the directional cascades via `shaders/shadowDebug.fsh` on
+      `shaders/fullscreen.vsh`.
 
 ## Build / test commands (from AGENTS.md)
 
