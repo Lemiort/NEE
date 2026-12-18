@@ -25,14 +25,41 @@ uniform float dirLightIntensity;
 uniform vec3 dirLightDirection;
 uniform float exposureScale;
 
-// Shadows: world-to-light-clip matrix, depth map and shadow strength (1
-// full shadow, 0 no light at all). Declared here so shadow.glsl can use
-// them.
-uniform mat4 lightVP;
-uniform sampler2D shadowTexSampler;
+// The engine's four cascades (LightShadowMatrices.hpp): shadow.glsl's
+// selection helper and the arrays below share the count.
+#define kShadowCascadeCount 4
+
+// Shadows: one world-to-light-clip matrix per cascade, the split depths
+// bounding them, the camera's forward axis (view depth is measured along
+// it), one depth map per cascade and the shadow strength (1 full shadow,
+// 0 no light at all). Declared here so shadow.glsl can use them.
+uniform mat4 lightVP[kShadowCascadeCount];
+uniform float shadowSplits[kShadowCascadeCount + 1];
+uniform vec3 cameraForward;
+uniform sampler2D shadowTexSampler;  // cascade 0
+uniform sampler2D cascadeShadowSampler1;
+uniform sampler2D cascadeShadowSampler2;
+uniform sampler2D cascadeShadowSampler3;
 uniform float shadowStrength;
 
+// Cores only: the pass samples the cascade pair itself, so the wrapper
+// over the scalar lightVP would not compile.
+#define kShadowCoresOnly
+
 #include "shadow.glsl"
+
+// The map a cascade samples through. Every index stays constant: the
+// fragment's cascade comes from depth-buffer data, so it is not
+// dynamically uniform, and sampler arrays demand that.
+sampler2D CascadeShadowMap(int cascade) {
+    if (cascade == 0)
+        return shadowTexSampler;
+    if (cascade == 1)
+        return cascadeShadowSampler1;
+    if (cascade == 2)
+        return cascadeShadowSampler2;
+    return cascadeShadowSampler3;
+}
 
 layout(location = 0) out vec4 fColor0;
 
@@ -65,10 +92,27 @@ void main()
         discard;
     vec3 toLight = -dirLightDirection / dirLength;
 
+    // View depth along the camera's forward axis picks the cascade pair;
+    // the fade band around a boundary cross-fades the two maps.
+    float viewDepth = dot(position - fE, cameraForward);
+    int lowCascade;
+    int highCascade;
+    float fadeWeight;
+    ShadowCascadeSelection(viewDepth, shadowSplits, lowCascade, highCascade,
+                           fadeWeight);
+    float shadowLow = ShadowAtten2D(position, normal, toLight,
+                                    lightVP[lowCascade],
+                                    CascadeShadowMap(lowCascade),
+                                    shadowStrength);
+    float shadowHigh = ShadowAtten2D(position, normal, toLight,
+                                     lightVP[highCascade],
+                                     CascadeShadowMap(highCascade),
+                                     shadowStrength);
+
     // Illuminance in lux is pre-exposed by the camera so sunlit values fit
     // the half-float light target. The shadow touches only this source's
     // direct light, not emissive and not the sky.
-    float shadow = ShadowAttenuation(position, normal, toLight);
+    float shadow = mix(shadowLow, shadowHigh, fadeWeight);
     float illuminance = dirLightIntensity * exposureScale * shadow;
 
     // Cook-Torrance from pbr.glsl; occlusion in .a touches only the sky's

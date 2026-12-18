@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -29,6 +30,7 @@
 #include "GBuffer.hpp"
 #include "ImGuiOverlay.hpp"
 #include "Light.hpp"
+#include "LightShadowMatrices.hpp"
 #include "Material.hpp"
 #include "Mesh.hpp"
 #include "MeshBatch.hpp"
@@ -1841,30 +1843,35 @@ TEST_F(OpenGLRender, DirectionalShadowsDarkenWhatTheOccluderBlocks) {
     material->SetRoughness(0.8F);
     Mesh mesh(gsl_lite::not_null{material},
               Asset("models/cube2x2x2.obj").string());
-    // Wall front face at z = -3.5, x, y in [-3, 3]; the occluder (0.35
-    // cube at (-1, 0, -2)) sits between sun and wall.
+    // Wall front face at z = -8, x, y in [-10, 10]; the occluder (0.35
+    // cube at (-1, 0, -6.5)) sits between sun and wall. The wall's view
+    // depth 8 lands wholly inside cascade 1's slice [3.097, 10.09] and
+    // clear of every fade band, so the sampled pair is (1, 1) and the
+    // attenuation comes from cascade 1 alone; the occluder's own depth
+    // 6.15..6.85 sits inside the same slice, so its light-facing faces
+    // reach the map unclipped.
     RenderQueue queue;
     queue.SubmitOpaqueMesh(
         mesh,
-        Transform{.position = {0.0F, 0.0F, -4.0F},
-                  .scale = glm::vec3(3.0F, 3.0F, 0.5F)},
+        Transform{.position = {0.0F, 0.0F, -8.5F},
+                  .scale = glm::vec3(10.0F, 10.0F, 0.5F)},
         material);
     queue.SubmitOpaqueMesh(
         mesh,
-        Transform{.position = {-1.0F, 0.0F, -2.0F},
+        Transform{.position = {-1.0F, 0.0F, -6.5F},
                   .scale = glm::vec3(0.35F)},
         material);
     RenderQueue queueWithoutOccluder;
     queueWithoutOccluder.SubmitOpaqueMesh(
         mesh,
-        Transform{.position = {0.0F, 0.0F, -4.0F},
-                  .scale = glm::vec3(3.0F, 3.0F, 0.5F)},
+        Transform{.position = {0.0F, 0.0F, -8.5F},
+                  .scale = glm::vec3(10.0F, 10.0F, 0.5F)},
         material);
 
     // Sun along (1, 0, -1) shifts the occluder's silhouette onto the wall
     // as a shadow over x [-0.2, 1.2], y [-0.35, 0.35]: pixel (68, 64)
-    // (wall x near 0.14, seven texels inside) sits within it, pixel
-    // (126, 64) (x = 1.97, clear of its right edge) without.
+    // (wall x near 0.33, seven texels inside) sits within it, pixel
+    // (126, 64) (x near 4.5, clear of its right edge) without.
     DirectionalLight sun(1.0F, 0.0F, -1.0F, 1.0F, 1.0F, 1.0F, 4.0_lx);
     const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
     const std::size_t blocked =
@@ -1902,13 +1909,19 @@ TEST_F(OpenGLRender, DirectionalShadowsDarkenWhatTheOccluderBlocks) {
 }
 
 TEST_F(OpenGLRender, DirectionalShadowShowsWhatTheCpuReferenceComputes) {
-    // The darkening test's scene with absolute expectations: both pixels
-    // sit far enough from the shadow's edge that shadow.glsl's 3x3 PCF
-    // resolves wholly, so attenuation is exactly 0 or 1 and
-    // DSDirectionalLight.fsh reduces to PbrReflectance * color * intensity
-    // * exposureScale * attenuation. The CPU reference mirrors that: BRDF
-    // from Pbr.hpp (pinned against pbr.glsl by its twin test), geometry
-    // from each pixel's own view ray.
+    // The darkening test's scene with absolute expectations. The wall's
+    // view depth 8 sits wholly inside cascade 1's slice, clear of every
+    // fade band, so both pixels sample the pair (1, 1) and cascade 1
+    // alone attenuates them. The map resolves the pixels' 3x3 PCF wholly
+    // - the blocked pixel's window lies under the occluder, the open
+    // pixel's reads only the wall - so attenuation is exactly 0 or 1:
+    // DSDirectionalLight.fsh reduces to PbrReflectance * color *
+    // intensity * exposureScale * attenuation. The CPU reference mirrors
+    // that: the cascade selection below (the same arithmetic as
+    // shadow.glsl's helper; the scene keeps the wall out of every band,
+    // so a depth-3.5 probe pins the band branch instead), the BRDF from
+    // Pbr.hpp (pinned against pbr.glsl by its twin test), geometry from
+    // each pixel's own view ray.
     Pipelines pipelines = MakePipelines();
     // A white rough dielectric for both meshes, so every lit wall texel
     // reads the same value whatever its position on the face.
@@ -1920,16 +1933,18 @@ TEST_F(OpenGLRender, DirectionalShadowShowsWhatTheCpuReferenceComputes) {
     material->SetRoughness(0.8F);
     Mesh mesh(gsl_lite::not_null{material},
               Asset("models/cube2x2x2.obj").string());
-    // Wall and occluder exactly as the darkening test places them.
+    // Wall and occluder exactly as the darkening test places them: the
+    // wall's front face at z = -8, the 0.35 cube between sun and wall at
+    // view depths 6.15..6.85, both wholly inside cascade 1's slice.
     RenderQueue queue;
     queue.SubmitOpaqueMesh(
         mesh,
-        Transform{.position = {0.0F, 0.0F, -4.0F},
-                  .scale = glm::vec3(3.0F, 3.0F, 0.5F)},
+        Transform{.position = {0.0F, 0.0F, -8.5F},
+                  .scale = glm::vec3(10.0F, 10.0F, 0.5F)},
         material);
     queue.SubmitOpaqueMesh(
         mesh,
-        Transform{.position = {-1.0F, 0.0F, -2.0F},
+        Transform{.position = {-1.0F, 0.0F, -6.5F},
                   .scale = glm::vec3(0.35F)},
         material);
 
@@ -1943,23 +1958,83 @@ TEST_F(OpenGLRender, DirectionalShadowShowsWhatTheCpuReferenceComputes) {
     const std::size_t open =
         (static_cast<std::size_t>(kSize / 2) * kSize + 126) * 4;
 
-    // Why both pixels are analytically exact. Pixel (68, 64) (wall x near
-    // 0.14) sits seven map texels inside the shadow's left edge; every PCF
-    // tap reads the occluder's depth — some 1.6 m nearer the sun than the
-    // wall, far beyond shadow.glsl's bias — so all nine taps occlude,
-    // pcf = 0, attenuation 0. Pixel (126, 64) (x = 1.97) sits 0.77 m clear
-    // of the right edge; all taps read the wall's own depth, pcf = 1,
+    // The cascade selection the shader performs, mirrored here with the
+    // same arithmetic as shadow.glsl's ShadowCascadeSelection: the splits
+    // are fractions of the camera's depth range, and a view depth inside
+    // a boundary's fade band - 15% of each neighbouring cascade's span -
+    // samples the pair straddling it instead of the depth's own cascade.
+    const float wallViewDepth = 8.0F;  // the wall's front face, z = -8
+    std::array<float, kDirectionalShadowCascades + 1> splits{};
+    for (std::size_t i = 0; i < splits.size(); ++i) {
+        splits[i] = camera.GetZNear() +
+                    kShadowSplitRatios[i] *
+                        (camera.GetZFar() - camera.GetZNear());
+    }
+    constexpr float kFadeFraction = 0.15F;  // shadow.glsl's default band
+    const auto selectCascades = [&](float viewDepth, int* low, int* high,
+                                    float* weight) {
+        int home = 0;
+        for (int i = 1; i < kDirectionalShadowCascades; ++i) {
+            if (viewDepth >= splits[i])
+                home = i;
+        }
+        for (int j = 1; j < kDirectionalShadowCascades; ++j) {
+            const float lowSpan = splits[j] - splits[j - 1];
+            const float highSpan = splits[j + 1] - splits[j];
+            const float bandLow = splits[j] - kFadeFraction * lowSpan;
+            const float bandHigh = splits[j] + kFadeFraction * highSpan;
+            if (viewDepth >= bandLow && viewDepth <= bandHigh) {
+                *low = j - 1;
+                *high = j;
+                *weight = (viewDepth - bandLow) / (bandHigh - bandLow);
+                return;
+            }
+        }
+        *low = home;
+        *high = home;
+        *weight = 0.0F;
+    };
+    // Both wall pixels: depth 8 lies past the first boundary's band
+    // [2.65, 4.15] and short of the second's [9.04, 13.09], so the pair
+    // is cascade 1 alone and the weight is unused.
+    int lowCascade = 0;
+    int highCascade = 0;
+    float fadeWeight = 0.0F;
+    selectCascades(wallViewDepth, &lowCascade, &highCascade, &fadeWeight);
+    ASSERT_EQ(lowCascade, 1);
+    ASSERT_EQ(highCascade, 1);
+    ASSERT_EQ(fadeWeight, 0.0F);
+    // CPU-only probe: the scene keeps the wall out of every band, so the
+    // band branch is pinned here instead - depth 3.5 sits mid-band around
+    // s_1 = 3.097, on the pair (0, 1) with the weight partway toward
+    // cascade 1.
+    int probeLow = 0;
+    int probeHigh = 0;
+    float probeWeight = 0.0F;
+    selectCascades(3.5F, &probeLow, &probeHigh, &probeWeight);
+    ASSERT_EQ(probeLow, 0);
+    ASSERT_EQ(probeHigh, 1);
+    ASSERT_NEAR(probeWeight, 0.5689F, 1e-3F);
+
+    // Why both pixels are analytically exact. The sun along (1, 0, -1)
+    // shifts the occluder's silhouette onto the wall over x [-0.2, 1.2].
+    // Pixel (68, 64) (wall x near 0.32) sits some 0.5 m inside the left
+    // edge; cascade 1's 3x3 PCF window - one texel wide - lies wholly
+    // under the occluder, and every tap reads a depth some 1.6 m nearer
+    // the sun than the wall, far beyond shadow.glsl's bias: pcf = 0,
+    // attenuation 0. Pixel (126, 64) (x near 4.51) sits 3.3 m clear of
+    // the right edge; all taps read the wall's own depth, pcf = 1,
     // attenuation 1. The open pixel's radiance mirrors the shader: the
-    // view ray through the pixel's centre reaches z = -3.5 at scale 3.5;
-    // the camera sits at the origin, so the view direction is -surface
-    // and the light direction negates the sun's.
+    // view ray through the pixel's centre reaches z = -8 at scale 8; the
+    // camera sits at the origin, so the view direction is -surface and
+    // the light direction negates the sun's.
     const float tangent = glm::tan(glm::radians(30.0F));
     const auto ndcAt = [](float pixel) {
         return ((pixel + 0.5F) / kSize) * 2.0F - 1.0F;
     };
     const glm::vec3 openSurface =
         glm::vec3(ndcAt(126.0F) * tangent, ndcAt(64.0F) * tangent, -1.0F) *
-        3.5F;
+        wallViewDepth;
     const glm::vec3 normal{0.0F, 0.0F, 1.0F};
     const glm::vec3 toViewer = glm::normalize(-openSurface);
     const glm::vec3 toLight = glm::normalize(-glm::vec3(1.0F, 0.0F, -1.0F));
@@ -1988,6 +2063,88 @@ TEST_F(OpenGLRender, DirectionalShadowShowsWhatTheCpuReferenceComputes) {
     EXPECT_NEAR(light[blocked], 0.0F, 1e-4F);
     // Fully lit: the BRDF over the sun, to half-float precision.
     EXPECT_NEAR(light[open], expectedOpen, 0.01F);
+}
+
+TEST_F(OpenGLRender, DirectionalShadowReachesPastTheOldFitRadiusClamp) {
+    // The v1 single-map path clamped its orthographic box to
+    // kShadowFitRadius (50 m) around the camera, so geometry beyond it fell
+    // off the map and cast no shadow. The cascades fit each slice of the
+    // camera frustum with no world-radius clamp, so distance stops costing
+    // shadows: this scene puts the occluder well past the old clamp in
+    // light space and checks its shadow still darkens the wall.
+    Pipelines pipelines = MakePipelines();
+    // A white rough dielectric for both meshes, so every lit wall texel
+    // reads the same value whatever its position on the face.
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    material->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    material->SetMetallic(0.0F);
+    material->SetRoughness(0.8F);
+    Mesh mesh(gsl_lite::not_null{material},
+              Asset("models/cube2x2x2.obj").string());
+    // Wall front face at z = -85 (view depth 85), x, y in [-30, 30]; the
+    // occluder (6 m cube at (-5, 0, -80)) sits between sun and wall, its
+    // whole body past the old 50 m clamp.
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {0.0F, 0.0F, -85.5F},
+                  .scale = glm::vec3(30.0F, 30.0F, 0.5F)},
+        material);
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {-5.0F, 0.0F, -80.0F},
+                  .scale = glm::vec3(3.0F)},
+        material);
+
+    // The occluder's light-space position, in the sun's view basis, pins
+    // the premise: its x runs ~60 m off the camera's axis (and its depth
+    // ~53 m along the aim), both past kShadowFitRadius, so the old clamped
+    // box would have dropped it. Asserted so the test cannot silently
+    // regress to a near occluder.
+    const glm::vec3 aim = glm::normalize(glm::vec3(1.0F, 0.0F, -1.0F));
+    const glm::vec3 lightRight =
+        glm::normalize(glm::cross(aim, glm::vec3(0.0F, 1.0F, 0.0F)));
+    const glm::vec3 occluderCenter{-5.0F, 0.0F, -80.0F};
+    ASSERT_GT(std::abs(glm::dot(occluderCenter, lightRight)),
+              kShadowFitRadius);
+
+    // Sun along (1, 0, -1) shifts the occluder's silhouette onto the wall
+    // as a shadow over x [-6, 6], y [-3, 3]: pixel (66, 64) (wall x near
+    // 1.9) sits within it, pixel (90, 64) (x near 20.3, clear of its right
+    // edge) without. The wall's view depth 85 lands wholly in cascade 3,
+    // whose box covers the slice with no clamp.
+    DirectionalLight sun(1.0F, 0.0F, -1.0F, 1.0F, 1.0F, 1.0F, 4.0_lx);
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    const std::size_t blocked =
+        (static_cast<std::size_t>(kSize / 2) * kSize + 66) * 4;
+    const std::size_t open =
+        (static_cast<std::size_t>(kSize / 2) * kSize + 90) * 4;
+
+    const auto render = [&](const RenderQueue& scene, bool shadowsOn) {
+        sun.SetShadowsEnabled(shadowsOn);
+        const std::array<DirectionalLight, 1> directionals{sun};
+        const SceneView view{.camera = camera,
+                             .directionalLights = directionals,
+                             .queue = scene};
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        pipelines.deferred->Render(view, *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize,
+                                kSize);
+    };
+    const auto shadowsOff = render(queue, false);
+    const auto shadowsOn = render(queue, true);
+
+    // Shadows off: the sun reaches both patches, so the blocked pixel is
+    // lit - not vacuous. Shadows on: the distant occluder's shadow darkens
+    // the blocked patch, while the open wall - far from the shadow's edge -
+    // does not move.
+    ASSERT_GT(shadowsOff[blocked], 0.1F);
+    ASSERT_GT(shadowsOff[open], 0.1F);
+    EXPECT_LT(shadowsOn[blocked], 0.5F * shadowsOff[blocked]);
+    EXPECT_NEAR(shadowsOn[open], shadowsOff[open], 0.01F);
 }
 
 TEST_F(OpenGLRender, SpotShadowsDarkenWhatTheOccluderBlocks) {

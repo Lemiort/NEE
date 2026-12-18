@@ -10,6 +10,7 @@
 #include <glm/trigonometric.hpp>
 #include <optional>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -24,6 +25,13 @@ namespace {
 // The unit the light shaders' shadow samplers read: Material's fixed
 // layout keeps 0-2 and 4 for its maps, leaving unit 3.
 constexpr int kShadowTextureUnit = 3;
+
+// The directional light pass binds one map per cascade: cascade 0 rides
+// kShadowTextureUnit, the higher cascades the units just above the
+// G-buffer's five targets (4..8), which the pass sets after the
+// material's Use() so its per-draw rebinding cannot clobber them.
+constexpr int kFirstExtraCascadeTextureUnit =
+    4 + static_cast<int>(GBuffer::GBUFFER_NUM_TEXTURES);
 
 // A light with zero color adds nothing, so its passes can be skipped.
 bool EmitsLight(const Light& light) {
@@ -445,19 +453,53 @@ void DeferredPipeline::DirectionalLightPass(const DirectionalLight& light,
     glBlendEquation(GL_FUNC_ADD);
     glBlendFunc(GL_ONE, GL_ONE);
     directionalLightMaterial_->Use();
-    // The draw below rebinds no textures, so this survives to it. Cascade 0
-    // stands in until the light pass samples every cascade.
-    const GLuint map = shadow.maps[0];
-    const bool shadows = light.AreShadowsEnabled() && map != 0;
+    // Every cascade's map rides its own unit; the draw below rebinds no
+    // textures, so the bindings survive to it. A light that has not cast
+    // leaves its maps absent, and the strength below switches the
+    // sampling off.
+    const GLuint firstMap = shadow.maps[0];
+    const bool shadows = light.AreShadowsEnabled() && firstMap != 0;
     if (shadows) {
-        glBindTextureUnit(kShadowTextureUnit, map);
+        glBindTextureUnit(kShadowTextureUnit, firstMap);
+        for (std::size_t cascade = 1; cascade < shadow.maps.size(); ++cascade) {
+            glBindTextureUnit(kFirstExtraCascadeTextureUnit +
+                                  static_cast<int>(cascade) - 1,
+                              shadow.maps[cascade]);
+        }
     }
     glUniform1i(
         directionalLightShader_->GetUniformLocation("shadowTexSampler"),
         kShadowTextureUnit);
-    glUniformMatrix4fv(directionalLightShader_->GetUniformLocation("lightVP"),
-                       1, GL_FALSE,
-                       glm::value_ptr(shadow.matrices[0]));
+    // The cascade samplers' names run from 1; each reads the unit its map
+    // rides above.
+    for (std::size_t cascade = 1; cascade < shadow.maps.size(); ++cascade) {
+        const std::string samplerName =
+            "cascadeShadowSampler" + std::to_string(cascade);
+        glUniform1i(directionalLightShader_->GetUniformLocation(samplerName),
+                    kFirstExtraCascadeTextureUnit +
+                        static_cast<int>(cascade) - 1);
+    }
+    // The cascades' world-to-light matrices travel as one upload; a light
+    // that has not cast keeps identities beside its (absent) maps, never
+    // read.
+    glUniformMatrix4fv(
+        directionalLightShader_->GetUniformLocation("lightVP[0]"),
+        static_cast<GLsizei>(shadow.matrices.size()), GL_FALSE,
+        glm::value_ptr(shadow.matrices[0]));
+    // The cascade boundaries in view depth: the same fractions of the
+    // camera's depth range the matrix helper fits each cascade to.
+    const float nearZ = camera.GetZNear();
+    const float farZ = camera.GetZFar();
+    std::array<float, kDirectionalShadowCascades + 1> splits{};
+    for (std::size_t i = 0; i < splits.size(); ++i) {
+        splits[i] = nearZ + kShadowSplitRatios[i] * (farZ - nearZ);
+    }
+    glUniform1fv(directionalLightShader_->GetUniformLocation("shadowSplits[0]"),
+                 static_cast<GLsizei>(splits.size()), splits.data());
+    // View depth is measured along this: the camera's forward axis.
+    const glm::vec3 forward = camera.GetTarget();
+    glUniform3f(directionalLightShader_->GetUniformLocation("cameraForward"),
+                forward.x, forward.y, forward.z);
     glUniform1f(
         directionalLightShader_->GetUniformLocation("shadowStrength"),
         shadows ? 1.0F : 0.0F);

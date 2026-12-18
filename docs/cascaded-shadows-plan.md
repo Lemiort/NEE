@@ -112,7 +112,7 @@ kForwardDirShadowCascades]`; the shader keeps `kForwardDirShadowSlots 2`
       `DirectionalShadow`, cascade-index the accessors, point
       `RenderShadowDebug` at cascade 0. The existing GPU shadow tests pass
       unchanged.
-- [ ] **3. Deferred cascade sampling** — the selection helper in
+- [x] **3. Deferred cascade sampling** — the selection helper in
       `shadow.glsl`, `lightVP[kShadowCascadeCount]` plus splits and the
       camera-forward uniform in `DSDirectionalLight.fsh`, wiring in
       `DirectionalLightPass`. New GPU test: an occluder past the old 50 m clamp

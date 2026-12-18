@@ -217,6 +217,13 @@ void ShadowPass::RenderDepthScene(const SceneView& scene,
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     glDisable(GL_STENCIL_TEST);
+    // The map's contents depend on the culling state: geometry straddling
+    // the light's near plane loses its light-facing faces to the clip, and
+    // unculled back faces then rasterize in their place at depths closer
+    // to the light, shadowing pixels they should not reach. The pass sets
+    // the state it needs instead of inheriting whatever ran before it.
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
     glClear(GL_DEPTH_BUFFER_BIT);
 
     shader_->Use();
