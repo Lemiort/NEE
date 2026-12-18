@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -17,8 +18,10 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "AsyncAssetLoader.hpp"
 #include "Billboard.hpp"
 #include "BloomPass.hpp"
 #include "ColorSpace.hpp"
@@ -281,6 +284,125 @@ TEST_F(OpenGLRender, SrgbTexturesUseSrgbStorage) {
                                  GL_TEXTURE_INTERNAL_FORMAT, &internalFormat);
     EXPECT_EQ(internalFormat, GL_SRGB8_ALPHA8);
     EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
+TEST_F(OpenGLRender, DecodedImageUploadsMatchTheFusedLoad) {
+    // The upload constructor and Load compose the same DecodeImage and the
+    // same upload, so both must produce the same texture: the same pixels
+    // at level 0, the same storage format and the same dimensions.
+    struct Case {
+        std::string path;
+        ColorSpace colorSpace;
+        GLint internalFormat;
+    };
+    const std::array cases{
+        Case{Asset("textures/checker.tga").string(), ColorSpace::Srgb,
+             GL_SRGB8_ALPHA8},
+        Case{WriteTga("seam-srgb-3.tga", 3).string(), ColorSpace::Srgb,
+             GL_SRGB8_ALPHA8},
+        Case{WriteTga("seam-linear-1.tga", 1).string(), ColorSpace::Linear,
+             GL_R8},
+        Case{WriteTga("seam-linear-2.tga", 2).string(), ColorSpace::Linear,
+             GL_RG8},
+        Case{WriteTga("seam-linear-3.tga", 3).string(), ColorSpace::Linear,
+             GL_RGB8},
+        Case{WriteTga("seam-linear-4.tga", 4).string(), ColorSpace::Linear,
+             GL_RGBA8},
+    };
+    for (const auto& testCase : cases) {
+        SCOPED_TRACE(testCase.path);
+        const auto decoded = DecodeImage(testCase.path, testCase.colorSpace);
+        ASSERT_TRUE(decoded);
+        EXPECT_EQ(decoded->colorSpace, testCase.colorSpace);
+        EXPECT_GT(decoded->width, 0);
+        EXPECT_GT(decoded->height, 0);
+        const Texture2D fromDecoded(*decoded);
+        Texture2D loaded;
+        ASSERT_TRUE(loaded.Load(testCase.path, testCase.colorSpace));
+
+        GLint decodedFormat = 0;
+        GLint loadedFormat = 0;
+        glGetTextureLevelParameteriv(fromDecoded.GetTextureID(), 0,
+                                     GL_TEXTURE_INTERNAL_FORMAT,
+                                     &decodedFormat);
+        glGetTextureLevelParameteriv(loaded.GetTextureID(), 0,
+                                     GL_TEXTURE_INTERNAL_FORMAT, &loadedFormat);
+        EXPECT_EQ(decodedFormat, testCase.internalFormat);
+        EXPECT_EQ(loadedFormat, testCase.internalFormat);
+        EXPECT_EQ(fromDecoded.GetParameters(), loaded.GetParameters());
+
+        const auto byteCount =
+            static_cast<GLsizei>(4 * decoded->width * decoded->height);
+        Image fromDecodedPixels(static_cast<std::size_t>(byteCount));
+        Image loadedPixels(static_cast<std::size_t>(byteCount));
+        glGetTextureImage(fromDecoded.GetTextureID(), 0, GL_RGBA,
+                          GL_UNSIGNED_BYTE, byteCount,
+                          fromDecodedPixels.data());
+        glGetTextureImage(loaded.GetTextureID(), 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                          byteCount, loadedPixels.data());
+        EXPECT_EQ(fromDecodedPixels, loadedPixels);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    }
+}
+
+TEST_F(OpenGLRender, WorkerThreadDecodedTexturesMatchSynchronousLoads) {
+    // stb's vertical-flip flag is process-global: concurrent decodes on
+    // loader workers must not change a single uploaded pixel. Decode on the
+    // workers, upload from the completion callbacks on this thread, and
+    // compare with the fused synchronous load.
+    const std::array cases{
+        std::pair{Asset("textures/checker.tga").string(), ColorSpace::Srgb},
+        std::pair{Asset("textures/normal_map.tga").string(),
+                  ColorSpace::Linear},
+        std::pair{WriteTga("async-seam-3.tga", 3).string(), ColorSpace::Srgb},
+        std::pair{WriteTga("async-seam-4.tga", 4).string(),
+                  ColorSpace::Linear},
+    };
+    AsyncAssetLoader loader;
+    for (const auto& [path, colorSpace] : cases) {
+        loader.Enqueue(
+            std::filesystem::path(path).filename().string(),
+            [path, colorSpace] {
+                const auto decoded = DecodeImage(path, colorSpace);
+                if (!decoded)
+                    throw std::runtime_error("Failed to decode " + path);
+                return std::move(*decoded);
+            },
+            [path, colorSpace](
+                std::expected<DecodedImage, std::exception_ptr> result) {
+                SCOPED_TRACE(path);
+                ASSERT_TRUE(result.has_value());
+                if (!result.has_value())
+                    return;
+                const Texture2D fromWorker(*result);
+                Texture2D synchronous;
+                ASSERT_TRUE(synchronous.Load(path, colorSpace));
+                const auto byteCount = static_cast<GLsizei>(
+                    4 * result->width * result->height);
+                Image fromWorkerPixels(static_cast<std::size_t>(byteCount));
+                Image synchronousPixels(static_cast<std::size_t>(byteCount));
+                glGetTextureImage(fromWorker.GetTextureID(), 0, GL_RGBA,
+                                  GL_UNSIGNED_BYTE, byteCount,
+                                  fromWorkerPixels.data());
+                glGetTextureImage(synchronous.GetTextureID(), 0, GL_RGBA,
+                                  GL_UNSIGNED_BYTE, byteCount,
+                                  synchronousPixels.data());
+                EXPECT_EQ(fromWorkerPixels, synchronousPixels);
+                EXPECT_EQ(glGetError(), GL_NO_ERROR);
+            });
+    }
+    // Poll like the render loop would: the workers decode concurrently and
+    // this thread delivers every completion.
+    const auto total = loader.GetStatus().total;
+    ASSERT_EQ(total, cases.size());
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (loader.GetStatus().done < total &&
+           std::chrono::steady_clock::now() < deadline) {
+        loader.Poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_EQ(loader.GetStatus().done, total);
 }
 
 TEST_F(OpenGLRender, ProductionShaderProgramsLinkWithoutGlErrors) {
@@ -2835,6 +2957,81 @@ TEST_F(OpenGLRender, MeshBoundsHoldTheModel) {
               Asset("models/cube2x2x2.obj").string());
     EXPECT_EQ(mesh.GetBounds().min, glm::vec3(-1.0F));
     EXPECT_EQ(mesh.GetBounds().max, glm::vec3(1.0F));
+}
+
+TEST_F(OpenGLRender, MeshBuiltFromModelDataRendersLikeThePathConstructor) {
+    // The path constructor lifts LoadModelData out and hands the imported
+    // data to the ModelData constructor, so both must build the same mesh:
+    // the same bounds, the same counts and the same image. The diagnostic
+    // fragment consumes every geometry attribute, so any difference in the
+    // uploaded buffers shows up as a pixel difference.
+    constexpr auto fragment = R"(#version 460 core
+        in vec3 fN;
+        in vec3 Tangent;
+        in vec2 UV;
+        out vec4 color;
+        void main() {
+            color = vec4(vec3(0.15) + 0.2 * abs(normalize(fN)) +
+                         0.2 * abs(normalize(Tangent)) + vec3(0.2 * UV, 0.0),
+                         1.0);
+        })";
+    auto shader = std::make_shared<Shader>();
+    shader->AddShader(ReadShaderSource(Asset("shaders/vertexShader.vsh")),
+                      ShaderType::Vertex);
+    shader->AddShader(fragment, ShaderType::Fragment);
+    shader->Link();
+    auto material = std::make_shared<Material>(gsl_lite::not_null{shader});
+    const auto path = Asset("models/cube2x2x2.obj").string();
+    const Mesh fromPath(gsl_lite::not_null{material}, path);
+    const Mesh fromData(gsl_lite::not_null{material}, LoadModelData(path));
+
+    EXPECT_EQ(fromData.GetNumVerts(), fromPath.GetNumVerts());
+    EXPECT_EQ(fromData.GetNumFaces(), fromPath.GetNumFaces());
+    EXPECT_EQ(fromData.GetBounds().min, fromPath.GetBounds().min);
+    EXPECT_EQ(fromData.GetBounds().max, fromPath.GetBounds().max);
+
+    RenderTarget target;
+    ASSERT_EQ(glCheckFramebufferStatus(GL_FRAMEBUFFER),
+              GL_FRAMEBUFFER_COMPLETE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glClearColor(0, 0, 0, 1);
+    shader->Use();
+    const auto projection =
+        glm::orthoRH_NO(-2.0F, 2.0F, -2.0F, 2.0F, 0.1F, 10.0F);
+    glUniformMatrix4fv(shader->GetUniformLocation("gVC"), 1, GL_FALSE,
+                       glm::value_ptr(projection));
+    const auto bindings = MeshShaderBindings::FromShader(*shader);
+    const Transform transform{.position = {0.0F, 0.0F, -2.0F}};
+
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    fromPath.Draw(transform, *material, bindings);
+    const Image pathImage = target.Read();
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    fromData.Draw(transform, *material, bindings);
+    const Image dataImage = target.Read();
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+
+    std::size_t covered = 0;
+    int largestDifference = 0;
+    for (std::size_t pixel = 0; pixel < pathImage.size(); pixel += 4) {
+        if (pathImage[pixel] + pathImage[pixel + 1] + pathImage[pixel + 2] >
+            0)
+            ++covered;
+        for (std::size_t channel = 0; channel < 3; ++channel)
+            largestDifference =
+                std::max(largestDifference,
+                         std::abs(int(pathImage[pixel + channel]) -
+                                  int(dataImage[pixel + channel])));
+    }
+    EXPECT_GT(covered, 100U) << "The cube must be visible.";
+    EXPECT_LE(largestDifference, 1);
+    if (largestDifference > 1 || covered <= 100) {
+        SaveImage("mesh-path-constructor", pathImage);
+        SaveImage("mesh-model-data-constructor", dataImage);
+    }
 }
 
 TEST_F(OpenGLRender, MeshBatchDrawsLikeTheSameInstancesOneByOne) {

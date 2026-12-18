@@ -17,6 +17,13 @@ public:
     explicit Billboard(const std::string& textureFilename);
     Billboard(gsl_lite::not_null<std::shared_ptr<Shader>> shader,
               const std::string& textureFilename);
+    // Builds from an already-decoded color map: the path constructor with its
+    // decode step lifted out, so an async load can decode on a worker thread
+    // and construct here on the render thread. DecodedImage carries no
+    // filename, so its failures cannot name the file the way the path
+    // constructor's do.
+    Billboard(gsl_lite::not_null<std::shared_ptr<Shader>> shader,
+              DecodedImage texture);
     ~Billboard() override;
     Billboard(Billboard&&) noexcept = default;
     Billboard& operator=(Billboard&&) noexcept = default;
@@ -25,6 +32,10 @@ public:
     void SetPos(glm::vec3 Pos);
 
 private:
+    // The shader locations, sampler binding and vertex buffer setup both
+    // texture constructors share once the color map exists.
+    void InitGL();
+
     VertexArray vertexArray_;
     glm::vec3 Pos;
     Texture2D colorMap;

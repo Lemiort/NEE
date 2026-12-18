@@ -14,6 +14,7 @@
 #include "Camera.hpp"
 #include "Material.hpp"
 #include "MaterialObject.hpp"
+#include "ModelLoader.hpp"
 #include "Transformable.hpp"
 #include "VertexArray.hpp"
 
@@ -41,10 +42,22 @@ struct MeshShaderBindings {
     [[nodiscard]] static MeshShaderBindings FromShader(const Shader& shader);
 };
 
+// Imports the model at `path` on the calling thread: pure CPU, no GL, so an
+// async load can run it on a worker thread. Throws the exceptions the mesh
+// path constructor has always thrown: an empty path is invalid, a failed
+// import is a runtime error, and allocation failures are logged and
+// rethrown.
+ModelData LoadModelData(const std::string& path);
+
 class Mesh : public MaterialObject, public Transformable {
 public:
     Mesh(gsl_lite::not_null<std::shared_ptr<Material>> material,
          const std::string& model);
+    // Builds from already-imported data: the path constructor with its
+    // LoadModelData step lifted out, so an async load imports on a worker
+    // thread and constructs here on the render thread.
+    Mesh(gsl_lite::not_null<std::shared_ptr<Material>> material,
+         ModelData model);
     ~Mesh() override;
     Mesh(Mesh&&) noexcept = default;
     Mesh& operator=(Mesh&&) noexcept = default;
@@ -60,6 +73,10 @@ public:
               Shader* passShader = nullptr) const;
 
 private:
+    // Validation, bounds and GPU upload shared by both constructors;
+    // `source` names the model in the limit and buffer failures when the
+    // caller knows it.
+    void InitFromModelData(ModelData&& modelData, const std::string& source);
     // Attribute locations can differ for custom pass shaders. Cache each layout
     // once, including separate layouts for individual and instanced draws.
     mutable std::map<std::array<GLint, 6>, VertexArray> vertexArrays_;

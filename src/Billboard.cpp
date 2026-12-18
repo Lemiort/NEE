@@ -40,6 +40,18 @@ Billboard::Billboard(gsl_lite::not_null<std::shared_ptr<Shader>> shader,
         throw std::runtime_error("Unable to load billboard texture: " +
                                  textureFilename);
     }
+    InitGL();
+}
+
+Billboard::Billboard(gsl_lite::not_null<std::shared_ptr<Shader>> shader,
+                     DecodedImage texture)
+    : Pos(0.0F) {
+    shaderProgram = std::move(shader);
+    colorMap = Texture2D(std::move(texture));
+    InitGL();
+}
+
+void Billboard::InitGL() {
     colSamplerID = shaderProgram->GetUniformLocation("colTexSampler");
     glProgramUniform1i(shaderProgram->GetShaderProgramId(), colSamplerID, 0);
 

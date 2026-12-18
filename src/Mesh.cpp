@@ -10,6 +10,7 @@
 #include <memory>
 #include <new>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -22,6 +23,12 @@
 
 namespace {
 constexpr std::size_t kTriangleIndexCount = 3;
+
+// The failure names the model when the caller knows it (the path
+// constructor); data built straight from ModelData has no name to give.
+[[nodiscard]] std::string SourceSuffix(const std::string& source) {
+    return source.empty() ? std::string{} : ": " + source;
+}
 }  // namespace
 
 Mesh::~Mesh() = default;
@@ -43,25 +50,39 @@ void Mesh::SetMaterial(std::shared_ptr<Material> material) {
     this->SetShader(mat->GetShader());
 }
 
-Mesh::Mesh(gsl_lite::not_null<std::shared_ptr<Material>> material,
-           const std::string& model) {
-    mat = std::move(material);
-    if (model.empty()) {
+ModelData LoadModelData(const std::string& path) {
+    if (path.empty()) {
         spdlog::error("Cannot construct mesh without a model");
         throw std::invalid_argument("Mesh model path must not be empty");
     }
-    shaderProgram = mat->GetShader();
-
     ModelData modelData;
     try {
-        if (!LoadModel(model, modelData)) {
-            throw std::runtime_error("Unable to load mesh model: " + model);
+        if (!LoadModel(path, modelData)) {
+            throw std::runtime_error("Unable to load mesh model: " + path);
         }
     } catch (const std::bad_alloc&) {
-        spdlog::error("Unable to allocate data for mesh model '{}'", model);
+        spdlog::error("Unable to allocate data for mesh model '{}'", path);
         throw;
     }
+    return modelData;
+}
 
+Mesh::Mesh(gsl_lite::not_null<std::shared_ptr<Material>> material,
+           const std::string& model) {
+    mat = std::move(material);
+    shaderProgram = mat->GetShader();
+    InitFromModelData(LoadModelData(model), model);
+}
+
+Mesh::Mesh(gsl_lite::not_null<std::shared_ptr<Material>> material,
+           ModelData model) {
+    mat = std::move(material);
+    shaderProgram = mat->GetShader();
+    InitFromModelData(std::move(model), std::string{});
+}
+
+void Mesh::InitFromModelData(ModelData&& modelData,
+                             const std::string& source) {
     const std::size_t vertexCount = modelData.vertices.size();
     const std::size_t indexCount = modelData.indices.size();
     const auto maxBufferSize =
@@ -73,9 +94,9 @@ Mesh::Mesh(gsl_lite::not_null<std::shared_ptr<Material>> material,
         vertexCount > maxBufferSize / sizeof(ModelVertex) ||
         indexCount > maxBufferSize / sizeof(std::uint32_t) ||
         indexCount % kTriangleIndexCount != 0) {
-        spdlog::error("Model '{}' exceeds supported mesh limits", model);
-        throw std::length_error("Mesh model exceeds supported limits: " +
-                                model);
+        spdlog::error("Model '{}' exceeds supported mesh limits", source);
+        throw std::length_error("Mesh model exceeds supported limits" +
+                                SourceSuffix(source));
     }
 
     vertexCount_ = static_cast<int>(vertexCount);
@@ -90,7 +111,8 @@ Mesh::Mesh(gsl_lite::not_null<std::shared_ptr<Material>> material,
     glCreateBuffers(1, &VBO);
     glCreateBuffers(1, &IBO);
     if (VBO == 0 || IBO == 0) {
-        throw std::runtime_error("Unable to create mesh GPU buffers: " + model);
+        throw std::runtime_error("Unable to create mesh GPU buffers" +
+                                 SourceSuffix(source));
     }
     glNamedBufferStorage(
         VBO, static_cast<GLsizeiptr>(vertexCount * sizeof(ModelVertex)),
