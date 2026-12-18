@@ -76,6 +76,30 @@ float CascadeSplitDepth(const Camera& camera, std::size_t split) {
            kShadowSplitRatios[split] * (camera.GetZFar() - camera.GetZNear());
 }
 
+// The view depth the shader samples a cascade down to: its low bounding
+// split, widened by the fade band the shader blends in from below - the
+// same fraction of the lower cascade's span the selection uses.
+float CascadeFitLowDepth(const Camera& camera, std::size_t cascade) {
+    const float split = CascadeSplitDepth(camera, cascade);
+    if (cascade == 0) {
+        return split;
+    }
+    return split - kShadowCascadeFadeFraction *
+                       (split - CascadeSplitDepth(camera, cascade - 1));
+}
+
+// The view depth the shader samples a cascade up to: its high bounding
+// split widened by the fade band the shader blends in from above; the
+// last cascade's slice ends at the far plane.
+float CascadeFitHighDepth(const Camera& camera, std::size_t cascade) {
+    const float split = CascadeSplitDepth(camera, cascade + 1);
+    if (cascade + 2 >= kShadowSplitRatios.size()) {
+        return split;
+    }
+    return split + kShadowCascadeFadeFraction *
+                       (CascadeSplitDepth(camera, cascade + 2) - split);
+}
+
 // The camera frustum's eight corners between two view depths: the near
 // plane's corners pushed out from the eye along their eye rays, re-derived
 // here from the camera's own matrices.
@@ -139,14 +163,14 @@ LightCameraBasis LightCameraBasisFor(const glm::vec3& rawDirection) {
     return LightCameraBasis{aim, right, glm::cross(right, aim)};
 }
 
-// The texel sizes the unsnapped slice implies along the light's right and
-// up axes: the map holds one texel per unsnapped edge, so every snapped
-// edge sits a whole texel count from the light-space origin.
+// The texel sizes the widened fit slice implies along the light's right
+// and up axes: the map holds one texel per unsnapped edge, so every
+// snapped edge sits a whole texel count from the light-space origin.
 glm::vec2 CascadeTexelSizes(const Camera& camera, const LightCameraBasis& basis,
                             std::size_t cascade, int resolution) {
     const std::array<glm::vec3, 8> corners = FrustumSliceCorners(
-        camera, CascadeSplitDepth(camera, cascade),
-        CascadeSplitDepth(camera, cascade + 1));
+        camera, CascadeFitLowDepth(camera, cascade),
+        CascadeFitHighDepth(camera, cascade));
     float minX = std::numeric_limits<float>::max();
     float maxX = std::numeric_limits<float>::lowest();
     float minY = std::numeric_limits<float>::max();
@@ -355,6 +379,71 @@ TEST(LightShadowMatrices, EveryCascadeBoxExtendsSunSidePastItsSlice) {
     }
 }
 
+TEST(LightShadowMatrices, FadeBandReceiversStayInsideBothStraddlingCascades) {
+    // The shader does not restrict a fragment to its own cascade's slice:
+    // around each internal boundary it blends the pair straddling it over
+    // a fade band, so a cascade also gets sampled across the band
+    // extensions at its bounding splits. A box fitted only to the plain
+    // slice misses those extensions: a receiver inside the band falls
+    // outside the minority cascade's box, that cascade reports fully lit,
+    // and the mix dilutes the shadow away.
+    const glm::vec3 raw{0.2F, -1.0F, -0.1F};
+    DirectionalLight sun{};
+    sun.SetDirection(raw);
+    // The camera looks along the sun's travel direction, the sun right
+    // behind the eye: a receiver on the forward axis then sits deeper
+    // along the light's aim the further it is from the eye, so a box that
+    // stops at a split misses exactly the receivers the band extends past
+    // it.
+    const glm::vec3 aim = glm::normalize(raw);
+    const Camera camera(1366, 768, 30.0F, 0.1F, 1000.0F, glm::vec3{0.0F}, aim,
+                        glm::vec3{0.0F, 1.0F, 0.0F});
+    constexpr int kResolution = 4096;
+    const std::array<glm::mat4, kDirectionalShadowCascades> matrices =
+        DirectionalShadowCascadeMatrices(sun, camera, kResolution);
+
+    const glm::vec3 eye = camera.GetPos();
+    const glm::vec3 forward = camera.GetTarget();
+    // A point may sit a float rounding's width off the map's edge, and
+    // the band's ends coincide with the widened boxes' edges.
+    constexpr float kEdgeSlack = 1e-3F;
+    const auto staysInside = [&matrices](std::size_t cascade,
+                                         const glm::vec3& point) {
+        const glm::vec2 uv = ToTextureCoords(matrices[cascade], point);
+        const float depth = ToDepth(matrices[cascade], point);
+        return uv.x >= -kEdgeSlack && uv.x <= 1.0F + kEdgeSlack &&
+               uv.y >= -kEdgeSlack && uv.y <= 1.0F + kEdgeSlack &&
+               depth >= -kEdgeSlack && depth <= 1.0F + kEdgeSlack;
+    };
+
+    constexpr int kSamples = 16;
+    for (std::size_t boundary = 1; boundary < kDirectionalShadowCascades;
+         ++boundary) {
+        const float splitLow = CascadeSplitDepth(camera, boundary - 1);
+        const float split = CascadeSplitDepth(camera, boundary);
+        const float splitHigh = CascadeSplitDepth(camera, boundary + 1);
+        // The shader's fade band around the boundary: a fraction of each
+        // neighbouring span, straddled by the pair of cascades below and
+        // above.
+        const float bandLow =
+            split - kShadowCascadeFadeFraction * (split - splitLow);
+        const float bandHigh =
+            split + kShadowCascadeFadeFraction * (splitHigh - split);
+        for (int sample = 0; sample <= kSamples; ++sample) {
+            const float viewDepth = bandLow +
+                (bandHigh - bandLow) * static_cast<float>(sample) / kSamples;
+            // A point on the camera's forward axis at that depth: inside
+            // the frustum at every depth.
+            const glm::vec3 receiver = eye + forward * viewDepth;
+            for (const std::size_t cascade : {boundary - 1, boundary}) {
+                EXPECT_TRUE(staysInside(cascade, receiver))
+                    << "boundary " << boundary << " cascade " << cascade
+                    << ", view depth " << viewDepth;
+            }
+        }
+    }
+}
+
 TEST(LightShadowMatrices, NearTheGroundShadowsKeepTheirOccluders) {
     // The reported failure: the camera hovers just above the demo's ground
     // plane looking away from the sun, so the occluder of every visible
@@ -447,8 +536,8 @@ TEST(LightShadowMatrices, SnappedCascadeEdgesLandOnTheTexelGrid) {
         const glm::vec3 lightUp = glm::cross(right, aim);
         for (std::size_t cascade = 0; cascade < matrices.size(); ++cascade) {
             const std::array<glm::vec3, 8> corners = FrustumSliceCorners(
-                camera, CascadeSplitDepth(camera, cascade),
-                CascadeSplitDepth(camera, cascade + 1));
+                camera, CascadeFitLowDepth(camera, cascade),
+                CascadeFitHighDepth(camera, cascade));
             // The unsnapped slice's absolute bounds along each snapped
             // axis, re-derived here: the grid holds a texel per unsnapped
             // edge, so every snapped edge is a whole texel count from the

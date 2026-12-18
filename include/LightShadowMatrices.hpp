@@ -36,9 +36,15 @@ inline constexpr std::size_t kDirectionalShadowCascades = 4;
 inline constexpr std::array<float, kDirectionalShadowCascades + 1>
     kShadowSplitRatios{0.0F, 0.03F, 0.1F, 0.3F, 1.0F};
 
+// The cross-fade band fraction around an internal cascade boundary; mirrors
+// shadow.glsl's kShadowCascadeFadeFraction so the fitted boxes cover every
+// view depth the shader samples.
+inline constexpr float kShadowCascadeFadeFraction = 0.15F;
+
 // The cascades' view-projections: cascade `i`'s orthographic box fits the
-// camera frustum's slice between split depths `i` and `i + 1`, its edges
-// snapped outward onto the map's texel grid (`resolution` texels per
+// camera frustum's slice between split depths `i` and `i + 1`, widened by
+// the cross-fade bands the shader blends over at the bounding splits, its
+// edges snapped outward onto the map's texel grid (`resolution` texels per
 // unsnapped edge) so shadows do not shimmer. No world-radius clamp - the
 // cascades cover the camera's whole depth range. A zero direction yields
 // identities.

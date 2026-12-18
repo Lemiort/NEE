@@ -161,6 +161,15 @@ now holds:
   symptom appeared. The doubled depth range doubles the world-space size
   of the global bias constants, so the eyeball pass tunes them against
   the extended ranges.
+- Fit slices widen to cover the shader's fade bands: a receiver inside a
+  band can lie past the minority cascade's plain slice, where that
+  cascade reports fully lit and the blend dilutes the shadow away. The
+  fit reproduces the band selection (`CascadeFitLowRatio` /
+  `CascadeFitHighRatio`, ±0.15 of the neighbouring spans, clamped to the
+  near/far range); `FadeBandReceiversStayInsideBothStraddlingCascades`
+  samples every internal boundary's band at the demo's pose and fails
+  without the widening. The pipelines keep uploading the plain splits:
+  the shader needs them to compute its own bands.
 - `ShadowPass` renders `kDirectionalShadowCascades` maps per casting
   directional light; `DirectionalShadow` carries the map and matrix
   arrays, `GetDirectionalMap`/`GetDirectionalMatrix` take the cascade

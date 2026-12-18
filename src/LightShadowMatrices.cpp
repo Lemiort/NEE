@@ -99,6 +99,30 @@ void SnapAxisToTexelGrid(float& low, float& high, int resolution) {
     low = std::floor(low / texelSize) * texelSize;
     high = std::ceil(high / texelSize) * texelSize;
 }
+
+// The view-depth ratio the shader samples cascade `cascade` over: it
+// blends the pair straddling each internal boundary over a fade band, so
+// the cascade also gets sampled across the band extension at its low
+// bounding split, a fraction of the lower cascade's span.
+float CascadeFitLowRatio(std::size_t cascade) {
+    if (cascade == 0) {
+        return kShadowSplitRatios[0];
+    }
+    return kShadowSplitRatios[cascade] -
+           kShadowCascadeFadeFraction *
+               (kShadowSplitRatios[cascade] - kShadowSplitRatios[cascade - 1]);
+}
+
+// The band extension at the high bounding split, a fraction of the higher
+// cascade's span; the last cascade's slice ends at the far plane.
+float CascadeFitHighRatio(std::size_t cascade) {
+    if (cascade + 2 >= kShadowSplitRatios.size()) {
+        return kShadowSplitRatios[cascade + 1];
+    }
+    return kShadowSplitRatios[cascade + 1] +
+           kShadowCascadeFadeFraction * (kShadowSplitRatios[cascade + 2] -
+                                         kShadowSplitRatios[cascade + 1]);
+}
 }  // namespace
 
 glm::mat4 DirectionalLightShadowMatrix(const DirectionalLight& light,
@@ -159,10 +183,16 @@ DirectionalShadowCascadeMatrices(const DirectionalLight& light,
 
     for (std::size_t cascade = 0; cascade < kDirectionalShadowCascades;
          ++cascade) {
-        const float lowDepth =
-            nearZ + kShadowSplitRatios[cascade] * (farZ - nearZ);
-        const float highDepth =
-            nearZ + kShadowSplitRatios[cascade + 1] * (farZ - nearZ);
+        // The shader samples the cascade across the fade bands at its
+        // bounding splits too, so fit the box to the widened slice; a box
+        // held only to the plain slice lets a band receiver fall outside
+        // it and come back fully lit.
+        const float lowRatio =
+            std::clamp(CascadeFitLowRatio(cascade), 0.0F, 1.0F);
+        const float highRatio =
+            std::clamp(CascadeFitHighRatio(cascade), 0.0F, 1.0F);
+        const float lowDepth = nearZ + lowRatio * (farZ - nearZ);
+        const float highDepth = nearZ + highRatio * (farZ - nearZ);
         const FrustumSliceBox slice =
             FitFrustumSlice(camera, aim, right, lightUp, lowDepth, highDepth);
         // The slice's bounds sit relative to the camera; the texel grid
