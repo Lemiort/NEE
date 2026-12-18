@@ -223,15 +223,16 @@ DirectionalShadowCascadeMatrices(const DirectionalLight& light,
         float highY = slice.maxY + eyeY;
         SnapAxisToTexelGrid(lowX, highX, resolution);
         SnapAxisToTexelGrid(lowY, highY, resolution);
-        // An occluder always sits between its receiver and the sun, so it
-        // can lie on the slice's sun side - behind the camera, outside
-        // every frustum corner - and a box fitted only to the corners
-        // drops it there: the receiver samples an empty texel and the
-        // shadow vanishes, most visibly when the camera nears the ground
-        // and nearby shadows' occluders fall behind it. Extend the box
-        // toward the sun by the slice's own light-space reach; the far
-        // edge needs none, no occluder sits beyond its receiver.
-        const float sunSideReach = slice.maxDepth - slice.minDepth;
+        // The occluder sits between its receiver and the sun, so it can
+        // lie on the slice's sun side - behind the camera, outside every
+        // frustum corner - and a corner-fitted box drops it, leaving the
+        // receiver an empty texel. Extend toward the sun by the slice's
+        // reach, floored at the fit radius: the geometric splits leave the
+        // closest cascade's slice too shallow to reach occluders behind
+        // the camera. Only the depth axis grows; widening the lateral ones
+        // would enlarge the texels and pixelise the shadows.
+        const float sunSideReach =
+            std::max(slice.maxDepth - slice.minDepth, kShadowFitRadius);
         // orthoRH_NO maps eye-space z = -zNear to -1 and z = -zFar to +1,
         // so stored depth grows away from the sun.
         const glm::mat4 projection = glm::orthoRH_NO(

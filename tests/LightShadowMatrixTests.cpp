@@ -42,6 +42,15 @@ float ToDepth(const glm::mat4& viewProjection, const glm::vec3& world) {
     return (clip.z / clip.w + 1.0F) * 0.5F;
 }
 
+// Whether a point lands inside a map: uv within [0, 1] on both axes and a
+// stored depth within (0, 1), i.e. not clipped away.
+bool LandsInsideMap(const glm::mat4& viewProjection, const glm::vec3& world) {
+    const glm::vec2 uv = ToTextureCoords(viewProjection, world);
+    const float depth = ToDepth(viewProjection, world);
+    return uv.x >= 0.0F && uv.x <= 1.0F && uv.y >= 0.0F &&
+           uv.y <= 1.0F && depth > 0.0F && depth < 1.0F;
+}
+
 bool IsFinite(const glm::mat4& matrix) {
     for (int column = 0; column < 4; ++column) {
         for (int row = 0; row < 4; ++row) {
@@ -497,20 +506,48 @@ TEST(LightShadowMatrices, NearTheGroundShadowsKeepTheirOccluders) {
             CascadeHoldingDepth(camera, 8.0F);
         ASSERT_EQ(homeCascade, 1U);
         const glm::mat4 home = matrices[homeCascade];
-        const auto landsInsideMap = [&home](const glm::vec3& point) {
-            const glm::vec2 uv = ToTextureCoords(home, point);
-            const float depth = ToDepth(home, point);
-            return uv.x >= 0.0F && uv.x <= 1.0F && uv.y >= 0.0F &&
-                   uv.y <= 1.0F && depth > 0.0F && depth < 1.0F;
-        };
-        EXPECT_TRUE(landsInsideMap(receiver))
+        EXPECT_TRUE(LandsInsideMap(home, receiver))
             << "receiver, eye height " << eyeHeight;
-        EXPECT_TRUE(landsInsideMap(occluder))
+        EXPECT_TRUE(LandsInsideMap(home, occluder))
             << "occluder, eye height " << eyeHeight;
         // The occluder is nearer the sun than its receiver, so its stored
         // depth wins the comparison.
         EXPECT_LT(ToDepth(home, occluder), ToDepth(home, receiver))
             << "eye height " << eyeHeight;
+    }
+    // The demo's own pose: the camera hovers half a metre above the ground,
+    // tilted twenty degrees down and away from the sun, so the ground at
+    // the bottom of the frame sits in the first fade band. Its occluder is
+    // a sphere behind the camera, past the closest cascade's shallow slice,
+    // so the band's low cascade needs the fit-radius floor to hold it or
+    // the near ground comes back fully lit.
+    {
+        const glm::vec3 forward{0.0F, -std::sin(sunHeight),
+                                std::cos(sunHeight)};
+        const Camera camera(1600, 900, 30.0F, 0.1F, 1000.0F,
+                            {0.0F, -2.42F, 0.0F}, forward,
+                            {0.0F, 1.0F, 0.0F});
+        const std::array<glm::mat4, kDirectionalShadowCascades> matrices =
+            DirectionalShadowCascadeMatrices(sun, camera, kResolution);
+        // The receiver on the demo ground plane among the view depths the
+        // demo's bottom of frame covers: the band around the first split.
+        const glm::vec3 receiver{0.0F, -3.0F, 1.594F};
+        const float viewDepth =
+            glm::dot(receiver - camera.GetPos(), forward);
+        EXPECT_GT(viewDepth, CascadeFitLowDepth(camera, 0));
+        EXPECT_LT(viewDepth, CascadeFitHighDepth(camera, 0));
+        // Its occluder: a sphere eight metres sun-side of the receiver,
+        // behind the camera and above the ground.
+        const glm::vec3 occluder = receiver - aim * 8.0F;
+        EXPECT_LT(occluder.z, 0.0F) << "the occluder sits behind the camera";
+        EXPECT_TRUE(LandsInsideMap(matrices[0], receiver))
+            << "the band's low cascade holds the receiver";
+        EXPECT_TRUE(LandsInsideMap(matrices[1], receiver))
+            << "the band's high cascade holds the receiver";
+        EXPECT_TRUE(LandsInsideMap(matrices[0], occluder))
+            << "the band's low cascade holds the occluder";
+        EXPECT_TRUE(LandsInsideMap(matrices[1], occluder))
+            << "the band's high cascade holds the occluder";
     }
 }
 
