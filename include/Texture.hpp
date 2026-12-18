@@ -3,14 +3,50 @@
 #include <glad/gl.h>
 
 #include <array>
+#include <cstdint>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "ColorSpace.hpp"
 
 /**
+ * A decoded image with no GL state: the pixels, their dimensions and the
+ * colour space they were decoded for. Decoding is pure CPU, so a
+ * DecodedImage can be produced on a worker thread and uploaded later on
+ * the thread that owns the context.
+ */
+struct DecodedImage {
+    // Pixels in upload order, bottom-left first: decoding flips vertically
+    // like every texture upload in the engine. sRGB decodes always carry
+    // four channels per pixel, whatever the file stored.
+    std::vector<std::uint8_t> pixels;
+    int width{};
+    int height{};
+    // The channel count the file stored, as stb_image reports it.
+    int channels{};
+    ColorSpace colorSpace{ColorSpace::Linear};
+};
+
+/**
+ * Decode an image file with stb_image only — no GL calls — the decode step
+ * loadTexture has always performed: flipped vertically, sRGB files expanded
+ * to four channels, Linear files kept as stored. Sets the process-global
+ * stb flip flag on every call; concurrent decodes writing the same value
+ * is benign.
+ * @param path Path to the image file.
+ * @param colorSpace How the image values are encoded.
+ * @return The decoded image, or nothing when the file cannot be decoded or
+ * its Linear channel count has no upload format; the failure is logged.
+ */
+std::optional<DecodedImage> DecodeImage(const std::string& path,
+                                        ColorSpace colorSpace);
+
+/**
  * Load an image file using stb_image and create an OpenGL 2D texture.
- * Srgb images are stored as GL_SRGB8_ALPHA8 so sampling returns linear
- * values; Linear images are stored in a sized format matching their
+ * Composes the pure-CPU DecodeImage with the GL upload on the calling
+ * thread. Srgb images are stored as GL_SRGB8_ALPHA8 so sampling returns
+ * linear values; Linear images are stored in a sized format matching their
  * channel count.
  * @param path Path to the image file.
  * @param colorSpace How the image values are encoded.
@@ -49,6 +85,9 @@ class Texture2D : public Texture {
 protected:
 public:
     explicit Texture2D(GLuint texBufferID, bool _del = true);
+    // Uploads a decoded image on the calling thread. The payload comes from
+    // DecodeImage, which validates the channel count for the colour space.
+    explicit Texture2D(DecodedImage image);
 
     Texture2D() = default;
 

@@ -7,10 +7,12 @@
 #include <bit>
 #include <cstddef>
 #include <ios>
+#include <optional>
 #include <ostream>
 #include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "spdlog/spdlog.h"
 #define STB_IMAGE_IMPLEMENTATION
@@ -49,7 +51,82 @@ GLenum ImageStorageFormat(int channels) {
     constexpr std::array<GLenum, 4> formats{GL_R8, GL_RG8, GL_RGB8, GL_RGBA8};
     return formats.at(static_cast<std::size_t>(channels - 1));
 }
+
+// Uploads decoded pixels exactly as loadTexture always has: sRGB images are
+// stored GL_SRGB8_ALPHA8, Linear images keep their channel count, mipmaps
+// are generated and sampling wraps and filters linearly. The payload comes
+// from DecodeImage, so the channel count always has an upload format.
+GLuint UploadDecodedImage(const DecodedImage& image) {
+    const bool srgb = image.colorSpace == ColorSpace::Srgb;
+    // The sRGB upload is always RGBA; Linear images keep the file's
+    // channel count.
+    const GLenum format = srgb ? GL_RGBA : ImageFormat(image.channels);
+    const GLenum storage =
+        srgb ? GL_SRGB8_ALPHA8 : ImageStorageFormat(image.channels);
+
+    const UnpackAlignmentGuard unpackAlignment;
+    GLuint texID = 0;
+    glCreateTextures(GL_TEXTURE_2D, 1, &texID);
+    const auto levels = static_cast<GLsizei>(
+        std::bit_width(static_cast<unsigned int>(
+            std::max(image.width, image.height))));
+    glTextureStorage2D(texID, levels, storage, image.width, image.height);
+    glTextureSubImage2D(texID, 0, 0, 0, image.width, image.height, format,
+                        GL_UNSIGNED_BYTE, image.pixels.data());
+    glGenerateTextureMipmap(texID);
+    glTextureParameteri(texID, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTextureParameteri(texID, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTextureParameteri(texID, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTextureParameteri(texID, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    return texID;
+}
 }  // namespace
+
+std::optional<DecodedImage> DecodeImage(const std::string& path,
+                                        ColorSpace colorSpace) {
+    int width{};
+    int height{};
+    int channels{};
+    // stbi_set_flip_vertically_on_load flips vertically if requested; we
+    // want Y inverted. Every texture path in the engine wants the flip, so
+    // the decode sets it here; concurrent decodes writing the same value
+    // is benign.
+    stbi_set_flip_vertically_on_load(1);
+    // stb converts any image to RGBA when four channels are requested;
+    // sRGB images always upload as RGBA, Linear images keep the file's
+    // channel count.
+    const int desiredChannels = colorSpace == ColorSpace::Srgb ? 4 : 0;
+    auto* data =
+        stbi_load(path.c_str(), &width, &height, &channels, desiredChannels);
+    if (data == nullptr) {
+        spdlog::error("Failed to load texture {}: {}", path.c_str(),
+                      stbi_failure_reason());
+        return std::nullopt;
+    }
+
+    // Even when four channels are requested, stb still writes the file's
+    // channel count into `channels`; only the Linear upload depends on it.
+    if (colorSpace != ColorSpace::Srgb && ImageFormat(channels) == 0) {
+        spdlog::error("Unsupported channel count {} in texture {}", channels,
+                      path);
+        stbi_image_free(data);
+        return std::nullopt;
+    }
+
+    // sRGB data is RGBA whatever the file stored; Linear data carries the
+    // file's own channels.
+    const int uploadedChannels = colorSpace == ColorSpace::Srgb ? 4 : channels;
+    DecodedImage image;
+    image.pixels.assign(data, data + static_cast<std::size_t>(width) *
+                                         static_cast<std::size_t>(height) *
+                                         static_cast<std::size_t>(uploadedChannels));
+    image.width = width;
+    image.height = height;
+    image.channels = channels;
+    image.colorSpace = colorSpace;
+    stbi_image_free(data);
+    return image;
+}
 
 /**
  * Load an image file using stb_image and create an OpenGL 2D texture.
@@ -63,54 +140,9 @@ GLenum ImageStorageFormat(int channels) {
  * @return GLuint texture ID or 0 on failure.
  */
 GLuint loadTexture(const std::string& path, ColorSpace colorSpace) {
-    int width{};
-    int height{};
-    int channels{};
-    // stbi_set_flip_vertically_on_load flips vertically if requested; we
-    // want Y inverted
-    stbi_set_flip_vertically_on_load(1);
-    // stb converts any image to RGBA when four channels are requested;
-    // sRGB images always upload as RGBA, Linear images keep the file's
-    // channel count.
-    const int desiredChannels = colorSpace == ColorSpace::Srgb ? 4 : 0;
-    auto* data =
-        stbi_load(path.c_str(), &width, &height, &channels, desiredChannels);
-    if (data == nullptr) {
-        spdlog::error("Failed to load texture {}: {}", path.c_str(),
-                      stbi_failure_reason());
-
-        return 0;
-    }
-
-    const bool srgb = colorSpace == ColorSpace::Srgb;
-    // Even when four channels are requested, stb still writes the file's
-    // channel count into `channels`; the sRGB upload is always RGBA.
-    const GLenum format = srgb ? GL_RGBA : ImageFormat(channels);
-    if (!srgb && format == 0) {
-        spdlog::error("Unsupported channel count {} in texture {}", channels,
-                      path);
-        stbi_image_free(data);
-        return 0;
-    }
-    const GLenum storage =
-        srgb ? GL_SRGB8_ALPHA8 : ImageStorageFormat(channels);
-
-    const UnpackAlignmentGuard unpackAlignment;
-    GLuint texID = 0;
-    glCreateTextures(GL_TEXTURE_2D, 1, &texID);
-    const auto levels = static_cast<GLsizei>(
-        std::bit_width(static_cast<unsigned int>(std::max(width, height))));
-    glTextureStorage2D(texID, levels, storage, width, height);
-    glTextureSubImage2D(texID, 0, 0, 0, width, height, format, GL_UNSIGNED_BYTE,
-                        data);
-    glGenerateTextureMipmap(texID);
-    glTextureParameteri(texID, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTextureParameteri(texID, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTextureParameteri(texID, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTextureParameteri(texID, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-
-    stbi_image_free(data);
-    return texID;
+    const auto decoded = DecodeImage(path, colorSpace);
+    if (!decoded) return 0;
+    return UploadDecodedImage(*decoded);
 }
 
 // ---------------------------------------------------------------------
@@ -345,10 +377,16 @@ Texture2D::Texture2D(GLuint _texBufferID, bool _del) {
     texBufferID = _texBufferID;
     del = _del;
 }
+Texture2D::Texture2D(DecodedImage image) {
+    texBufferID = UploadDecodedImage(image);
+    del = true;
+}
 Texture2D::~Texture2D() = default;
 
 bool Texture2D::Load(const std::string& path, ColorSpace colorSpace) {
-    const GLuint replacement = loadTexture(path, colorSpace);
+    const auto decoded = DecodeImage(path, colorSpace);
+    if (!decoded) return false;
+    const GLuint replacement = UploadDecodedImage(*decoded);
     if (replacement == 0) return false;
     if (del && texBufferID != 0) glDeleteTextures(1, &texBufferID);
     texBufferID = replacement;

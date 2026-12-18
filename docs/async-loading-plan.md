@@ -120,7 +120,7 @@ Users build an async load from the engine API; the three use cases:
       `tests/AsyncAssetLoaderTests.cpp` + `nee_add_test`): completion
       order independent of worker interleaving, progress counts, failure
       delivery, cancel stops the workers.
-- [ ] **2. Asset seams** — the `Texture2D` decode/upload split and
+- [x] **2. Asset seams** — the `Texture2D` decode/upload split and
       `Mesh(material, ModelData)` per decision 5; the existing `Load` and
       path constructors compose the new pieces unchanged; GL tests in
       `tests/OpenGLRenderTests.cpp` pin that an async-built asset matches
