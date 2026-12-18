@@ -95,7 +95,7 @@ kForwardDirShadowCascades]`; the shader keeps `kForwardDirShadowSlots 2`
    covers different world distances in cascades with different depth
    ranges. Start shared; scale the bias by the cascade's depth range if the
    GPU tests show per-cascade acne or peter-panning.
-9. Comments follow local style: English in C++, Russian in shaders.
+9. Comments follow local style: English in C++ and in shaders.
 
 ## Subtasks (sequential; each must build clean and pass ctest)
 

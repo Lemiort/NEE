@@ -91,7 +91,7 @@ Goal: shadow-casting for scene lights with a per-light on/off switch.
    `(GL_DEPTH_COMPONENT, GL_FLOAT)` fails on NVIDIA 621.47; layers
    initialize through per-layer `glTextureSubImage3D` uploads of
    `0xFFFFFF` (depth 1.0).
-8. Comments follow local style: English in C++, Russian in shaders.
+8. Comments follow local style: English in C++ and in shaders.
 
 ## Subtasks (sequential; each must build clean and pass ctest)
 

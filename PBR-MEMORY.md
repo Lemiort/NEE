@@ -306,7 +306,8 @@ The three deferred light shaders and two vertex shaders are rewritten:
   `build/vulkan/build/Release/generators/CMakePresets.json` include (the file
   is ignored by Git). A future `conan install` may rewrite it and bring the
   duplicate back; the fix is documented in `AGENTS.md`.
-- Shader comments in DS* shaders are Russian; preserve existing comments.
+- Shader comments are English (the house switched from Russian on
+  18 December 2026); preserve existing comments.
 
 ## How the work is executed
 
