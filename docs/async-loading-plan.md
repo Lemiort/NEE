@@ -7,9 +7,9 @@ Users build an async load from the engine API; the three use cases:
 1. **Startup**: a minimal scene renders from frame one while the real scene
    loads behind a status bar ("loading textures", "loading models") and an
    animated progress ring.
-2. **Menu pre-load**: the menu stays responsive while the chosen level
+2. **Menu preload**: the menu stays responsive while the chosen level
    loads; play unlocks when it is done.
-3. **Region pre-load**: interiors and regions stream in ahead of the player.
+3. **Region preload**: interiors and regions stream in ahead of the player.
 
 ## Current state (surveyed 2026-12-18)
 
@@ -135,7 +135,7 @@ Users build an async load from the engine API; the three use cases:
       asset's failure shows an error line on the boot screen instead of
       silently assembling a half-built scene. The `--shot` capture then
       proves the assembled scene. Full build + ctest green.
-- [ ] **4. Menu pre-load and region streaming (use cases 2-3)** — deferred
+- [ ] **4. Menu preload and region streaming (use cases 2-3)** — deferred
       until the app grows a menu and region triggers; the loader API
       already covers both (cancel-and-re-enqueue on a re-pick, several
       loads in flight, synchronous fallback on early arrival).
