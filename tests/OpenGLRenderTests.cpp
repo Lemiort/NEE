@@ -2329,30 +2329,34 @@ TEST_F(OpenGLRender, ForwardShadowsDarkenWhatTheOccluderBlocks) {
     material->SetRoughness(0.8F);
     Mesh mesh(gsl_lite::not_null{material},
               Asset("models/cube2x2x2.obj").string());
-    // Wall front face at z = -3.5; the occluder (0.35 cube at
-    // (-1, 0, -2)) sits between sun and wall.
+    // Wall front face at z = -8, x, y in [-10, 10]; the occluder (0.35
+    // cube at (-1, 0, -6.5)) sits between sun and wall. The wall's view
+    // depth 8 lands wholly inside cascade 1's slice [3.097, 10.09] and
+    // clear of every fade band, so the sampled pair is (1, 1) and the
+    // attenuation comes from cascade 1 alone.
     RenderQueue queue;
     queue.SubmitOpaqueMesh(
         mesh,
-        Transform{.position = {0.0F, 0.0F, -4.0F},
-                  .scale = glm::vec3(3.0F, 3.0F, 0.5F)},
+        Transform{.position = {0.0F, 0.0F, -8.5F},
+                  .scale = glm::vec3(10.0F, 10.0F, 0.5F)},
         material);
     queue.SubmitOpaqueMesh(
         mesh,
-        Transform{.position = {-1.0F, 0.0F, -2.0F},
-                  .scale = glm::vec3(0.35F)},
+        Transform{.position = {-1.0F, 0.0F, -6.5F},
+                   .scale = glm::vec3(0.35F)},
         material);
     RenderQueue queueWithoutOccluder;
     queueWithoutOccluder.SubmitOpaqueMesh(
         mesh,
-        Transform{.position = {0.0F, 0.0F, -4.0F},
-                  .scale = glm::vec3(3.0F, 3.0F, 0.5F)},
+        Transform{.position = {0.0F, 0.0F, -8.5F},
+                  .scale = glm::vec3(10.0F, 10.0F, 0.5F)},
         material);
 
     // Sun along (1, 0, -1) shifts the occluder's silhouette onto the wall
     // exactly as in the deferred test: shadow over x [-0.2, 1.2],
-    // y [-0.35, 0.35]. Pixel (68, 64) (wall x near 0.14) sits inside it,
-    // pixel (126, 64) (x = 1.97) clear.
+    // y [-0.35, 0.35]. Pixel (68, 64) (wall x near 0.33, seven texels
+    // inside) sits within it, pixel (126, 64) (x near 4.5, clear of its
+    // right edge) without.
     DirectionalLight sun(1.0F, 0.0F, -1.0F, 1.0F, 1.0F, 1.0F, 4.0_lx);
     const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
     const std::size_t blocked =
@@ -2420,17 +2424,20 @@ TEST_F(OpenGLRender, ForwardShadowsSurviveEveryMaterialTextureUnit) {
     material->SetEmissiveColor(glm::vec3(1.0F));
     Mesh mesh(gsl_lite::not_null{material},
               Asset("models/cube2x2x2.obj").string());
-    // The wall and the occluder, as in the directional shadow tests.
+    // The wall and the occluder, as in the directional shadow tests: the
+    // wall's view depth 8 sits wholly inside cascade 1's slice, clear of
+    // every fade band, so the blocked pixel's attenuation comes from
+    // cascade 1 alone.
     RenderQueue queue;
     queue.SubmitOpaqueMesh(
         mesh,
-        Transform{.position = {0.0F, 0.0F, -4.0F},
-                  .scale = glm::vec3(3.0F, 3.0F, 0.5F)},
+        Transform{.position = {0.0F, 0.0F, -8.5F},
+                  .scale = glm::vec3(10.0F, 10.0F, 0.5F)},
         material);
     queue.SubmitOpaqueMesh(
         mesh,
-        Transform{.position = {-1.0F, 0.0F, -2.0F},
-                  .scale = glm::vec3(0.35F)},
+        Transform{.position = {-1.0F, 0.0F, -6.5F},
+                   .scale = glm::vec3(0.35F)},
         material);
 
     DirectionalLight sun(1.0F, 0.0F, -1.0F, 1.0F, 1.0F, 1.0F, 4.0_lx);

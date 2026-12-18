@@ -118,7 +118,7 @@ kForwardDirShadowCascades]`; the shader keeps `kForwardDirShadowSlots 2`
       `DirectionalLightPass`. New GPU test: an occluder past the old 50 m clamp
       casts; `DirectionalShadowShowsWhatTheCpuReferenceComputes` mirrors the
       cascade math on the CPU.
-- [ ] **4. Forward cascades** — array depth and copy-loop stride,
+- [x] **4. Forward cascades** — array depth and copy-loop stride,
       `ForwardShadowState` layout and `GatherForwardLights` layer bases,
       `forwardDirLightVP` `[2 × 4]`, `LightShadow()` selection and cross-fade.
       CPU tests: layer bases, array depth, define consistency

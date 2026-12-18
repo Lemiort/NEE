@@ -40,14 +40,6 @@ float ExposureScale(const Camera& camera) {
 // unit keeps one binding per target, so the two coexist on unit 3.
 constexpr int kShadowTextureUnit = 3;
 
-// The array's layer count, per the layout GatherForwardLights assigns.
-GLsizei ShadowArrayDepth() {
-    return static_cast<GLsizei>(
-        ForwardPipeline::kDirectionalShadowSlots +
-        ForwardPipeline::kSpotShadowSlots +
-        static_cast<int>(kCubeFaceCount) * ForwardPipeline::kPointShadowSlots);
-}
-
 // Fills one kind's map-availability flags from a ShadowPass getter; the
 // getter returns 0 past the pass's keys, so an unrendered light reads
 // unshadowed.
@@ -80,6 +72,9 @@ ForwardPipeline::ForwardPipeline(
       meshBindings_(MeshShaderBindings::FromShader(*meshShader_)) {
     cameraViewProjectionUniform_ = meshShader_->GetUniformLocation("gVC");
     cameraPositionUniform_ = meshShader_->GetUniformLocation("s_vCamPos");
+    cameraForwardUniform_ = meshShader_->GetUniformLocation("cameraForward");
+    shadowSplitsUniform_ =
+        meshShader_->GetUniformLocation("shadowSplits[0]");
     lightCountUniform_ = meshShader_->GetUniformLocation("forwardLightCount");
     exposureScaleUniform_ = meshShader_->GetUniformLocation("exposureScale");
     shadowTexSamplerUniform_ =
@@ -158,6 +153,22 @@ void ForwardPipeline::PrepareLighting(const SceneView& scene,
     glUniform1f(exposureScaleUniform_, ExposureScale(scene.camera));
     glUniform3f(cameraPositionUniform_, scene.camera.GetPos().x,
                 scene.camera.GetPos().y, scene.camera.GetPos().z);
+    // The sun's cascades: the boundaries in view depth - the same
+    // fractions of the camera's depth range the matrix helper fits each
+    // cascade to - and the camera's forward axis the shader measures
+    // view depth along.
+    const float nearZ = scene.camera.GetZNear();
+    const float farZ = scene.camera.GetZFar();
+    std::array<float, kDirectionalShadowCascades + 1> shadowSplits{};
+    for (std::size_t i = 0; i < shadowSplits.size(); ++i) {
+        shadowSplits[i] = nearZ + kShadowSplitRatios[i] * (farZ - nearZ);
+    }
+    glUniform1fv(shadowSplitsUniform_,
+                 static_cast<GLsizei>(shadowSplits.size()),
+                 shadowSplits.data());
+    const glm::vec3 cameraForward = scene.camera.GetTarget();
+    glUniform3f(cameraForwardUniform_, cameraForward.x, cameraForward.y,
+                cameraForward.z);
     RefreshMapFlags(directionalMapFlags_, scene.directionalLights.size(),
                     [&shadows](std::size_t index) {
                         return shadows.GetDirectionalMap(index, 0) != 0;
@@ -174,7 +185,7 @@ void ForwardPipeline::PrepareLighting(const SceneView& scene,
         CastsBeyondSlots(scene.directionalLights, directionalMapFlags_,
                          kDirectionalShadowSlots)) {
         spdlog::warn(
-            "The forward shadow array holds {} directional shadow maps; "
+            "The forward shadow array shadows {} directional lights; "
             "further directional lights light in full, unshadowed",
             kDirectionalShadowSlots);
         directionalOverflowLogged_ = true;
@@ -263,15 +274,22 @@ void ForwardPipeline::UpdateShadowArray(const ShadowPass& shadows) {
     // stays at the depth-1.0 initialization.
     for (std::size_t index = 0;
          index < static_cast<std::size_t>(kDirectionalShadowSlots); ++index) {
-        // Cascade 0 stands in until the array holds every cascade.
-        const GLuint map = shadows.GetDirectionalMap(index, 0);
-        if (map == 0) {
-            continue;
+        // Every cascade of the light rides its own layer, laid out like
+        // GatherForwardLights' bases: the light's first cascade at
+        // index * kDirectionalShadowCascades.
+        for (std::size_t cascade = 0;
+             cascade < kDirectionalShadowCascades; ++cascade) {
+            const GLuint map = shadows.GetDirectionalMap(index, cascade);
+            if (map == 0) {
+                continue;
+            }
+            glCopyImageSubData(map, GL_TEXTURE_2D, 0, 0, 0, 0, shadowArray_,
+                               GL_TEXTURE_2D_ARRAY, 0, 0, 0,
+                               static_cast<GLint>(index *
+                                                      kDirectionalShadowCascades +
+                                                  cascade),
+                               resolution, resolution, 1);
         }
-        glCopyImageSubData(map, GL_TEXTURE_2D, 0, 0, 0, 0, shadowArray_,
-                           GL_TEXTURE_2D_ARRAY, 0, 0, 0,
-                           static_cast<GLint>(index), resolution, resolution,
-                           1);
     }
     for (std::size_t index = 0;
          index < static_cast<std::size_t>(kSpotShadowSlots); ++index) {
@@ -281,7 +299,10 @@ void ForwardPipeline::UpdateShadowArray(const ShadowPass& shadows) {
         }
         glCopyImageSubData(map, GL_TEXTURE_2D, 0, 0, 0, 0, shadowArray_,
                            GL_TEXTURE_2D_ARRAY, 0, 0, 0,
-                           static_cast<GLint>(kDirectionalShadowSlots + index),
+                           static_cast<GLint>(
+                               static_cast<std::size_t>(kDirectionalShadowSlots) *
+                                   kDirectionalShadowCascades +
+                               index),
                            resolution, resolution, 1);
     }
     for (std::size_t index = 0;
@@ -294,7 +315,8 @@ void ForwardPipeline::UpdateShadowArray(const ShadowPass& shadows) {
         // resolution.
         const GLsizei faceEdge = CubeShadowMapFBO::kDefaultResolution;
         const std::size_t layerBase =
-            static_cast<std::size_t>(kDirectionalShadowSlots) +
+            static_cast<std::size_t>(kDirectionalShadowSlots) *
+                kDirectionalShadowCascades +
             static_cast<std::size_t>(kSpotShadowSlots) +
             kCubeFaceCount * index;
         for (std::size_t face = 0; face < kCubeFaceCount; ++face) {
@@ -312,11 +334,18 @@ void ForwardPipeline::UpdateShadowArray(const ShadowPass& shadows) {
                 static_cast<float>(CubeShadowMapFBO::kDefaultResolution) /
                     static_cast<float>(shadowArrayResolution_));
     // The shader reads an entry only under its light's shadow flag, so the
-    // identities past a kind's casters are never sampled.
-    std::array<glm::mat4, static_cast<std::size_t>(kDirectionalShadowSlots)>
+    // identities past a kind's casters are never sampled. The directional
+    // block runs like the array's layers: light i's cascades at
+    // [i * kDirectionalShadowCascades, ...), so the shader indexes them
+    // with its light's layer base.
+    std::array<glm::mat4,
+               static_cast<std::size_t>(kDirectionalShadowSlots) *
+                   kDirectionalShadowCascades>
         dirMatrices{};
-    for (std::size_t index = 0; index < dirMatrices.size(); ++index) {
-        dirMatrices[index] = shadows.GetDirectionalMatrix(index, 0);
+    for (std::size_t entry = 0; entry < dirMatrices.size(); ++entry) {
+        dirMatrices[entry] =
+            shadows.GetDirectionalMatrix(entry / kDirectionalShadowCascades,
+                                         entry % kDirectionalShadowCascades);
     }
     glUniformMatrix4fv(forwardDirLightVPUniform_,
                        static_cast<GLsizei>(dirMatrices.size()), GL_FALSE,

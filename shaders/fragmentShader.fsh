@@ -17,6 +17,10 @@ in vec3 fPosition;  // world-space position
 #define kForwardDirShadowSlots 2
 #define kForwardSpotShadowSlots 2
 #define kForwardPointShadowSlots 2
+// The sun's cascades: every directional slot's map folds into this many
+// array layers, and shadow.glsl's selection helper runs the same count.
+// Must match LightShadowMatrices.hpp's kDirectionalShadowCascades.
+#define kForwardDirShadowCascades 4
 
 // Shadow cores without the wrappers: the forward pass folds every
 // shadow-casting light's maps into one sampler2DArray (unit 3 — Material
@@ -25,6 +29,7 @@ in vec3 fPosition;  // world-space position
 // length follows the forward layout: six faces per point-light slot.
 #define kShadowCoresOnly
 #define kShadowCubeMatrixCount (6 * kForwardPointShadowSlots)
+#define kShadowCascadeCount kForwardDirShadowCascades
 #include "shadow.glsl"
 
 uniform sampler2D colTexSampler;         // 0: base color, sRGB
@@ -60,15 +65,25 @@ layout(std430, binding = 0) readonly buffer ForwardLights
 uniform int forwardLightCount;
 
 // World-to-clip matrices of the shadow maps, laid out like shadowInfo:
-// directional and spot by source index z, point six faces per slot from
-// base w. An entry is read only under its light's shadow flag (otherwise
-// the slot may hold a zero placeholder).
-uniform mat4 forwardDirLightVP[kForwardDirShadowSlots];
+// directional light i's cascades at [i * kForwardDirShadowCascades, ...),
+// spot by source index z, point six faces per slot from base w. An entry
+// is read only under its light's shadow flag (otherwise the slot may hold
+// a zero placeholder).
+uniform mat4 forwardDirLightVP[kForwardDirShadowSlots *
+                               kForwardDirShadowCascades];
 uniform mat4 forwardSpotLightVP[kForwardSpotShadowSlots];
 uniform mat4 forwardCubeLightVP[kShadowCubeMatrixCount];
 // A cube face's share of the array's cross-section: face edge / array edge
 // (0.25 at a 1024-texel face in a 4096-texel array).
 uniform float shadowFaceScale;
+
+// The sun's cascade boundaries in view depth, and the camera's forward
+// axis a directional fragment measures its view depth along. The camera
+// position the vertex shader already carries, declared here too so the
+// fragment can difference it against fPosition.
+uniform float shadowSplits[kForwardDirShadowCascades + 1];
+uniform vec3 cameraForward;
+uniform vec3 s_vCamPos;
 
 out vec4 fColor;
 
@@ -96,9 +111,10 @@ float RangeWindow(float distanceToLight, float radius)
 
 // One light's shadow from the frame's map array: 1 when the light casts no
 // shadow this frame (shadowInfo.x off — toggle off, map missing, or past
-// the slot cap), the matching core's result otherwise. Directional and
-// spot read the 2D slice at layer base y with the matrix at source index
-// z; point reads six faces from matrix base w at layers [y, y + 6).
+// the slot cap), the matching core's result otherwise. A directional light
+// cross-fades the cascade pair its view depth selects; spot reads the 2D
+// slice at layer base y with the matrix at source index z; point reads six
+// faces from matrix base w at layers [y, y + 6).
 float LightShadow(ForwardLight light, vec3 worldPos, vec3 normal,
                   vec3 toLight)
 {
@@ -107,10 +123,27 @@ float LightShadow(ForwardLight light, vec3 worldPos, vec3 normal,
     const int layer = int(light.shadowInfo.y + 0.5);
     const int source = int(light.shadowInfo.z + 0.5);
     const int type = int(light.positionType.w + 0.5);
-    if (type == kDirectionalLight)
-        return ShadowAtten2DArray(worldPos, normal, toLight,
-                                  forwardDirLightVP[source], shadowTexSampler,
-                                  layer, 1.0);
+    if (type == kDirectionalLight) {
+        // The cascades run contiguously from the light's layer base, so
+        // cascade c rides layer + c in the array and in the matrix block
+        // alike. The view depth along the camera's forward axis picks the
+        // pair; the boundary band cross-fades the two.
+        float viewDepth = dot(worldPos - s_vCamPos, cameraForward);
+        int lowCascade;
+        int highCascade;
+        float fadeWeight;
+        ShadowCascadeSelection(viewDepth, shadowSplits, lowCascade,
+                               highCascade, fadeWeight);
+        float shadowLow = ShadowAtten2DArray(worldPos, normal, toLight,
+                                             forwardDirLightVP[layer + lowCascade],
+                                             shadowTexSampler,
+                                             layer + lowCascade, 1.0);
+        float shadowHigh = ShadowAtten2DArray(worldPos, normal, toLight,
+                                              forwardDirLightVP[layer + highCascade],
+                                              shadowTexSampler,
+                                              layer + highCascade, 1.0);
+        return mix(shadowLow, shadowHigh, fadeWeight);
+    }
     if (type == kSpotLight)
         return ShadowAtten2DArray(worldPos, normal, toLight,
                                   forwardSpotLightVP[source], shadowTexSampler,
