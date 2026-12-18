@@ -13,19 +13,24 @@
 #include <exception>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/ext/matrix_float4x4.hpp>
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/trigonometric.hpp>
 #include <initializer_list>
+#include <map>
 #include <memory>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
 
+#include "AsyncAssetLoader.hpp"
 #include "Camera.hpp"
 #include "Light.hpp"
 #include "Screenshot.hpp"
@@ -52,6 +57,50 @@ constexpr double kSimulationStepsPerSecond = 20.0;
 // shader-compilation stutter has passed.
 constexpr int kAutoCaptureFrameDelay = 120;
 
+// The demo's required assets: without them the scene cannot be built, so
+// their failure stops the boot with an error line instead of degrading.
+constexpr const char* kTeapotModel = "models/teapot.obj";
+constexpr const char* kGeosphereModel = "models/normal_geosphere.obj";
+constexpr const char* kPlaneModel = "models/normal_plane.obj";
+constexpr const char* kCubeModel = "models/cube2x2x2.obj";
+constexpr std::array<const char*, 4> kRequiredModels{
+    {kTeapotModel, kGeosphereModel, kPlaneModel, kCubeModel}};
+constexpr const char* kBillboardTexture = "textures/monster_hellknight.png";
+constexpr const char* kWhiteTexture = "textures/white.png";
+constexpr const char* kFlatNormalTexture = "textures/normal_up.jpg";
+constexpr const char* kCheckerTexture = "textures/checker.tga";
+
+// A Poly Haven texture set (CC0) in textures/: its <name>_diff_<res>.jpg,
+// <name>_nor_gl_<res>.jpg and <name>_arm_<res>.jpg, whose occlusion .r,
+// roughness .g and metal .b already are glTF's layout. `repeat` tiles the
+// set over the mesh's UVs.
+struct DemoTextureSet {
+    const char* name;
+    const char* resolution;
+    float repeat;
+};
+
+// The path of one map of a set: `kind` is "diff", "nor_gl" or "arm".
+std::string TextureSetMapPath(const DemoTextureSet& set, const char* kind) {
+    return std::string{"textures/"} + set.name + "_" + kind + "_" +
+           set.resolution + ".jpg";
+}
+
+// The ground is Poly Haven's forest ground, tiled ten times: one tile
+// covers 3 m of the 30 m plane.
+constexpr DemoTextureSet kGroundSet{"forrest_ground_01", "2k", 10.0F};
+// The spheres mix scanned materials (Poly Haven, CC0) with two plain metals
+// as references: polished gold and brushed copper (base colors are linear
+// glTF values).
+constexpr std::array<DemoTextureSet, 6> kSphereSets{{
+    {"metal_plate", "1k", 1.0F},
+    {"rusty_metal_02", "1k", 1.0F},
+    {"wood_table_001", "1k", 1.0F},
+    {"red_brick_03", "1k", 2.0F},
+    {"marble_01", "1k", 1.0F},
+    {"leather_red_02", "1k", 2.0F},
+}};
+
 // The demo scene's photometric values: a sun of daylight lux, lamps of real
 // lumen output, and the faint light of a full moon.
 constexpr Illuminance kSunlight = 100000.0_lx;
@@ -76,8 +125,8 @@ bool ParseCameraPose(const std::string& text, glm::vec3& position,
     float z = 0.0F;
     float yaw = 0.0F;
     float pitch = 0.0F;
-    if (std::sscanf(text.c_str(), "%f,%f,%f,%f,%f", &x, &y, &z, &yaw,
-                    &pitch) != 5) {
+    if (std::sscanf(text.c_str(), "%f,%f,%f,%f,%f", &x, &y, &z, &yaw, &pitch) !=
+        5) {
         return false;
     }
     position = glm::vec3{x, y, z};
@@ -152,6 +201,95 @@ void LogSimulationFailure(const std::exception_ptr& failure) {
         spdlog::critical("Simulation step failed: {}", error.what());
     } catch (...) {
         spdlog::critical("Simulation step failed with an unknown exception");
+    }
+}
+
+// What the boot screen shows: the status line's text, overall progress in
+// [0, 1] and, when a required asset failed, the error line.
+struct BootScreenInfo {
+    std::string status;
+    float progress{};
+    bool failed = false;
+    std::string error;
+};
+
+constexpr float kBootRingRadius = 60.0F;
+constexpr float kBootRingThickness = 5.0F;
+constexpr int kBootRingSegments = 72;
+// The spinner arc sweeps the ring once per this many seconds.
+constexpr double kBootSpinnerPeriodSeconds = 1.6;
+constexpr float kBootSpinnerSweepDegrees = 50.0F;
+constexpr ImU32 kBootRingTrackColor = IM_COL32(64, 64, 72, 255);
+constexpr ImU32 kBootRingProgressColor = IM_COL32(96, 150, 250, 255);
+constexpr ImU32 kBootSpinnerColor = IM_COL32(190, 215, 255, 255);
+constexpr ImU32 kBootTextColor = IM_COL32(224, 224, 224, 255);
+constexpr ImU32 kBootErrorColor = IM_COL32(255, 128, 118, 255);
+// How long the boot screen keeps a required asset's failure on screen after
+// every asset has landed, so the error line can be read before the demo
+// gives up; closing the window ends the linger sooner.
+constexpr double kBootFailureLingerSeconds = 3.0;
+
+// Strokes a thick arc from `fromDegrees` to `toDegrees` (0 is +X, angles
+// grow clockwise because screen Y grows down) into the draw list.
+void StrokeArc(ImDrawList& drawList, const ImVec2& center, float radius,
+               float fromDegrees, float toDegrees, ImU32 color,
+               float thickness) {
+    const float sweep = toDegrees - fromDegrees;
+    const int segments = std::max<int>(
+        2, static_cast<int>(std::abs(sweep) / 360.0F * kBootRingSegments));
+    std::vector<ImVec2> points;
+    points.reserve(static_cast<std::size_t>(segments) + 1);
+    for (int i = 0; i <= segments; ++i) {
+        const float angle = glm::radians(
+            fromDegrees + sweep * (static_cast<float>(i) / segments));
+        points.push_back({center.x + radius * std::cos(angle),
+                          center.y + radius * std::sin(angle)});
+    }
+    drawList.AddPolyline(points.data(), segments + 1, color, thickness);
+}
+
+// The boot screen: a progress ring animating from frame time — no thread
+// involvement — with the status line under it and, when a required asset
+// failed, the error line. Drawn with ImGui over the cleared frame; the
+// caller has begun the overlay frame.
+void DrawBootScreen(const BootScreenInfo& info) {
+    ImGuiIO& io = ImGui::GetIO();
+    const ImVec2 center{io.DisplaySize.x * 0.5F, io.DisplaySize.y * 0.42F};
+    ImDrawList& drawList = *ImGui::GetForegroundDrawList();
+
+    // The ring: track, progress arc from twelve o'clock, and the spinner
+    // sweeping over both.
+    drawList.AddCircle(center, kBootRingRadius, kBootRingTrackColor,
+                       kBootRingSegments, kBootRingThickness);
+    const float progress = std::clamp(info.progress, 0.0F, 1.0F);
+    if (progress > 0.0F) {
+        StrokeArc(drawList, center, kBootRingRadius, -90.0F,
+                  -90.0F + progress * 360.0F, kBootRingProgressColor,
+                  kBootRingThickness);
+    }
+    const float spinnerDegrees = static_cast<float>(
+        std::fmod(glfwGetTime() / kBootSpinnerPeriodSeconds, 1.0) * 360.0);
+    StrokeArc(drawList, center, kBootRingRadius, spinnerDegrees,
+              spinnerDegrees + kBootSpinnerSweepDegrees, kBootSpinnerColor,
+              kBootRingThickness);
+
+    // The percentage inside the ring, the status line under it, the error
+    // line below that.
+    const std::string percent =
+        ConvertToString(static_cast<int>(progress * 100.0F)) + "%";
+    const ImVec2 percentSize = ImGui::CalcTextSize(percent.c_str());
+    drawList.AddText(
+        {center.x - percentSize.x * 0.5F, center.y - percentSize.y * 0.5F},
+        kBootTextColor, percent.c_str());
+    const ImVec2 statusSize = ImGui::CalcTextSize(info.status.c_str());
+    const float statusY = center.y + kBootRingRadius + 28.0F;
+    drawList.AddText({center.x - statusSize.x * 0.5F, statusY}, kBootTextColor,
+                     info.status.c_str());
+    if (info.failed) {
+        const ImVec2 errorSize = ImGui::CalcTextSize(info.error.c_str());
+        drawList.AddText(
+            {center.x - errorSize.x * 0.5F, statusY + statusSize.y + 12.0F},
+            kBootErrorColor, info.error.c_str());
     }
 }
 
@@ -452,7 +590,7 @@ void Application::InterfacePass() {
     glDepthMask(GL_TRUE);
     glEnable(GL_DEPTH_TEST);
 }
-void Application::PreInitScene(GLFWwindow& window) {
+bool Application::PreInitScene() {
     lastTime = glfwGetTime();
     frameCount = 0;
 
@@ -465,54 +603,26 @@ void Application::PreInitScene(GLFWwindow& window) {
     // Use smart pointer for automatic lifetime management
     interfaceFont = std::make_shared<Font2d>();
     if (!interfaceFont->Load("fonts/MagistralIC_UTF-8.fnt")) {
-        return;
+        return false;
     }
     textRenderer =
         std::make_unique<TextRenderer>(gsl_lite::not_null{textShader});
     if (!textRenderer->RegisterFont(*interfaceFont)) {
-        return;
+        return false;
     }
     fLine1 = std::make_unique<FontLine2d>();
     fLine1->SetFont(interfaceFont);
-
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    fLine1->SetText("Loading...");
-    fLine1->SetPosition(-1.0F, -0.1F);
-    fLine1->SetFontSize(72.0F);
-    textRenderer->Render(*fLine1, pGameCamera);
-    glfwSwapBuffers(&window);
-    initialized = false;
-}
-
-void Application::InitRender(GLFWwindow& window, std::string message) {
-    if (!initialized) {
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        CalcFPS();
-        fLine1->SetText(ConvertToString(fps));
-        fLine1->SetPosition(-1.0F, 0.9F);
-        fLine1->SetFontSize(24.0F);
-        textRenderer->Render(*fLine1, pGameCamera);
-
-        fLine1->SetText(std::move(message));
-        fLine1->SetPosition(-1.0F, -0.1F);
-        fLine1->SetFontSize(36.0F);
-        textRenderer->Render(*fLine1, pGameCamera);
-
-        glfwSwapBuffers(&window);
-        glfwPollEvents();
-    }
+    return true;
 }
 
 namespace {
-// Loads a demo texture, or returns nullptr (the material keeps its
-// default) when the file is missing.
-std::shared_ptr<Texture2D> LoadDemoTexture(const std::string& path,
-                                           ColorSpace colorSpace) {
-    auto texture = std::make_shared<Texture2D>();
-    if (!texture->Load(path, colorSpace)) {
-        return nullptr;
-    }
-    return texture;
+// A boot-loaded texture by path, or nullptr when the asset failed and the
+// material keeps its default in that slot.
+std::shared_ptr<Texture2D> FindBootTexture(
+    const std::map<std::string, std::shared_ptr<Texture2D>>& textures,
+    const std::string& path) {
+    const auto found = textures.find(path);
+    return found != textures.end() ? found->second : nullptr;
 }
 
 // A plain glTF metallic-roughness material: a white base color and a flat
@@ -534,153 +644,433 @@ std::shared_ptr<Material> MakePlainMaterial(
     material->SetRoughness(roughness);
     return material;
 }
-// A material from one of Poly Haven's CC0 texture sets in textures/:
-// <name>_diff_<res>.jpg (base color), <name>_nor_gl_<res>.jpg (OpenGL
-// normals) and <name>_arm_<res>.jpg, whose occlusion .r, roughness .g and
-// metal .b already are glTF's layout. The factors stay at 1 so the maps
-// decide; `repeat` tiles the set over the mesh's UVs.
+
+// A material from the boot-loaded Poly Haven maps of `set`; a map that
+// failed to load leaves the material's default in its place.
 std::shared_ptr<Material> MakeTexturedMaterial(
-    const std::shared_ptr<Shader>& shader, const std::string& name,
-    const std::string& resolution, float repeat) {
+    const std::shared_ptr<Shader>& shader, const DemoTextureSet& set,
+    const std::map<std::string, std::shared_ptr<Texture2D>>& textures) {
     auto material = std::make_shared<Material>(gsl_lite::not_null{shader});
-    const std::string prefix = "textures/" + name + "_";
-    const std::string suffix = "_" + resolution + ".jpg";
-    if (auto diffuse =
-            LoadDemoTexture(prefix + "diff" + suffix, ColorSpace::Srgb)) {
+    if (const auto diffuse =
+            FindBootTexture(textures, TextureSetMapPath(set, "diff"))) {
         material->SetBaseColorTexture(diffuse);
     }
-    if (auto normals =
-            LoadDemoTexture(prefix + "nor_gl" + suffix, ColorSpace::Linear)) {
+    if (const auto normals =
+            FindBootTexture(textures, TextureSetMapPath(set, "nor_gl"))) {
         material->SetNormalTexture(normals);
     }
-    if (auto arm =
-            LoadDemoTexture(prefix + "arm" + suffix, ColorSpace::Linear)) {
+    if (const auto arm =
+            FindBootTexture(textures, TextureSetMapPath(set, "arm"))) {
         material->SetMetallicRoughnessTexture(arm);
         material->SetOcclusionTexture(arm);
     }
     material->SetMetallic(1.0F);
     material->SetRoughness(1.0F);
-    material->SetVector("uvScale", {repeat, repeat, 1.0F, 1.0F});
+    material->SetVector("uvScale", {set.repeat, set.repeat, 1.0F, 1.0F});
     return material;
 }
+
+// One main-thread GL step of the boot, staggered one per frame: compiles and
+// buffer setup never run on a worker, and one per frame keeps the boot
+// screen animating while they run. `label` feeds the status line.
+struct BootGlStep {
+    const char* label;
+    std::function<void()> run;
+};
 }  // namespace
 
-int Application::InitScene(GLFWwindow& window) {
-    initialized = false;
-    glfwMakeContextCurrent(&window);
+void Application::EnqueueBootAssets(AsyncAssetLoader& loader) {
+    // A texture task: decode on a worker, throwing when the file cannot be
+    // decoded so the failure reaches onDone like any other. DecodeImage has
+    // already logged why.
+    auto textureTask = [](const std::string& path, ColorSpace colorSpace) {
+        return [path, colorSpace] {
+            auto image = DecodeImage(path, colorSpace);
+            if (!image) {
+                throw std::runtime_error{"Unable to decode '" + path + "'"};
+            }
+            return *std::move(image);
+        };
+    };
 
-    {
-        meshShader = CreateShader(
-            {{"shaders/vertexShader.vsh", ShaderType::Vertex},
-             {"shaders/fragmentShader.fsh", ShaderType::Fragment}});
-    }
-    forwardPipeline =
-        std::make_unique<ForwardPipeline>(gsl_lite::not_null{meshShader});
-
-    debugShader = CreateShader({{"shaders/lightVS.vsh", ShaderType::Vertex},
-                                {"shaders/lightFS.fsh", ShaderType::Fragment}});
-    debugRenderer =
-        std::make_unique<DebugRenderer>(gsl_lite::not_null{debugShader});
-
-    // main material
-    {
-        InitRender(window, "Main material loading...");
-        mainMaterial =
-            std::make_shared<Material>(gsl_lite::not_null{meshShader});
-        // The transparent teapot: a smooth, pale blue dielectric.
-        mainMaterial->SetBaseColor({0.7F, 0.85F, 1.0F, 1.0F});
-        mainMaterial->SetRoughness(0.1F);
-    }
-
-    const MeshHandle transparentTeapot = scene.AddMesh(
-        Mesh(gsl_lite::not_null{mainMaterial}, "models/teapot.obj"));
-    const MeshHandle sphere = scene.AddMesh(
-        Mesh(gsl_lite::not_null{mainMaterial}, "models/normal_geosphere.obj"));
-    const MeshHandle plane = scene.AddMesh(
-        Mesh(gsl_lite::not_null{mainMaterial}, "models/normal_plane.obj"));
-    const MeshHandle cube = scene.AddMesh(
-        Mesh(gsl_lite::not_null{mainMaterial}, "models/cube2x2x2.obj"));
-
-    // StencilPass material shader
-    {
-        InitRender(window, "StencilPass shader loading...");
-        // load shader
-        {
-            DSStencilPassShader = CreateShader(
-                {{"shaders/DSStencilPass.vsh", ShaderType::Vertex}});
-        }
-        // load material
-        {
-            DSStencilPassMaterial = std::make_shared<Material>(
-                gsl_lite::not_null{DSStencilPassShader});
-        }
+    // The required models: the scene cannot be built without them.
+    for (const char* model : kRequiredModels) {
+        const std::string path{model};
+        loader.Enqueue(
+            path, [path] { return LoadModelData(path); },
+            [this, path](std::expected<ModelData, std::exception_ptr> result) {
+                if (result) {
+                    bootAssets_.models.emplace(path, std::move(*result));
+                } else {
+                    NoteBootFailure(path, result.error());
+                }
+            });
     }
 
-    // GBuffer shader and buffer, material
-    {
-        InitRender(window, "Gbuffer shader loading...");
-        gBuffer1 = std::make_shared<GBuffer>(width, height);
-        // load shader
-        {
-            DSGeometryPassShader = CreateShader(
-                {{"shaders/DSGeometryPass.vsh", ShaderType::Vertex},
-                 {"shaders/DSGeometryPass.fsh", ShaderType::Fragment}});
+    // The required billboard color map.
+    loader.Enqueue(
+        kBillboardTexture, textureTask(kBillboardTexture, ColorSpace::Srgb),
+        [this](std::expected<DecodedImage, std::exception_ptr> result) {
+            if (result) {
+                bootAssets_.billboard = std::move(*result);
+            } else {
+                NoteBootFailure(kBillboardTexture, result.error());
+            }
+        });
+
+    // An optional texture: on failure the material keeps its default in
+    // that slot, so the boot carries on without it.
+    auto enqueueOptionalTexture = [&loader, this, &textureTask](
+                                      const std::string& path,
+                                      ColorSpace colorSpace) {
+        loader.Enqueue(
+            path, textureTask(path, colorSpace),
+            [this,
+             path](std::expected<DecodedImage, std::exception_ptr> result) {
+                if (result) {
+                    bootAssets_.textures.emplace(
+                        path, std::make_shared<Texture2D>(std::move(*result)));
+                } else {
+                    try {
+                        std::rethrow_exception(result.error());
+                    } catch (const std::exception& error) {
+                        spdlog::warn(
+                            "Optional asset '{}' failed ({}); "
+                            "degrading",
+                            path, error.what());
+                    } catch (...) {
+                        spdlog::warn(
+                            "Optional asset '{}' failed; "
+                            "degrading",
+                            path);
+                    }
+                }
+            });
+    };
+
+    // The optional texture sets and the plain reference textures.
+    std::vector<const DemoTextureSet*> sets{&kGroundSet};
+    for (const auto& set : kSphereSets) {
+        sets.push_back(&set);
+    }
+    for (const DemoTextureSet* set : sets) {
+        enqueueOptionalTexture(TextureSetMapPath(*set, "diff"),
+                               ColorSpace::Srgb);
+        enqueueOptionalTexture(TextureSetMapPath(*set, "nor_gl"),
+                               ColorSpace::Linear);
+        enqueueOptionalTexture(TextureSetMapPath(*set, "arm"),
+                               ColorSpace::Linear);
+    }
+    enqueueOptionalTexture(kWhiteTexture, ColorSpace::Srgb);
+    enqueueOptionalTexture(kFlatNormalTexture, ColorSpace::Linear);
+    enqueueOptionalTexture(kCheckerTexture, ColorSpace::Srgb);
+}
+
+void Application::NoteBootFailure(const std::string& path,
+                                  const std::exception_ptr& failure) {
+    std::string message{"unknown exception"};
+    try {
+        std::rethrow_exception(failure);
+    } catch (const std::exception& error) {
+        message = error.what();
+    }
+    spdlog::critical("Required asset '{}' failed: {}", path, message);
+    // The first failure is the one the boot screen shows.
+    if (bootError_.empty()) {
+        bootError_ = path + ": " + message;
+    }
+}
+
+int Application::BootScene(GLFWwindow& window) {
+    AsyncAssetLoader loader;
+    EnqueueBootAssets(loader);
+
+    // The boot's main-thread GL steps, one per frame: compiles and buffer
+    // setup never run on a worker, and staggering them keeps the boot screen
+    // animating while they run. Each step's label feeds the status line.
+    std::vector<BootGlStep> glSteps{
+        {.label = "Compiling mesh shaders",
+         .run =
+             [this] {
+                 meshShader = CreateShader(
+                     {{"shaders/vertexShader.vsh", ShaderType::Vertex},
+                      {"shaders/fragmentShader.fsh", ShaderType::Fragment}});
+                 forwardPipeline = std::make_unique<ForwardPipeline>(
+                     gsl_lite::not_null{meshShader});
+                 debugShader = CreateShader(
+                     {{"shaders/lightVS.vsh", ShaderType::Vertex},
+                      {"shaders/lightFS.fsh", ShaderType::Fragment}});
+                 debugRenderer = std::make_unique<DebugRenderer>(
+                     gsl_lite::not_null{debugShader});
+             }},
+        {.label = "Building main material",
+         .run =
+             [this] {
+                 mainMaterial =
+                     std::make_shared<Material>(gsl_lite::not_null{meshShader});
+                 // The transparent teapot: a smooth, pale blue dielectric.
+                 mainMaterial->SetBaseColor({0.7F, 0.85F, 1.0F, 1.0F});
+                 mainMaterial->SetRoughness(0.1F);
+             }},
+        {.label = "Building stencil pass",
+         .run =
+             [this] {
+                 DSStencilPassShader = CreateShader(
+                     {{"shaders/DSStencilPass.vsh", ShaderType::Vertex}});
+                 DSStencilPassMaterial = std::make_shared<Material>(
+                     gsl_lite::not_null{DSStencilPassShader});
+             }},
+        {.label = "Building G-buffer",
+         .run =
+             [this] {
+                 gBuffer1 = std::make_shared<GBuffer>(width, height);
+                 DSGeometryPassShader = CreateShader(
+                     {{"shaders/DSGeometryPass.vsh", ShaderType::Vertex},
+                      {"shaders/DSGeometryPass.fsh", ShaderType::Fragment}});
+             }},
+        {.label = "Building point light",
+         .run =
+             [this] {
+                 DSPointLightShader = CreateShader(
+                     {{"shaders/DSPointLight.vsh", ShaderType::Vertex},
+                      {"shaders/DSPointLight.fsh", ShaderType::Fragment}});
+                 DSPointLightMaterial = std::make_shared<Material>(
+                     gsl_lite::not_null{DSPointLightShader});
+             }},
+        {.label = "Building directional light",
+         .run =
+             [this] {
+                 DSDirectionalLightShader = CreateShader(
+                     {{"shaders/DSDirectionalLight.vsh", ShaderType::Vertex},
+                      {"shaders/DSDirectionalLight.fsh",
+                       ShaderType::Fragment}});
+                 DSDirectionalLightMaterial = std::make_shared<Material>(
+                     gsl_lite::not_null{DSDirectionalLightShader});
+             }},
+        {.label = "Building spot light",
+         .run =
+             [this] {
+                 DSSpotLightShader = CreateShader(
+                     {{"shaders/DSSpotLight.vsh", ShaderType::Vertex},
+                      {"shaders/DSSpotLight.fsh", ShaderType::Fragment}});
+                 DSSpotLightMaterial = std::make_shared<Material>(
+                     gsl_lite::not_null{DSSpotLightShader});
+             }},
+        {.label = "Compiling billboard shader",
+         .run =
+             [this] {
+                 billboardShader = CreateShader(
+                     {{"shaders/billboard.vsh", ShaderType::Vertex},
+                      {"shaders/billboard.fsh", ShaderType::Fragment},
+                      {"shaders/billboard.gsh", ShaderType::Geometry}});
+             }},
+        {.label = "Building particle system",
+         .run =
+             [this] {
+                 fountain_ = std::make_unique<ParticleSystem>(
+                     gsl_lite::not_null{
+                         CreateShader({{"shaders/particle_update.vsh",
+                                        ShaderType::Vertex}})},
+                     gsl_lite::not_null{CreateShader(
+                         {{"shaders/particle.vsh", ShaderType::Vertex},
+                          {"shaders/particle.gsh", ShaderType::Geometry},
+                          {"shaders/particle.fsh", ShaderType::Fragment}})},
+                     3000);
+                 fountain_->SetEmitter({.boxMin = {0.28F, -0.42F, -1.02F},
+                                        .boxMax = {0.32F, -0.4F, -0.98F},
+                                        .velocity = {0.0F, 2.0F, 0.0F},
+                                        .velocityJitter = {0.4F, 0.4F, 0.4F},
+                                        .acceleration = {0.0F, -9.81F, 0.0F},
+                                        .lifetime = 0.6F});
+                 fountain_->SetLook({.color = {2.0F, 1.1F, 0.3F},
+                                     .opacity = 0.8F,
+                                     .width = 0.006F,
+                                     .stretch = 0.03F,
+                                     .additive = true});
+                 lastParticleTime_ = glfwGetTime();
+             }},
+        {.label = "Building post-process",
+         .run =
+             [this] {
+                 postProcess =
+                     std::make_shared<PostProcess>(PostProcessResources{
+                         .toneMapShader = gsl_lite::not_null{CreateShader(
+                             {{"shaders/tonemap.vsh", ShaderType::Vertex},
+                              {"shaders/tonemap.fsh", ShaderType::Fragment}})},
+                         .bloomDownsampleShader =
+                             gsl_lite::not_null{
+                                 CreateShader({{"shaders/fullscreen.vsh",
+                                                ShaderType::Vertex},
+                                               {"shaders/bloom_downsample.fsh",
+                                                ShaderType::Fragment}})},
+                         .bloomUpsampleShader = gsl_lite::not_null{CreateShader(
+                             {{"shaders/fullscreen.vsh", ShaderType::Vertex},
+                              {"shaders/bloom_upsample.fsh",
+                               ShaderType::Fragment}})},
+                         .skyShader = gsl_lite::not_null{CreateShader(
+                             {{"shaders/sky.vsh", ShaderType::Vertex},
+                              {"shaders/sky.fsh", ShaderType::Fragment}})},
+                     });
+                 // A 100,000 lux sun, pre-exposed by the camera, still
+                 // overflows a plain clamp, so the demo tone maps with ACES.
+                 postProcess->SetToneMapping(
+                     ToneMapping{.op = ToneMapOperator::Aces});
+                 // The procedural sky is the scene's sky: an atmosphere model
+                 // lit by a 100,000 lux sun at the demo's default height, with
+                 // a full moon of 0.2 lux opposite it.
+                 SkySettings sky;
+                 sky.enabled = true;
+                 sky.model = SkyModel::Atmosphere;
+                 const glm::vec3 toward = SunDirection(skySunDegrees_);
+                 sky.sun = {.direction = toward,
+                            .color = glm::vec3(1.0F),
+                            .illuminance = kSunlight,
+                            .radiusDegrees = 1.0F};
+                 sky.moon = {.direction = -toward,
+                             .illuminance = kMoonlight,
+                             .radiusDegrees = 1.0F};
+                 postProcess->SetSky(sky);
+             }},
+        {.label = "Building deferred pipeline",
+         .run =
+             [this] {
+                 deferredPipeline = std::make_unique<
+                     DeferredPipeline>(DeferredPipelineResources{
+                     .gBuffer = gsl_lite::not_null{gBuffer1},
+                     .geometryShader = gsl_lite::not_null{DSGeometryPassShader},
+                     .stencilShader = gsl_lite::not_null{DSStencilPassShader},
+                     .pointLightShader = gsl_lite::not_null{DSPointLightShader},
+                     .spotLightShader = gsl_lite::not_null{DSSpotLightShader},
+                     .directionalLightShader =
+                         gsl_lite::not_null{DSDirectionalLightShader},
+                     .postProcess = gsl_lite::not_null{postProcess},
+                     .stencilMaterial =
+                         gsl_lite::not_null{DSStencilPassMaterial},
+                     .pointLightMaterial =
+                         gsl_lite::not_null{DSPointLightMaterial},
+                     .spotLightMaterial =
+                         gsl_lite::not_null{DSSpotLightMaterial},
+                     .directionalLightMaterial =
+                         gsl_lite::not_null{DSDirectionalLightMaterial},
+                     // The shadow debug view shows a shadow map's depth as
+                     // grayscale.
+                     .shadowDebugShader = CreateShader(
+                         {{"shaders/fullscreen.vsh", ShaderType::Vertex},
+                          {"shaders/shadowDebug.fsh", ShaderType::Fragment}}),
+                     .ssrMarchShader = CreateShader(
+                         {{"shaders/fullscreen.vsh", ShaderType::Vertex},
+                          {"shaders/DSScreenSpaceReflections.fsh",
+                           ShaderType::Fragment}}),
+                     .ssrFoldShader = CreateShader(
+                         {{"shaders/fullscreen.vsh", ShaderType::Vertex},
+                          {"shaders/DSAddToLight.fsh",
+                           ShaderType::Fragment}})});
+                 // The march budget is the showcase's: a screen-constant
+                 // step is millimetre-small across the dozen metres to
+                 // the panels, so the step and the step count are raised
+                 // until the march can reach them.
+                 deferredPipeline->SetScreenSpaceReflections(
+                     ScreenSpaceReflectionSettings{.enabled = true,
+                                                   .maxSteps = 128,
+                                                   .stepScale = 6.0F});
+             }},
+    };
+
+    std::size_t nextGlStep = 0;
+    // Set once the first required failure has landed: the error line stays up
+    // for the linger period so it can be read.
+    double failureDeadline = 0.0;
+
+    while (glfwWindowShouldClose(&window) == 0) {
+        // Deliver finished loads first; the texture uploads happen inside
+        // their callbacks, on this thread.
+        loader.Poll();
+        // A step that throws — a shader that fails to compile, an engine
+        // default texture missing under the Material constructor — is a
+        // required failure like any other: the error line shows it and the
+        // boot gives up instead of assembling half-built. Once one has
+        // landed the remaining steps are moot, and some cannot even run
+        // without what failed.
+        if (bootError_.empty() && nextGlStep < glSteps.size()) {
+            try {
+                glSteps[nextGlStep].run();
+            } catch (...) {
+                NoteBootFailure(glSteps[nextGlStep].label,
+                                std::current_exception());
+            }
+            ++nextGlStep;
+        }
+
+        const AsyncAssetLoader::Status status = loader.GetStatus();
+        const bool assetsDone = status.done == status.total;
+        const bool bootDone = assetsDone && nextGlStep >= glSteps.size();
+
+        BootScreenInfo info;
+        info.progress = status.total == 0
+                            ? 0.0F
+                            : static_cast<float>(status.done) /
+                                  static_cast<float>(status.total);
+        if (!bootError_.empty()) {
+            info.failed = true;
+            info.error = bootError_;
+            info.status = "Required asset failed";
+            if (failureDeadline == 0.0) {
+                failureDeadline = glfwGetTime() + kBootFailureLingerSeconds;
+            }
+        } else if (bootDone) {
+            info.status = "Assembling scene...";
+            info.progress = 1.0F;
+        } else if (!status.label.empty()) {
+            info.status = "Loading " + status.label;
+        } else if (nextGlStep < glSteps.size()) {
+            info.status = glSteps[nextGlStep].label;
+        } else {
+            info.status = "Preparing...";
+        }
+
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        overlay_->BeginFrame();
+        DrawBootScreen(info);
+        overlay_->Render();
+        glfwSwapBuffers(&window);
+        glfwPollEvents();
+
+        if (!bootError_.empty()) {
+            // The error line lingers; closing the window ends the boot early.
+            if (glfwWindowShouldClose(&window) != 0 ||
+                glfwGetTime() >= failureDeadline) {
+                return EXIT_FAILURE;
+            }
+        } else if (bootDone) {
+            AssembleScene();
+            return EXIT_SUCCESS;
         }
     }
+    // The window closed mid-boot; the loader's destructor joins its workers.
+    return EXIT_FAILURE;
+}
 
-    // light shaders
-    {
-        InitRender(window, "Light shader loading...");
-        // point light shader
-        {  // load shader
-            {
-                DSPointLightShader = CreateShader(
-                    {{"shaders/DSPointLight.vsh", ShaderType::Vertex},
-                     {"shaders/DSPointLight.fsh", ShaderType::Fragment}});
-            }
-            // load material
-            {
-                DSPointLightMaterial = std::make_shared<Material>(
-                    gsl_lite::not_null{DSPointLightShader});
-            }
-        }
+void Application::AssembleScene() {
+    // The boot's GL steps compiled the shaders and built the pipeline, and
+    // the loader delivered every asset: here the scene is assembled from
+    // them, in the old InitScene's order, all on the render thread.
 
-        // directional light shader
-        {  // load shader
-            {
-                DSDirectionalLightShader = CreateShader(
-                    {{"shaders/DSDirectionalLight.vsh", ShaderType::Vertex},
-                     {"shaders/DSDirectionalLight.fsh", ShaderType::Fragment}});
-            }
-            // load material
-            {
-                DSDirectionalLightMaterial = std::make_shared<Material>(
-                    gsl_lite::not_null{DSDirectionalLightShader});
-            }
-        }
+    // The meshes upload their boot-imported data on this thread.
+    const MeshHandle transparentTeapot =
+        scene.AddMesh(Mesh(gsl_lite::not_null{mainMaterial},
+                           std::move(bootAssets_.models.at(kTeapotModel))));
+    const MeshHandle sphere =
+        scene.AddMesh(Mesh(gsl_lite::not_null{mainMaterial},
+                           std::move(bootAssets_.models.at(kGeosphereModel))));
+    const MeshHandle plane =
+        scene.AddMesh(Mesh(gsl_lite::not_null{mainMaterial},
+                           std::move(bootAssets_.models.at(kPlaneModel))));
+    const MeshHandle cube =
+        scene.AddMesh(Mesh(gsl_lite::not_null{mainMaterial},
+                           std::move(bootAssets_.models.at(kCubeModel))));
 
-        // spotlight shader
-        {
-            // load shader
-            {
-                DSSpotLightShader = CreateShader(
-                    {{"shaders/DSSpotLight.vsh", ShaderType::Vertex},
-                     {"shaders/DSSpotLight.fsh", ShaderType::Fragment}});
-            }
-            // load material
-            {
-                DSSpotLightMaterial = std::make_shared<Material>(
-                    gsl_lite::not_null{DSSpotLightShader});
-            }
-        }
-    }
-
-    // The demo's sky is the procedural sky set up below, in photometric
-    // units: the LDR cubemap skybox is retired, and it would have drawn
-    // over the atmosphere sky anyway.
     // setup lights and unit vectors
     {
-        InitRender(window, "Init lights...");
         // The demo is a daylight scene in the engine's photometric units:
         // the sun is a directional light of daylight lux travelling away
         // from the procedural sky's sun, the lamps quote their lumen output,
@@ -711,14 +1101,16 @@ int Application::InitScene(GLFWwindow& window) {
 
     // other
     {
-        InitRender(window, "Final steps...");
-        scene.AddBillboard(Billboard("textures/monster_hellknight.png"),
+        // The billboard takes its boot-decoded color map; the shader was one
+        // of the boot's GL steps.
+        scene.AddBillboard(Billboard(gsl_lite::not_null{billboardShader},
+                                     std::move(*bootAssets_.billboard)),
                            glm::vec3(0.0F));
 
         // The ground is Poly Haven's forest ground, tiled ten times: one tile
         // covers 3 m of the 30 m plane.
         const auto groundMaterial =
-            MakeTexturedMaterial(meshShader, "forrest_ground_01", "2k", 10.0F);
+            MakeTexturedMaterial(meshShader, kGroundSet, bootAssets_.textures);
         scene.AddMeshInstance(
             plane,
             Transform{.position = glm::vec3(0.0F, -3.0F, 0.0F),
@@ -727,40 +1119,38 @@ int Application::InitScene(GLFWwindow& window) {
             groundMaterial);
         // The spheres mix scanned materials (Poly Haven, CC0) with two plain
         // metals as references: polished gold and brushed copper (base
-        // colors are linear glTF values).
-        const auto white =
-            LoadDemoTexture("textures/white.png", ColorSpace::Srgb);
+        // colors are linear glTF values). A map that failed to load leaves
+        // the material's default in its place.
+        const auto white = FindBootTexture(bootAssets_.textures, kWhiteTexture);
         const auto flat =
-            LoadDemoTexture("textures/normal_up.jpg", ColorSpace::Linear);
-        const std::array sphereMaterials{
-            MakeTexturedMaterial(meshShader, "metal_plate", "1k", 1.0F),
-            MakeTexturedMaterial(meshShader, "rusty_metal_02", "1k", 1.0F),
-            MakeTexturedMaterial(meshShader, "wood_table_001", "1k", 1.0F),
-            MakeTexturedMaterial(meshShader, "red_brick_03", "1k", 2.0F),
-            MakeTexturedMaterial(meshShader, "marble_01", "1k", 1.0F),
-            MakeTexturedMaterial(meshShader, "leather_red_02", "1k", 2.0F),
-            MakePlainMaterial(meshShader, white, flat,
-                              {1.0F, 0.766F, 0.336F, 1.0F}, 1.0F,
-                              0.2F),  // polished gold
-            MakePlainMaterial(meshShader, white, flat,
-                              {0.955F, 0.638F, 0.538F, 1.0F}, 1.0F,
-                              0.55F),  // brushed copper
-        };
+            FindBootTexture(bootAssets_.textures, kFlatNormalTexture);
+        std::vector<std::shared_ptr<Material>> sphereMaterials;
+        sphereMaterials.reserve(kSphereSets.size() + 2);
+        for (const auto& set : kSphereSets) {
+            sphereMaterials.push_back(
+                MakeTexturedMaterial(meshShader, set, bootAssets_.textures));
+        }
+        sphereMaterials.push_back(MakePlainMaterial(
+            meshShader, white, flat, {1.0F, 0.766F, 0.336F, 1.0F}, 1.0F,
+            0.2F));  // polished gold
+        sphereMaterials.push_back(MakePlainMaterial(
+            meshShader, white, flat, {0.955F, 0.638F, 0.538F, 1.0F}, 1.0F,
+            0.55F));  // brushed copper
         // Every seventh sphere glows cyan in a checker pattern, for the
         // emissive buffer to show: its color is luminance in nits, bright
         // LEDs that still read against the daylight exposure.
         auto glowMaterial =
             std::make_shared<Material>(gsl_lite::not_null{meshShader});
-        auto glowTexture = std::make_shared<Texture2D>();
-        if (glowTexture->Load("textures/checker.tga", ColorSpace::Srgb)) {
-            glowMaterial->SetEmissiveTexture(glowTexture);
+        if (const auto checker =
+                FindBootTexture(bootAssets_.textures, kCheckerTexture)) {
+            glowMaterial->SetEmissiveTexture(checker);
         }
         // A plain checker: the flat normal map keeps the default one's
         // embossed letters off it.
         glowMaterial->SetNormalTexture(flat);
         glowMaterial->SetEmissiveColor({2000.0F, 8000.0F, 10000.0F});
-        constexpr auto kSphereMaterialCount =
-            static_cast<int>(std::tuple_size_v<decltype(sphereMaterials)>);
+        const auto kSphereMaterialCount =
+            static_cast<int>(sphereMaterials.size());
         const PerlinNoise noise(1, 10.3, 0.5, 2, 42);
         for (int row = -kGridExtentSteps; row < kGridExtentSteps; ++row) {
             const float i = static_cast<float>(row) / kGridStepsPerUnit;
@@ -826,98 +1216,12 @@ int Application::InitScene(GLFWwindow& window) {
                                                 glm::vec3(1.0F, 0.75F, 0.05F)},
                                   panelMaterial);
         }
-        // fLine1->SetAspectRatio(width,height);
     }
-    fountain_ = std::make_unique<ParticleSystem>(
-        gsl_lite::not_null{CreateShader(
-            {{"shaders/particle_update.vsh", ShaderType::Vertex}})},
-        gsl_lite::not_null{
-            CreateShader({{"shaders/particle.vsh", ShaderType::Vertex},
-                          {"shaders/particle.gsh", ShaderType::Geometry},
-                          {"shaders/particle.fsh", ShaderType::Fragment}})},
-        3000);
-    fountain_->SetEmitter({.boxMin = {0.28F, -0.42F, -1.02F},
-                           .boxMax = {0.32F, -0.4F, -0.98F},
-                           .velocity = {0.0F, 2.0F, 0.0F},
-                           .velocityJitter = {0.4F, 0.4F, 0.4F},
-                           .acceleration = {0.0F, -9.81F, 0.0F},
-                           .lifetime = 0.6F});
-    fountain_->SetLook({.color = {2.0F, 1.1F, 0.3F},
-                        .opacity = 0.8F,
-                        .width = 0.006F,
-                        .stretch = 0.03F,
-                        .additive = true});
-    lastParticleTime_ = glfwGetTime();
-    postProcess = std::make_shared<PostProcess>(PostProcessResources{
-        .toneMapShader = gsl_lite::not_null{CreateShader(
-            {{"shaders/tonemap.vsh", ShaderType::Vertex},
-             {"shaders/tonemap.fsh", ShaderType::Fragment}})},
-        .bloomDownsampleShader = gsl_lite::not_null{CreateShader(
-            {{"shaders/fullscreen.vsh", ShaderType::Vertex},
-             {"shaders/bloom_downsample.fsh", ShaderType::Fragment}})},
-        .bloomUpsampleShader = gsl_lite::not_null{CreateShader(
-            {{"shaders/fullscreen.vsh", ShaderType::Vertex},
-             {"shaders/bloom_upsample.fsh", ShaderType::Fragment}})},
-        .skyShader = gsl_lite::not_null{CreateShader(
-            {{"shaders/sky.vsh", ShaderType::Vertex},
-             {"shaders/sky.fsh", ShaderType::Fragment}})},
-    });
-    // A 100,000 lux sun, pre-exposed by the camera, still overflows a plain
-    // clamp, so the demo tone maps with ACES.
-    postProcess->SetToneMapping(ToneMapping{.op = ToneMapOperator::Aces});
-    // The procedural sky is the scene's sky: an atmosphere model lit by a
-    // 100,000 lux sun at the demo's default height, with a full moon of
-    // 0.2 lux opposite it.
-    {
-        SkySettings sky;
-        sky.enabled = true;
-        sky.model = SkyModel::Atmosphere;
-        const glm::vec3 toward = SunDirection(skySunDegrees_);
-        sky.sun = {.direction = toward,
-                   .color = glm::vec3(1.0F),
-                   .illuminance = kSunlight,
-                   .radiusDegrees = 1.0F};
-        sky.moon = {.direction = -toward,
-                    .illuminance = kMoonlight,
-                    .radiusDegrees = 1.0F};
-        postProcess->SetSky(sky);
-    }
-    deferredPipeline =
-        std::make_unique<DeferredPipeline>(DeferredPipelineResources{
-            .gBuffer = gsl_lite::not_null{gBuffer1},
-            .geometryShader = gsl_lite::not_null{DSGeometryPassShader},
-            .stencilShader = gsl_lite::not_null{DSStencilPassShader},
-            .pointLightShader = gsl_lite::not_null{DSPointLightShader},
-            .spotLightShader = gsl_lite::not_null{DSSpotLightShader},
-            .directionalLightShader =
-                gsl_lite::not_null{DSDirectionalLightShader},
-            .postProcess = gsl_lite::not_null{postProcess},
-            .stencilMaterial = gsl_lite::not_null{DSStencilPassMaterial},
-            .pointLightMaterial = gsl_lite::not_null{DSPointLightMaterial},
-            .spotLightMaterial = gsl_lite::not_null{DSSpotLightMaterial},
-            .directionalLightMaterial =
-                gsl_lite::not_null{DSDirectionalLightMaterial},
-            // The shadow debug view shows a shadow map's depth as grayscale.
-            .shadowDebugShader = CreateShader(
-                {{"shaders/fullscreen.vsh", ShaderType::Vertex},
-                 {"shaders/shadowDebug.fsh", ShaderType::Fragment}}),
-            .ssrMarchShader = CreateShader(
-                {{"shaders/fullscreen.vsh", ShaderType::Vertex},
-                 {"shaders/DSScreenSpaceReflections.fsh",
-                  ShaderType::Fragment}}),
-            .ssrFoldShader = CreateShader(
-                {{"shaders/fullscreen.vsh", ShaderType::Vertex},
-                 {"shaders/DSAddToLight.fsh", ShaderType::Fragment}})});
-    // The march budget is the showcase's: a screen-constant step is
-    // millimetre-small across the dozen metres to the panels, so the step
-    // and the step count are raised until the march can reach them.
-    deferredPipeline->SetScreenSpaceReflections(
-        ScreenSpaceReflectionSettings{.enabled = true,
-                                      .maxSteps = 128,
-                                      .stepScale = 6.0F});
+
     glFlush();
-    initialized = true;
-    return 0;
+
+    // The capture tooling counts frames from the first rendered scene frame.
+    autoCaptureFrameCount_ = 0;
 }
 
 void Application::DrawDebugUi() {
@@ -1116,8 +1420,9 @@ int Application::Run(GLFWwindow& window) {
 
         // After the demo's own callbacks, which ImGui forwards events to.
         overlay_ = std::make_unique<ImGuiOverlay>(window);
-        PreInitScene(window);
-        if (InitScene(window) != 0) {
+        // A font failure skips the boot: without the font the interface
+        // pass would crash on its first frame.
+        if (!PreInitScene() || BootScene(window) != EXIT_SUCCESS) {
             result = EXIT_FAILURE;
         } else {
             StartSimulation();
@@ -1128,13 +1433,16 @@ int Application::Run(GLFWwindow& window) {
                 const Exposure exposure = pGameCamera.GetExposure();
                 const float lookSensitivity = pGameCamera.GetLookSensitivity();
                 const float moveSpeed = pGameCamera.GetMoveSpeed();
-                pGameCamera = Camera{
-                    pGameCamera.GetWidth(), pGameCamera.GetHeight(),
-                    pGameCamera.GetFov(), pGameCamera.GetZNear(),
-                    pGameCamera.GetZFar(), initialCameraPos_,
-                    CameraForwardFromYawPitch(initialCameraYaw_,
-                                              initialCameraPitch_),
-                    glm::vec3{0.0F, 1.0F, 0.0F}};
+                pGameCamera =
+                    Camera{pGameCamera.GetWidth(),
+                           pGameCamera.GetHeight(),
+                           pGameCamera.GetFov(),
+                           pGameCamera.GetZNear(),
+                           pGameCamera.GetZFar(),
+                           initialCameraPos_,
+                           CameraForwardFromYawPitch(initialCameraYaw_,
+                                                     initialCameraPitch_),
+                           glm::vec3{0.0F, 1.0F, 0.0F}};
                 pGameCamera.SetExposure(exposure);
                 pGameCamera.SetLookSensitivity(lookSensitivity);
                 pGameCamera.SetMoveSpeed(moveSpeed);

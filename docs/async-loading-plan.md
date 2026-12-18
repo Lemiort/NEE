@@ -126,7 +126,7 @@ Users build an async load from the engine API; the three use cases:
       `tests/OpenGLRenderTests.cpp` pin that an async-built asset matches
       the synchronous one: pixel equality for `Texture2D(DecodedImage)`
       versus `Load`, render equality for the mesh.
-- [ ] **3. Demo boot screen (use case 1)** — replace the fake progress in
+- [x] **3. Demo boot screen (use case 1)** — replace the fake progress in
       `PreInitScene`/`InitScene` with a live boot scene: the render loop
       runs from frame one, the demo's models and textures load through the
       loader, the status line and progress ring read `GetStatus()`, and the

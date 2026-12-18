@@ -4,7 +4,10 @@
 // gl goes first
 #include <GLFW/glfw3.h>
 
+#include <exception>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "Billboard.hpp"
@@ -29,6 +32,8 @@
 
 constexpr int WINDOW_WIDTH = 1366;
 constexpr int WINDOW_HEIGHT = 768;
+
+class AsyncAssetLoader;
 
 class Application {
 public:
@@ -81,9 +86,24 @@ private:
     void DrawCameraControls();
     void OnFrameBufferSize(int w, int h);
     void CalcFPS();
-    void PreInitScene(GLFWwindow& window);
-    void InitRender(GLFWwindow& window, std::string message);
-    int InitScene(GLFWwindow& window);
+    // Loads the HUD's font and text renderer; the callees log their own
+    // failures. Returns false when the HUD cannot be drawn, which fails the
+    // boot instead of crashing on the first interface pass.
+    bool PreInitScene();
+    // The boot loop: the frame loop runs from the first frame, the demo's
+    // models and textures load through the AsyncAssetLoader while the
+    // main-thread GL steps stagger across frames, and the boot screen shows
+    // the status line and progress ring. Assembles the scene when every
+    // asset lands; returns EXIT_FAILURE when a required asset failed.
+    int BootScene(GLFWwindow& window);
+    // Queues every demo asset on the loader: the required models and the
+    // billboard color map, plus the optional texture sets.
+    void EnqueueBootAssets(AsyncAssetLoader& loader);
+    // Records a required asset's failure for the boot screen's error line.
+    void NoteBootFailure(const std::string& path,
+                         const std::exception_ptr& failure);
+    // Builds the scene from the assets BootScene loaded.
+    void AssembleScene();
     void StartSimulation();
     // Runs on the simulation thread.
     void UpdateSimulation(const SimulationStep& step);
@@ -116,12 +136,25 @@ private:
     std::unique_ptr<ParticleSystem> fountain_;
     double lastParticleTime_ = 0.0;
     RenderMode renderMode = RenderMode::DeferredShading;
-    bool initialized = false;
+
+    // Assets the boot loop loaded, keyed by path: models as plain data,
+    // textures uploaded when their delivery landed. AssembleScene consumes
+    // them.
+    struct BootAssets {
+        std::map<std::string, ModelData> models;
+        std::map<std::string, std::shared_ptr<Texture2D>> textures;
+        std::optional<DecodedImage> billboard;
+    };
+    BootAssets bootAssets_;
+    // The first required asset's failure, shown on the boot screen; empty
+    // while the boot is healthy.
+    std::string bootError_;
 
     std::shared_ptr<Shader> meshShader, textShader, debugShader;
     std::shared_ptr<Shader> DSGeometryPassShader, DSPointLightShader;
     std::shared_ptr<Shader> DSDirectionalLightShader, DSSpotLightShader,
         DSStencilPassShader;
+    std::shared_ptr<Shader> billboardShader;
     std::shared_ptr<Material> mainMaterial;
     std::shared_ptr<Material> DSPointLightMaterial;
     std::shared_ptr<Material> DSDirectionalLightMaterial, DSSpotLightMaterial,
