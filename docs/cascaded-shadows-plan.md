@@ -124,7 +124,7 @@ kForwardDirShadowCascades]`; the shader keeps `kForwardDirShadowSlots 2`
       CPU tests: layer bases, array depth, define consistency
       (`kForwardDirShadowSlots`, `kForwardDirShadowCascades`). GPU tests:
       darkening and forward/deferred parity within 1.5%.
-- [ ] **5. Shimmer and blend tuning** — texel snapping verified on a camera
+- [x] **5. Shimmer and blend tuning** — texel snapping verified on a camera
       orbit, boundary band width tuned, per-cascade bias if artifacts appear;
       full ctest green.
 - [ ] **6. Docs** — as-built notes into this plan, a pointer from

@@ -119,6 +119,63 @@ float MapCoordinateAtU(const glm::mat4& viewProjection,
     const float perMetre = (horizontal ? uvB.x : uvB.y) - u;
     return glm::dot(probe, axis) + (uv - u) / perMetre;
 }
+
+// The light camera's basis for an aim, the convention lookAtRH builds:
+// right-handed with the aim along -Z, and a nearly vertical aim falls back
+// to the world Z axis as up.
+struct LightCameraBasis {
+    glm::vec3 aim;
+    glm::vec3 right;
+    glm::vec3 lightUp;
+};
+
+LightCameraBasis LightCameraBasisFor(const glm::vec3& rawDirection) {
+    const glm::vec3 aim = glm::normalize(rawDirection);
+    const glm::vec3 up = std::abs(aim.y) > 0.999F
+                             ? glm::vec3{0.0F, 0.0F, 1.0F}
+                             : glm::vec3{0.0F, 1.0F, 0.0F};
+    const glm::vec3 right = glm::normalize(glm::cross(aim, up));
+    return LightCameraBasis{aim, right, glm::cross(right, aim)};
+}
+
+// The texel sizes the unsnapped slice implies along the light's right and
+// up axes: the map holds one texel per unsnapped edge, so every snapped
+// edge sits a whole texel count from the light-space origin.
+glm::vec2 CascadeTexelSizes(const Camera& camera, const LightCameraBasis& basis,
+                            std::size_t cascade, int resolution) {
+    const std::array<glm::vec3, 8> corners = FrustumSliceCorners(
+        camera, CascadeSplitDepth(camera, cascade),
+        CascadeSplitDepth(camera, cascade + 1));
+    float minX = std::numeric_limits<float>::max();
+    float maxX = std::numeric_limits<float>::lowest();
+    float minY = std::numeric_limits<float>::max();
+    float maxY = std::numeric_limits<float>::lowest();
+    for (const glm::vec3& corner : corners) {
+        minX = std::min(minX, glm::dot(corner, basis.right));
+        maxX = std::max(maxX, glm::dot(corner, basis.right));
+        minY = std::min(minY, glm::dot(corner, basis.lightUp));
+        maxY = std::max(maxY, glm::dot(corner, basis.lightUp));
+    }
+    return {(maxX - minX) / static_cast<float>(resolution),
+            (maxY - minY) / static_cast<float>(resolution)};
+}
+
+// The four snapped map edges in absolute light-space coordinates: uv is
+// affine in the light position, so two probes a metre apart along an axis
+// pin down where the uv = 0 and uv = 1 edges sit on that axis.
+struct CascadeEdges {
+    float lowX, highX, lowY, highY;
+};
+
+CascadeEdges MeasureCascadeEdges(const glm::mat4& viewProjection,
+                                 const glm::vec3& probe,
+                                 const LightCameraBasis& basis) {
+    return CascadeEdges{
+        MapCoordinateAtU(viewProjection, probe, basis.right, 0.0F, true),
+        MapCoordinateAtU(viewProjection, probe, basis.right, 1.0F, true),
+        MapCoordinateAtU(viewProjection, probe, basis.lightUp, 0.0F, false),
+        MapCoordinateAtU(viewProjection, probe, basis.lightUp, 1.0F, false)};
+}
 }  // namespace
 
 TEST(LightShadowMatrices, SunAtSeveralAnglesPutsTheCameraAtTheMapCentre) {
@@ -324,6 +381,160 @@ TEST(LightShadowMatrices, SnappedCascadeEdgesLandOnTheTexelGrid) {
             EXPECT_NEAR(edgeHighY / texelY, std::round(edgeHighY / texelY),
                         1e-2F)
                 << "cascade " << cascade;
+        }
+    }
+}
+
+TEST(LightShadowMatrices,
+     EveryCameraPoseSnapsCascadeEdgesOntoTheWorldTexelGrid) {
+    // The texel grid anchors at the light-space origin, not at the camera:
+    // orbiting or translating the camera must keep every cascade's snapped
+    // edges on whole-texel counts of that one world grid. No snap at all
+    // leaves the edges off it at every pose, and a camera-anchored snap
+    // coincides with the world grid only where the eye already sits at
+    // the origin.
+    //
+    // Reading edges back through the float matrix rounds: at the far
+    // cascades' ~100 m light-space scale the noise floor measures ~0.015
+    // texels. The slack sits safely above that floor and far below the
+    // half-texel an unsnapped edge wanders, so a broken snap still fails
+    // decisively.
+    constexpr float kGridSlack = 5e-2F;
+    constexpr int kResolution = 1024;
+    const glm::vec3 pivot{0.0F, 0.0F, -8.0F};
+    // The base pose's eye sits eight metres from the pivot; the orbit
+    // circles it in the XZ plane, always looking at the pivot, and the
+    // translations step off the base pose. Every offset's components are
+    // awkward fractions of a metre, so no pose lines up with the grid by
+    // accident.
+    struct Pose {
+        glm::vec3 pos;
+        glm::vec3 target;  // the constructor normalizes it to a direction
+    };
+    std::array<Pose, 8> poses{};
+    poses[0] = Pose{glm::vec3{0.0F}, glm::vec3{0.0F, 0.0F, -1.0F}};
+    for (std::size_t orbit = 0; orbit < 4; ++orbit) {
+        const float angle = glm::radians(25.0F * (orbit + 1));
+        const glm::vec3 eye =
+            pivot +
+            glm::vec3{8.0F * std::sin(angle), 0.0F, 8.0F * std::cos(angle)};
+        poses[orbit + 1] = Pose{eye, pivot - eye};
+    }
+    poses[5] = Pose{glm::vec3{0.37F, 0.11F, -0.23F},
+                    glm::vec3{0.0F, 0.0F, -1.0F}};
+    poses[6] = Pose{glm::vec3{-0.52F, 0.29F, 0.41F},
+                    glm::vec3{0.0F, 0.0F, -1.0F}};
+    poses[7] = Pose{glm::vec3{0.09F, -0.33F, 0.17F},
+                    glm::vec3{0.0F, 0.0F, -1.0F}};
+
+    for (const glm::vec3& raw : kSunDirections) {
+        DirectionalLight sun{};
+        sun.SetDirection(raw);
+        const LightCameraBasis basis = LightCameraBasisFor(raw);
+        for (std::size_t pose = 0; pose < poses.size(); ++pose) {
+            const Camera camera(800, 600, 60.0F, 0.1F, 100.0F, poses[pose].pos,
+                                poses[pose].target,
+                                glm::vec3{0.0F, 1.0F, 0.0F});
+            const std::array<glm::mat4, kDirectionalShadowCascades> matrices =
+                DirectionalShadowCascadeMatrices(sun, camera, kResolution);
+            for (std::size_t cascade = 0; cascade < matrices.size();
+                 ++cascade) {
+                const glm::vec2 texel =
+                    CascadeTexelSizes(camera, basis, cascade, kResolution);
+                const CascadeEdges edges =
+                    MeasureCascadeEdges(matrices[cascade], camera.GetPos(),
+                                        basis);
+                EXPECT_NEAR(edges.lowX / texel.x,
+                            std::round(edges.lowX / texel.x), kGridSlack)
+                    << "pose " << pose << " cascade " << cascade;
+                EXPECT_NEAR(edges.highX / texel.x,
+                            std::round(edges.highX / texel.x), kGridSlack)
+                    << "pose " << pose << " cascade " << cascade;
+                EXPECT_NEAR(edges.lowY / texel.y,
+                            std::round(edges.lowY / texel.y), kGridSlack)
+                    << "pose " << pose << " cascade " << cascade;
+                EXPECT_NEAR(edges.highY / texel.y,
+                            std::round(edges.highY / texel.y), kGridSlack)
+                    << "pose " << pose << " cascade " << cascade;
+            }
+        }
+    }
+}
+
+TEST(LightShadowMatrices,
+     TranslatingTheCameraSlidesCascadeEdgesInWholeTexels) {
+    // Under a pure translation the frustum slices keep their shape, so each
+    // cascade's texel size never changes and the world texel grid never
+    // rescales. The snapped edges then slide along that fixed grid in whole
+    // texel counts: the map's contents - and any static world point's texel
+    // - shift by whole texels only and never crawl across them, which is
+    // what keeps shadows from shimmering while the camera moves. A grid
+    // anchored to the camera, or no grid at all, lets the edges drift by
+    // fractional texels with every step.
+    //
+    // The slack matches the orbit test's: above the float round-trip's
+    // ~0.015-texel noise floor, far below the crawl an unanchored grid
+    // lets the edges drift.
+    constexpr float kGridSlack = 5e-2F;
+    constexpr int kResolution = 1024;
+    const glm::vec3 baseTarget{0.0F, 0.0F, -1.0F};
+    // Three translation steps, each component an awkward fraction of a
+    // metre, so no step lands on a grid line by accident.
+    const std::array<glm::vec3, 3> steps{
+        glm::vec3{0.37F, 0.11F, -0.23F},
+        glm::vec3{-0.52F, 0.29F, 0.41F},
+        glm::vec3{0.09F, -0.33F, 0.17F}};
+    for (const glm::vec3& raw : kSunDirections) {
+        DirectionalLight sun{};
+        sun.SetDirection(raw);
+        const LightCameraBasis basis = LightCameraBasisFor(raw);
+        const Camera baseCamera(800, 600, 60.0F, 0.1F, 100.0F);
+        const std::array<glm::mat4, kDirectionalShadowCascades> baseMatrices =
+            DirectionalShadowCascadeMatrices(sun, baseCamera, kResolution);
+        glm::vec3 walked{0.0F};
+        for (std::size_t step = 0; step < steps.size(); ++step) {
+            walked += steps[step];
+            const Camera camera(800, 600, 60.0F, 0.1F, 100.0F, walked,
+                                baseTarget, glm::vec3{0.0F, 1.0F, 0.0F});
+            const std::array<glm::mat4, kDirectionalShadowCascades> matrices =
+                DirectionalShadowCascadeMatrices(sun, camera, kResolution);
+            for (std::size_t cascade = 0; cascade < matrices.size();
+                 ++cascade) {
+                const glm::vec2 texel =
+                    CascadeTexelSizes(camera, basis, cascade, kResolution);
+                const glm::vec2 baseTexel =
+                    CascadeTexelSizes(baseCamera, basis, cascade, kResolution);
+                const CascadeEdges edges =
+                    MeasureCascadeEdges(matrices[cascade], camera.GetPos(),
+                                        basis);
+                const CascadeEdges baseEdges =
+                    MeasureCascadeEdges(baseMatrices[cascade],
+                                        baseCamera.GetPos(), basis);
+                // The translation leaves the slices' shape alone: the texel
+                // sizes are the base pose's.
+                EXPECT_NEAR(texel.x, baseTexel.x, baseTexel.x * 3e-3F)
+                    << "step " << step << " cascade " << cascade;
+                EXPECT_NEAR(texel.y, baseTexel.y, baseTexel.y * 3e-3F)
+                    << "step " << step << " cascade " << cascade;
+                // Each edge slid a whole texel count along the grid: its
+                // grid index moved by a whole number from the base pose's.
+                const float lowXSlide =
+                    edges.lowX / texel.x - baseEdges.lowX / baseTexel.x;
+                EXPECT_NEAR(lowXSlide, std::round(lowXSlide), kGridSlack)
+                    << "step " << step << " cascade " << cascade;
+                const float highXSlide =
+                    edges.highX / texel.x - baseEdges.highX / baseTexel.x;
+                EXPECT_NEAR(highXSlide, std::round(highXSlide), kGridSlack)
+                    << "step " << step << " cascade " << cascade;
+                const float lowYSlide =
+                    edges.lowY / texel.y - baseEdges.lowY / baseTexel.y;
+                EXPECT_NEAR(lowYSlide, std::round(lowYSlide), kGridSlack)
+                    << "step " << step << " cascade " << cascade;
+                const float highYSlide =
+                    edges.highY / texel.y - baseEdges.highY / baseTexel.y;
+                EXPECT_NEAR(highYSlide, std::round(highYSlide), kGridSlack)
+                    << "step " << step << " cascade " << cascade;
+            }
         }
     }
 }
