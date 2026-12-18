@@ -7,7 +7,9 @@
 
 _Last updated: 18 December 2026 (cascaded shadows implemented on branch
 `engine-cascaded-shadows`; near-ground shadow loss fixed there — cascade
-boxes now reach sun-side past their slices; the shadows initiative is
+boxes now reach sun-side past their slices — then the fade-band fit
+widened so band receivers stay inside both straddling cascades, and the
+demo gained a `--cam`/`--shot` capture CLI; the shadows initiative is
 done; step 5 engine change committed 14 December)._
 
 ## Project
@@ -421,3 +423,13 @@ As built (details in the plan's as-built section):
   noise floor; removing the snap fails them decisively). The fade band stays at
   0.15 and the bias stays global — both wait for a human eyeball pass on
   the running demo.
+- Follow-ups on the same branch (18 December): the near-ground shadow loss
+  fix (`70b3a27`, boxes reach sun-side past their slices), then the
+  fade-band widening — each cascade's fit slice covers the shader's ±0.15
+  bands around its splits, so receivers inside a band stay inside both
+  straddling cascades (`FadeBandReceiversStayInsideBothStraddlingCascades`;
+  GPU before/after at the demo's fitted pose shows the diluted band
+  darken while the static scene stays pixel-identical elsewhere). The demo
+  gained capture tooling: `--cam x,y,z,yaw,pitch` starts at a pose
+  (keeping the scene's EV100 exposure) and `--shot [path]` saves a
+  screenshot a few frames after init, then exits.

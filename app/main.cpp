@@ -47,6 +47,10 @@ constexpr double kAnimationYawAmplitudeDegrees = 30.0;
 // The simulation deliberately runs slower than typical displays; rendering
 // interpolates between its steps.
 constexpr double kSimulationStepsPerSecond = 20.0;
+// Frames to render before the command-line auto-capture saves its screenshot,
+// so the scene, cascades and post-processing are all up and the first-frame
+// shader-compilation stutter has passed.
+constexpr int kAutoCaptureFrameDelay = 120;
 
 // The demo scene's photometric values: a sun of daylight lux, lamps of real
 // lumen output, and the faint light of a full moon.
@@ -60,6 +64,36 @@ constexpr LuminousPower kAccentLamp = 100.0_lm;
 glm::vec3 SunDirection(float heightDegrees) {
     const float height = glm::radians(heightDegrees);
     return {0.0F, glm::sin(height), -glm::cos(height)};
+}
+
+// Parses "x,y,z,yaw,pitch" into a camera pose. Yaw and pitch are degrees in
+// the camera's convention: yaw 0 faces -Z and positive yaw turns toward +X,
+// pitch positive looks up. Returns false unless all five numbers are present.
+bool ParseCameraPose(const std::string& text, glm::vec3& position,
+                     float& yawDegrees, float& pitchDegrees) {
+    float x = 0.0F;
+    float y = 0.0F;
+    float z = 0.0F;
+    float yaw = 0.0F;
+    float pitch = 0.0F;
+    if (std::sscanf(text.c_str(), "%f,%f,%f,%f,%f", &x, &y, &z, &yaw,
+                    &pitch) != 5) {
+        return false;
+    }
+    position = glm::vec3{x, y, z};
+    yawDegrees = yaw;
+    pitchDegrees = pitch;
+    return true;
+}
+
+// The unit look direction a camera faces at a yaw and pitch in degrees, in
+// the camera's convention: yaw 0 faces -Z, positive yaw turns toward +X, and
+// pitch positive looks up.
+glm::vec3 CameraForwardFromYawPitch(float yawDegrees, float pitchDegrees) {
+    const float yaw = glm::radians(yawDegrees);
+    const float pitch = glm::radians(pitchDegrees);
+    return {std::sin(yaw) * std::cos(pitch), std::sin(pitch),
+            -std::cos(yaw) * std::cos(pitch)};
 }
 
 struct ShaderStageSource {
@@ -987,6 +1021,19 @@ void Application::DrawAnimationControls() {
     ImGui::SetItemTooltip("Simulation steps per real second, relative");
 }
 
+void Application::SetInitialCameraPose(const glm::vec3& position,
+                                       float yawDegrees, float pitchDegrees) {
+    hasInitialCameraPose_ = true;
+    initialCameraPos_ = position;
+    initialCameraYaw_ = yawDegrees;
+    initialCameraPitch_ = pitchDegrees;
+}
+
+void Application::EnableAutoCapture(const std::string& path) {
+    autoCapture_ = true;
+    autoCapturePath_ = path;
+}
+
 int Application::Run(GLFWwindow& window) {
     glfwSetWindowUserPointer(&window, this);
     glfwSetFramebufferSizeCallback(&window, &FrameBufferSizeCallback);
@@ -1015,6 +1062,24 @@ int Application::Run(GLFWwindow& window) {
             result = EXIT_FAILURE;
         } else {
             StartSimulation();
+            if (hasInitialCameraPose_) {
+                // Rebuild the camera at the requested pose, keeping the demo's
+                // field of view, clip planes and exposure (the scene's EV100
+                // daylight setting, which a fresh camera would reset).
+                const Exposure exposure = pGameCamera.GetExposure();
+                const float lookSensitivity = pGameCamera.GetLookSensitivity();
+                const float moveSpeed = pGameCamera.GetMoveSpeed();
+                pGameCamera = Camera{
+                    pGameCamera.GetWidth(), pGameCamera.GetHeight(),
+                    pGameCamera.GetFov(), pGameCamera.GetZNear(),
+                    pGameCamera.GetZFar(), initialCameraPos_,
+                    CameraForwardFromYawPitch(initialCameraYaw_,
+                                              initialCameraPitch_),
+                    glm::vec3{0.0F, 1.0F, 0.0F}};
+                pGameCamera.SetExposure(exposure);
+                pGameCamera.SetLookSensitivity(lookSensitivity);
+                pGameCamera.SetMoveSpeed(moveSpeed);
+            }
             while (glfwWindowShouldClose(&window) == 0) {
                 if (const std::exception_ptr failure =
                         simulation_->GetFailure()) {
@@ -1026,6 +1091,21 @@ int Application::Run(GLFWwindow& window) {
                 overlay_->BeginFrame();
                 DrawDebugUi();
                 RenderScene();
+                if (autoCapture_ &&
+                    ++autoCaptureFrameCount_ >= kAutoCaptureFrameDelay) {
+                    // The framebuffer holds this frame's composited image;
+                    // capture before the swap, then close the window.
+                    const auto saved =
+                        SaveScreenshot(autoCapturePath_, width, height);
+                    if (saved) {
+                        spdlog::info("Auto-captured screenshot to {}",
+                                     autoCapturePath_);
+                    } else {
+                        spdlog::error("Auto-capture failed: {}", saved.error());
+                        result = EXIT_FAILURE;
+                    }
+                    glfwSetWindowShouldClose(&window, GLFW_TRUE);
+                }
                 glfwSwapBuffers(&window);
                 glfwPollEvents();
             }
@@ -1042,6 +1122,46 @@ int Application::Run(GLFWwindow& window) {
 int main(int argc, char* argv[]) {
     ConfigureLogging(argc > 0 ? std::filesystem::path(argv[0])
                               : std::filesystem::path("NEE"));
+    // Command-line capture tooling: --cam x,y,z,yaw,pitch starts the camera at
+    // that pose; --shot [path] saves a screenshot a few frames after the scene
+    // is up, then exits. The path may be given as "--shot path" or
+    // "--shot=path"; a bare "--shot" captures to screenshots/autocapture.jpg.
+    bool hasCameraPose = false;
+    glm::vec3 cameraPosePos{0.0F};
+    float cameraPoseYaw = 0.0F;
+    float cameraPosePitch = 0.0F;
+    bool hasAutoCapture = false;
+    std::string autoCapturePath;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg.rfind("--cam=", 0) == 0) {
+            const std::string value = arg.substr(6);
+            hasCameraPose = ParseCameraPose(value, cameraPosePos, cameraPoseYaw,
+                                            cameraPosePitch);
+            if (!hasCameraPose) {
+                spdlog::warn("Ignoring --cam={}: expected x,y,z,yaw,pitch",
+                             value);
+            }
+        } else if (arg == "--cam" && i + 1 < argc) {
+            const std::string value = argv[++i];
+            hasCameraPose = ParseCameraPose(value, cameraPosePos, cameraPoseYaw,
+                                            cameraPosePitch);
+            if (!hasCameraPose) {
+                spdlog::warn("Ignoring --cam {}: expected x,y,z,yaw,pitch",
+                             value);
+            }
+        } else if (arg.rfind("--shot=", 0) == 0) {
+            autoCapturePath = arg.substr(7);
+            hasAutoCapture = true;
+        } else if (arg == "--shot") {
+            if (i + 1 < argc && std::string(argv[i + 1]).rfind("--", 0) != 0) {
+                autoCapturePath = argv[++i];
+            } else {
+                autoCapturePath = "screenshots/autocapture.jpg";
+            }
+            hasAutoCapture = true;
+        }
+    }
     glfwSetErrorCallback(&Application::ErrorCallback);
     if (glfwInit() == 0) {
         return EXIT_FAILURE;
@@ -1105,6 +1225,13 @@ int main(int argc, char* argv[]) {
     int result = 0;
     {
         Application app;
+        if (hasCameraPose) {
+            app.SetInitialCameraPose(cameraPosePos, cameraPoseYaw,
+                                     cameraPosePitch);
+        }
+        if (hasAutoCapture) {
+            app.EnableAutoCapture(autoCapturePath);
+        }
         result = app.Run(*window);
     }  // Destroy GL resources while the window's context still exists.
     glfwDestroyWindow(window);

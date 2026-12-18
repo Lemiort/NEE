@@ -39,6 +39,15 @@ public:
     int Run(GLFWwindow& window);
     static void ErrorCallback(int error, const char* description);
 
+    // Command-line capture tooling. SetInitialCameraPose flies the camera to
+    // `position`, looking along `yawDegrees`/`pitchDegrees` (yaw 0 faces -Z,
+    // positive yaw turns toward +X, pitch positive looks up) instead of the
+    // demo's default pose. EnableAutoCapture saves a screenshot to `path` a
+    // few frames after the scene is up, then exits.
+    void SetInitialCameraPose(const glm::vec3& position, float yawDegrees,
+                              float pitchDegrees);
+    void EnableAutoCapture(const std::string& path);
+
 private:
     struct Mouse {
         bool rightButtonPressed = false;
@@ -133,6 +142,15 @@ private:
     std::unique_ptr<ImGuiOverlay> overlay_;
     float timeScale_ = 1.0F;
     float skySunDegrees_ = 20.0F;
+    // Command-line capture tooling state; see SetInitialCameraPose and
+    // EnableAutoCapture.
+    bool hasInitialCameraPose_ = false;
+    glm::vec3 initialCameraPos_;
+    float initialCameraYaw_ = 0.0F;
+    float initialCameraPitch_ = 0.0F;
+    bool autoCapture_ = false;
+    std::string autoCapturePath_;
+    int autoCaptureFrameCount_ = 0;
 };
 
 #endif  // MAIN_H_INCLUDED
