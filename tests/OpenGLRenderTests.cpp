@@ -1847,9 +1847,9 @@ TEST_F(OpenGLRender, DirectionalShadowsDarkenWhatTheOccluderBlocks) {
               Asset("models/cube2x2x2.obj").string());
     // Wall front face at z = -8, x, y in [-10, 10]; the occluder (0.35
     // cube at (-1, 0, -6.5)) sits between sun and wall. The wall's view
-    // depth 8 lands wholly inside cascade 1's slice [3.097, 10.09] and
-    // clear of every fade band, so the sampled pair is (1, 1) and the
-    // attenuation comes from cascade 1 alone; the occluder's own depth
+    // depth 8 lands wholly inside cascade 2's slice [3.162, 17.783] and
+    // clear of every fade band, so the sampled pair is (2, 2) and the
+    // attenuation comes from cascade 2 alone; the occluder's own depth
     // 6.15..6.85 sits inside the same slice, so its light-facing faces
     // reach the map unclipped.
     RenderQueue queue;
@@ -1912,8 +1912,8 @@ TEST_F(OpenGLRender, DirectionalShadowsDarkenWhatTheOccluderBlocks) {
 
 TEST_F(OpenGLRender, DirectionalShadowShowsWhatTheCpuReferenceComputes) {
     // The darkening test's scene with absolute expectations. The wall's
-    // view depth 8 sits wholly inside cascade 1's slice, clear of every
-    // fade band, so both pixels sample the pair (1, 1) and cascade 1
+    // view depth 8 sits wholly inside cascade 2's slice, clear of every
+    // fade band, so both pixels sample the pair (2, 2) and cascade 2
     // alone attenuates them. The map resolves the pixels' 3x3 PCF wholly
     // - the blocked pixel's window lies under the occluder, the open
     // pixel's reads only the wall - so attenuation is exactly 0 or 1:
@@ -1937,7 +1937,7 @@ TEST_F(OpenGLRender, DirectionalShadowShowsWhatTheCpuReferenceComputes) {
               Asset("models/cube2x2x2.obj").string());
     // Wall and occluder exactly as the darkening test places them: the
     // wall's front face at z = -8, the 0.35 cube between sun and wall at
-    // view depths 6.15..6.85, both wholly inside cascade 1's slice.
+    // view depths 6.15..6.85, both wholly inside cascade 2's slice.
     RenderQueue queue;
     queue.SubmitOpaqueMesh(
         mesh,
@@ -1962,16 +1962,13 @@ TEST_F(OpenGLRender, DirectionalShadowShowsWhatTheCpuReferenceComputes) {
 
     // The cascade selection the shader performs, mirrored here with the
     // same arithmetic as shadow.glsl's ShadowCascadeSelection: the splits
-    // are fractions of the camera's depth range, and a view depth inside
-    // a boundary's fade band - 15% of each neighbouring cascade's span -
-    // samples the pair straddling it instead of the depth's own cascade.
+    // are view depths running geometrically from the near to the far
+    // plane, and a view depth inside a boundary's fade band - 15% of each
+    // neighbouring cascade's span - samples the pair straddling it instead
+    // of the depth's own cascade.
     const float wallViewDepth = 8.0F;  // the wall's front face, z = -8
-    std::array<float, kDirectionalShadowCascades + 1> splits{};
-    for (std::size_t i = 0; i < splits.size(); ++i) {
-        splits[i] = camera.GetZNear() +
-                    kShadowSplitRatios[i] *
-                        (camera.GetZFar() - camera.GetZNear());
-    }
+    const std::array<float, kDirectionalShadowCascades + 1> splits =
+        CascadeSplitDepths(camera.GetZNear(), camera.GetZFar());
     constexpr float kFadeFraction = 0.15F;  // shadow.glsl's default band
     const auto selectCascades = [&](float viewDepth, int* low, int* high,
                                     float* weight) {
@@ -1996,32 +1993,32 @@ TEST_F(OpenGLRender, DirectionalShadowShowsWhatTheCpuReferenceComputes) {
         *high = home;
         *weight = 0.0F;
     };
-    // Both wall pixels: depth 8 lies past the first boundary's band
-    // [2.65, 4.15] and short of the second's [9.04, 13.09], so the pair
-    // is cascade 1 alone and the weight is unused.
+    // Both wall pixels: depth 8 lies past the second boundary's band
+    // [2.77, 5.36] and short of the third's [15.59, 30.12], so the pair
+    // is cascade 2 alone and the weight is unused.
     int lowCascade = 0;
     int highCascade = 0;
     float fadeWeight = 0.0F;
     selectCascades(wallViewDepth, &lowCascade, &highCascade, &fadeWeight);
-    ASSERT_EQ(lowCascade, 1);
-    ASSERT_EQ(highCascade, 1);
+    ASSERT_EQ(lowCascade, 2);
+    ASSERT_EQ(highCascade, 2);
     ASSERT_EQ(fadeWeight, 0.0F);
     // CPU-only probe: the scene keeps the wall out of every band, so the
-    // band branch is pinned here instead - depth 3.5 sits mid-band around
-    // s_1 = 3.097, on the pair (0, 1) with the weight partway toward
-    // cascade 1.
+    // band branch is pinned here instead - depth 3.5 sits inside the band
+    // around s_2 = 3.16, on the pair (1, 2) with the weight partway
+    // toward cascade 2.
     int probeLow = 0;
     int probeHigh = 0;
     float probeWeight = 0.0F;
     selectCascades(3.5F, &probeLow, &probeHigh, &probeWeight);
-    ASSERT_EQ(probeLow, 0);
-    ASSERT_EQ(probeHigh, 1);
-    ASSERT_NEAR(probeWeight, 0.5689F, 1e-3F);
+    ASSERT_EQ(probeLow, 1);
+    ASSERT_EQ(probeHigh, 2);
+    ASSERT_NEAR(probeWeight, 0.2817F, 1e-3F);
 
     // Why both pixels are analytically exact. The sun along (1, 0, -1)
     // shifts the occluder's silhouette onto the wall over x [-0.2, 1.2].
     // Pixel (68, 64) (wall x near 0.32) sits some 0.5 m inside the left
-    // edge; cascade 1's 3x3 PCF window - one texel wide - lies wholly
+    // edge; cascade 2's 3x3 PCF window - one texel wide - lies wholly
     // under the occluder, and every tap reads a depth some 1.6 m nearer
     // the sun than the wall, far beyond shadow.glsl's bias: pcf = 0,
     // attenuation 0. Pixel (126, 64) (x near 4.51) sits 3.3 m clear of
@@ -2071,8 +2068,8 @@ TEST_F(OpenGLRender, ShadowDebugViewColorsCascadesAndBlacksOutShadows) {
     // The shadow debug view draws the scene with pure lighting: every
     // fragment carries the colour of the cascade covering it, multiplied by
     // the sun's attenuation. The wall's view depth 8 sits wholly inside
-    // cascade 1's slice, clear of every fade band, so the open wall pixel
-    // carries cascade 1's green and the occluder's shadow drives the
+    // cascade 2's slice, clear of every fade band, so the open wall pixel
+    // carries cascade 2's blue and the occluder's shadow drives the
     // blocked pixel to black. The grayscale depth dump this replaced fails
     // both: its pixels keep r == g == b, and the wall region - outside
     // cascade 0's map - sits at the map's clear depth.
@@ -2121,11 +2118,11 @@ TEST_F(OpenGLRender, ShadowDebugViewColorsCascadesAndBlacksOutShadows) {
     };
     const auto blocked = pixel(68, 64);
     const auto open = pixel(126, 64);
-    // Open wall: cascade 1's green, unshadowed - red and blue stay far
-    // below green.
-    EXPECT_GT(open[1], 150);
+    // Open wall: cascade 2's blue, unshadowed - red and green stay far
+    // below blue.
+    EXPECT_GT(open[2], 150);
     EXPECT_LT(open[0], 60);
-    EXPECT_LT(open[2], 60);
+    EXPECT_LT(open[1], 60);
     // Blocked wall: the shadow drives every channel to black.
     EXPECT_LT(blocked[0], 10);
     EXPECT_LT(blocked[1], 10);
@@ -2398,9 +2395,9 @@ TEST_F(OpenGLRender, ForwardShadowsDarkenWhatTheOccluderBlocks) {
               Asset("models/cube2x2x2.obj").string());
     // Wall front face at z = -8, x, y in [-10, 10]; the occluder (0.35
     // cube at (-1, 0, -6.5)) sits between sun and wall. The wall's view
-    // depth 8 lands wholly inside cascade 1's slice [3.097, 10.09] and
-    // clear of every fade band, so the sampled pair is (1, 1) and the
-    // attenuation comes from cascade 1 alone.
+    // depth 8 lands wholly inside cascade 2's slice [3.162, 17.783] and
+    // clear of every fade band, so the sampled pair is (2, 2) and the
+    // attenuation comes from cascade 2 alone.
     RenderQueue queue;
     queue.SubmitOpaqueMesh(
         mesh,
@@ -2492,9 +2489,9 @@ TEST_F(OpenGLRender, ForwardShadowsSurviveEveryMaterialTextureUnit) {
     Mesh mesh(gsl_lite::not_null{material},
               Asset("models/cube2x2x2.obj").string());
     // The wall and the occluder, as in the directional shadow tests: the
-    // wall's view depth 8 sits wholly inside cascade 1's slice, clear of
+    // wall's view depth 8 sits wholly inside cascade 2's slice, clear of
     // every fade band, so the blocked pixel's attenuation comes from
-    // cascade 1 alone.
+    // cascade 2 alone.
     RenderQueue queue;
     queue.SubmitOpaqueMesh(
         mesh,

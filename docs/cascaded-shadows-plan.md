@@ -203,6 +203,27 @@ now holds:
   the CPU in `DirectionalShadowShowsWhatTheCpuReferenceComputes`, and
   `ForwardAndDeferredAgreeWithEveryShadowKind` at 1.5 % parity.
 
+## As built (branch `engine-shadow-cascade-splits`, 18 December 2026)
+
+Linear split fractions gave way to runtime-computed geometric depths:
+`kShadowSplitRatios` is gone and `CascadeSplitDepths(nearZ, farZ)` returns
+the `kDirectionalShadowCascades + 1` boundary view depths of a geometric
+progression from the near to the far plane, `near * (far/near)^(i/4)`.
+Linear fractions handed the closest cascade a slice a fixed fraction of
+the far plane wide - 15 m of depth at a 500 m far plane - so the cascade
+holding a close receiver was fitted to a box tens of metres across and
+its shadow edges pixelised into ~8-10 px staircase steps. The geometric
+progression ties each cascade's span to its distance instead;
+`CloseReceiversKeepShadowStepsUnderThreePixels` pins the close-case step
+at 4096² under three pixels (measured ~2.7 px, where linear gave ~7.9 px).
+
+The rest of the scheme is unchanged, with two corrections to the notes
+above: the fit helpers are `CascadeFitLowDepth` / `CascadeFitHighDepth`
+and take the split depths (not ratios), and both pipelines upload the
+split depths - not ratios against near/far - via `glUniform1fv`. The
+shader's `ShadowCascadeSelection` already consumed boundary depths, so
+`shaders/shadow.glsl` is untouched.
+
 ## Build / test commands (from AGENTS.md)
 
 ```bash

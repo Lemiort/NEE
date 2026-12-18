@@ -69,11 +69,23 @@ constexpr std::array<glm::vec3, kCubeFaceCount> kFaceDirections{
     glm::vec3{0.0F, 0.0F, 1.0F},
     glm::vec3{0.0F, 0.0F, -1.0F}};
 
-// The view depth of a cascade split: a fraction of the camera's depth
-// range, the same fractions the cascade matrices use.
+// The view depth of a cascade split: the geometric boundary depths the
+// cascade matrices fit their slices to.
 float CascadeSplitDepth(const Camera& camera, std::size_t split) {
-    return camera.GetZNear() +
-           kShadowSplitRatios[split] * (camera.GetZFar() - camera.GetZNear());
+    const std::array<float, kDirectionalShadowCascades + 1> splits =
+        CascadeSplitDepths(camera.GetZNear(), camera.GetZFar());
+    return splits[split];
+}
+
+// The cascade whose slice holds a view depth: the highest one whose low
+// split sits at or below it, the shader's own home-cascade pick.
+std::size_t CascadeHoldingDepth(const Camera& camera, float viewDepth) {
+    std::size_t cascade = 0;
+    while (cascade + 1 < kDirectionalShadowCascades &&
+           viewDepth >= CascadeSplitDepth(camera, cascade + 1)) {
+        ++cascade;
+    }
+    return cascade;
 }
 
 // The view depth the shader samples a cascade down to: its low bounding
@@ -93,7 +105,7 @@ float CascadeFitLowDepth(const Camera& camera, std::size_t cascade) {
 // last cascade's slice ends at the far plane.
 float CascadeFitHighDepth(const Camera& camera, std::size_t cascade) {
     const float split = CascadeSplitDepth(camera, cascade + 1);
-    if (cascade + 2 >= kShadowSplitRatios.size()) {
+    if (cascade + 2 >= kDirectionalShadowCascades + 1) {
         return split;
     }
     return split + kShadowCascadeFadeFraction *
@@ -477,9 +489,14 @@ TEST(LightShadowMatrices, NearTheGroundShadowsKeepTheirOccluders) {
         // camera, floating above the ground.
         const glm::vec3 occluder = receiver - aim * 10.0F;
         EXPECT_LT(occluder.z, 0.0F) << "the occluder sits behind the camera";
-        // The receiver's view depth, 8 m, sits in cascade 0's slice, well
-        // clear of the first fade band.
-        const glm::mat4 home = matrices[0];
+        // The receiver's view depth, 8 m, sits in the cascade the shader
+        // picks for it - the geometric splits' boundaries {0.1, 1, 10,
+        // 100, 1000} put it in cascade 1 - well clear of every fade
+        // band: the nearest band starts at 8.65 m.
+        const std::size_t homeCascade =
+            CascadeHoldingDepth(camera, 8.0F);
+        ASSERT_EQ(homeCascade, 1U);
+        const glm::mat4 home = matrices[homeCascade];
         const auto landsInsideMap = [&home](const glm::vec3& point) {
             const glm::vec2 uv = ToTextureCoords(home, point);
             const float depth = ToDepth(home, point);
@@ -497,26 +514,70 @@ TEST(LightShadowMatrices, NearTheGroundShadowsKeepTheirOccluders) {
     }
 }
 
-TEST(LightShadowMatrices, CascadeSplitsStayOrderedInsideTheDepthRange) {
-    EXPECT_EQ(kShadowSplitRatios.size(), kDirectionalShadowCascades + 1);
-    EXPECT_FLOAT_EQ(kShadowSplitRatios.front(), 0.0F);
-    EXPECT_FLOAT_EQ(kShadowSplitRatios.back(), 1.0F);
-    for (std::size_t split = 1; split < kShadowSplitRatios.size(); ++split) {
-        EXPECT_GE(kShadowSplitRatios[split], kShadowSplitRatios[split - 1]);
-        EXPECT_LE(kShadowSplitRatios[split], 1.0F);
-    }
-    // The demo camera's depth range splits where the plan puts them: most
-    // texels near the camera, every boundary inside near..far.
+TEST(LightShadowMatrices, CascadeSplitsFormAnOrderedGeometricProgression) {
+    // The boundaries run from the near to the far plane in a geometric
+    // progression: every one sits the same multiplicative step further
+    // out, so a cascade's depth span grows with its distance instead of
+    // with a fixed fraction of the far plane.
     const Camera camera(800, 600, 60.0F, 0.1F, 1000.0F);
-    float previous = camera.GetZNear();
-    for (float ratio : kShadowSplitRatios) {
-        const float boundary = camera.GetZNear() +
-                               ratio * (camera.GetZFar() - camera.GetZNear());
-        EXPECT_GE(boundary, previous);
-        EXPECT_GE(boundary, camera.GetZNear());
-        EXPECT_LE(boundary, camera.GetZFar());
-        previous = boundary;
+    const std::array<float, kDirectionalShadowCascades + 1> splits =
+        CascadeSplitDepths(camera.GetZNear(), camera.GetZFar());
+    EXPECT_FLOAT_EQ(splits.front(), camera.GetZNear());
+    EXPECT_FLOAT_EQ(splits.back(), camera.GetZFar());
+    const float step = std::pow(
+        camera.GetZFar() / camera.GetZNear(),
+        1.0F / static_cast<float>(kDirectionalShadowCascades));
+    for (std::size_t split = 1; split < splits.size(); ++split) {
+        EXPECT_GT(splits[split], splits[split - 1]);
+        EXPECT_GE(splits[split], camera.GetZNear());
+        EXPECT_LE(splits[split], camera.GetZFar());
+        EXPECT_NEAR(splits[split] / splits[split - 1], step, 1e-4F * step);
     }
+    // A degenerate clip pair stays ordered and finite rather than
+    // collapsing the progression.
+    const std::array<float, kDirectionalShadowCascades + 1> degenerate =
+        CascadeSplitDepths(0.0F, -5.0F);
+    float previous = 0.0F;
+    for (float split : degenerate) {
+        EXPECT_TRUE(std::isfinite(split));
+        EXPECT_GE(split, previous);
+        previous = split;
+    }
+}
+
+TEST(LightShadowMatrices, CloseReceiversKeepShadowStepsUnderThreePixels) {
+    // Linear splits pixelised a close receiver's shadow into ~8 px steps;
+    // the geometric splits must keep the worst step under three pixels.
+    constexpr int kResolution = 4096;  // the engine's map resolution
+    const Camera camera(1600, 900, 45.0F, 0.01F, 500.0F, glm::vec3{0.0F},
+                        {0.0F, 0.0F, -1.0F}, {0.0F, 1.0F, 0.0F});
+    // The sun straight behind the camera: the light's right and up axes
+    // coincide with the camera's, so the box's light-space extent is the
+    // frustum slice's width.
+    const glm::vec3 sunDirection{0.0F, 0.0F, -1.0F};
+    const LightCameraBasis basis = LightCameraBasisFor(sunDirection);
+    // Screen pixels per world metre at a view depth: the screen's height
+    // spans the frustum's height there. GetFov is degrees, the vertical
+    // field of view.
+    const auto pixelsPerMetre = [&camera](float viewDepth) {
+        return static_cast<float>(camera.GetHeight()) /
+               (2.0F * viewDepth *
+                std::tan(glm::radians(camera.GetFov()) * 0.5F));
+    };
+    // A receiver a metre out: whichever cascade the shader's own pick
+    // holds it in, that cascade's fitted box must not step its worst
+    // texel axis across the screen by more than three pixels.
+    constexpr float kReceiverDepth = 1.0F;
+    const std::size_t cascade = CascadeHoldingDepth(camera, kReceiverDepth);
+    const glm::vec2 texel = CascadeTexelSizes(camera, basis, cascade,
+                                              kResolution);
+    const float worstStepPixels =
+        std::max(texel.x, texel.y) * pixelsPerMetre(kReceiverDepth);
+    // The helpers above follow CascadeSplitDepths, so under the linear
+    // splits the same receiver lands in cascade 0 instead - its widened
+    // slice reaches 20 m out, a ~30 m box, a ~7.9 px step - and the test
+    // fails on the pixelation itself without the geometric fix.
+    EXPECT_LE(worstStepPixels, 3.0F);
 }
 
 TEST(LightShadowMatrices, SnappedCascadeEdgesLandOnTheTexelGrid) {
