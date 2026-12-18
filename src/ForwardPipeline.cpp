@@ -160,7 +160,7 @@ void ForwardPipeline::PrepareLighting(const SceneView& scene,
                 scene.camera.GetPos().y, scene.camera.GetPos().z);
     RefreshMapFlags(directionalMapFlags_, scene.directionalLights.size(),
                     [&shadows](std::size_t index) {
-                        return shadows.GetDirectionalMap(index) != 0;
+                        return shadows.GetDirectionalMap(index, 0) != 0;
                     });
     RefreshMapFlags(spotMapFlags_, scene.spotLights.size(),
                     [&shadows](std::size_t index) {
@@ -263,7 +263,8 @@ void ForwardPipeline::UpdateShadowArray(const ShadowPass& shadows) {
     // stays at the depth-1.0 initialization.
     for (std::size_t index = 0;
          index < static_cast<std::size_t>(kDirectionalShadowSlots); ++index) {
-        const GLuint map = shadows.GetDirectionalMap(index);
+        // Cascade 0 stands in until the array holds every cascade.
+        const GLuint map = shadows.GetDirectionalMap(index, 0);
         if (map == 0) {
             continue;
         }
@@ -315,7 +316,7 @@ void ForwardPipeline::UpdateShadowArray(const ShadowPass& shadows) {
     std::array<glm::mat4, static_cast<std::size_t>(kDirectionalShadowSlots)>
         dirMatrices{};
     for (std::size_t index = 0; index < dirMatrices.size(); ++index) {
-        dirMatrices[index] = shadows.GetDirectionalMatrix(index);
+        dirMatrices[index] = shadows.GetDirectionalMatrix(index, 0);
     }
     glUniformMatrix4fv(forwardDirLightVPUniform_,
                        static_cast<GLsizei>(dirMatrices.size()), GL_FALSE,

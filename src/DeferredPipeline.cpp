@@ -180,13 +180,14 @@ void DeferredPipeline::RenderShadowDebug(const SceneView& scene) {
         return;
     }
     shadowPass_.Render(scene);
-    // The first 2D map that has cast: directional before spot. Point lights
-    // keep six-face cube maps, which this view does not show.
+    // The first 2D map that has cast: directional before spot, cascade 0 as
+    // the stand-in. Point lights keep six-face cube maps, which this view
+    // does not show.
     GLuint map = 0;
     for (std::size_t index = 0; map == 0 &&
                               index < scene.directionalLights.size();
          ++index) {
-        map = shadowPass_.GetDirectionalMap(index);
+        map = shadowPass_.GetDirectionalMap(index, 0);
     }
     for (std::size_t index = 0;
          map == 0 && index < scene.spotLights.size(); ++index) {
@@ -444,8 +445,9 @@ void DeferredPipeline::DirectionalLightPass(const DirectionalLight& light,
     glBlendEquation(GL_FUNC_ADD);
     glBlendFunc(GL_ONE, GL_ONE);
     directionalLightMaterial_->Use();
-    // The draw below rebinds no textures, so this survives to it.
-    const GLuint map = shadow.map;
+    // The draw below rebinds no textures, so this survives to it. Cascade 0
+    // stands in until the light pass samples every cascade.
+    const GLuint map = shadow.maps[0];
     const bool shadows = light.AreShadowsEnabled() && map != 0;
     if (shadows) {
         glBindTextureUnit(kShadowTextureUnit, map);
@@ -455,7 +457,7 @@ void DeferredPipeline::DirectionalLightPass(const DirectionalLight& light,
         kShadowTextureUnit);
     glUniformMatrix4fv(directionalLightShader_->GetUniformLocation("lightVP"),
                        1, GL_FALSE,
-                       glm::value_ptr(shadow.matrix));
+                       glm::value_ptr(shadow.matrices[0]));
     glUniform1f(
         directionalLightShader_->GetUniformLocation("shadowStrength"),
         shadows ? 1.0F : 0.0F);

@@ -107,7 +107,7 @@ kForwardDirShadowCascades]`; the shader keeps `kForwardDirShadowSlots 2`
       unchanged. CPU tests: every cascade box holds its slice's corners, splits
       stay ordered inside `[near, far]`, snapped translations land on the texel
       grid.
-- [ ] **2. ShadowPass cascade maps** — render `kDirectionalShadowCascades`
+- [x] **2. ShadowPass cascade maps** — render `kDirectionalShadowCascades`
       maps per casting directional light, bundle the arrays in
       `DirectionalShadow`, cascade-index the accessors, point
       `RenderShadowDebug` at cascade 0. The existing GPU shadow tests pass
