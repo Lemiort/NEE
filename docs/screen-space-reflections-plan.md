@@ -139,7 +139,7 @@ rains) roughness-dropped streets are the showcase.
       mirror-like floor reflecting a known-coloured panel above it and
       compares the reflection pixels against the expected radiance, the
       pattern of `PbrShaderComputesWhatPbrReflectanceComputes`.
-- [ ] **3. Pipeline wiring and demo** — `DeferredPipeline` owns the pass and
+- [x] **3. Pipeline wiring and demo** — `DeferredPipeline` owns the pass and
       runs it after the last light pass, before `DrawSky` (decision 3); the
       settings setter and the optional resource land per decision 9; the
       fallback reads `PostProcess::GetSky()`. If PR #84 has landed by then,

@@ -598,6 +598,8 @@ int Application::InitScene(GLFWwindow& window) {
         Mesh(gsl_lite::not_null{mainMaterial}, "models/normal_geosphere.obj"));
     const MeshHandle plane = scene.AddMesh(
         Mesh(gsl_lite::not_null{mainMaterial}, "models/normal_plane.obj"));
+    const MeshHandle cube = scene.AddMesh(
+        Mesh(gsl_lite::not_null{mainMaterial}, "models/cube2x2x2.obj"));
 
     // StencilPass material shader
     {
@@ -787,6 +789,48 @@ int Application::InitScene(GLFWwindow& window) {
                       .rotationDegrees = glm::vec3(0.0F),
                       .scale = glm::vec3(0.05F)},
             mainMaterial, RenderLayer::Transparent, 0.45F, true);
+        // The screen-space reflections showcase: a polished steel platform
+        // past the sphere grid, under three coloured emissive lightboxes
+        // whose mirrors in the floor are the demo's proof of the pass
+        // (decision 9 of docs/screen-space-reflections-plan.md). The
+        // platform's roughness sits at the reflections' full-weight end of
+        // the band, and the panels stay low: the demo camera watches from
+        // between the ground and the sphere canopy, where only low panels
+        // mirror back onto the near platform.
+        const auto platform =
+            MakePlainMaterial(meshShader, white, flat,
+                              {0.32F, 0.34F, 0.38F, 1.0F}, 1.0F, 0.15F);
+        scene.AddMeshInstance(
+            cube,
+            Transform{.position = glm::vec3(0.0F, -3.2F, -10.5F),
+                      .scale = glm::vec3(5.0F, 0.25F, 4.0F)},
+            platform);
+        // The panels outshine the sky the platform mirrors from the demo's
+        // viewpoint, so the reflections stay legible against it: nits above
+        // the glow spheres' register, three colours so the reflection is not
+        // one smear.
+        const std::array panelColours{
+            glm::vec3{4500.0F, 18000.0F, 27000.0F},  // cyan
+            glm::vec3{27000.0F, 12000.0F, 1800.0F},  // amber
+            glm::vec3{24000.0F, 3600.0F, 18000.0F},  // magenta
+        };
+        const std::array panelPositions{
+            glm::vec3{-2.6F, -2.2F, -10.5F},
+            glm::vec3{0.0F, -2.2F, -11.5F},
+            glm::vec3{2.6F, -2.2F, -10.5F},
+        };
+        for (std::size_t i = 0; i < panelColours.size(); ++i) {
+            auto panelMaterial =
+                std::make_shared<Material>(gsl_lite::not_null{meshShader});
+            panelMaterial->SetBaseColor({0.02F, 0.02F, 0.02F, 1.0F});
+            panelMaterial->SetNormalTexture(flat);
+            panelMaterial->SetEmissiveColor(panelColours[i]);
+            scene.AddMeshInstance(cube,
+                                  Transform{.position = panelPositions[i],
+                                            .scale =
+                                                glm::vec3(1.0F, 0.75F, 0.05F)},
+                                  panelMaterial);
+        }
         // fLine1->SetAspectRatio(width,height);
     }
     fountain_ = std::make_unique<ParticleSystem>(
@@ -861,7 +905,26 @@ int Application::InitScene(GLFWwindow& window) {
             // The shadow debug view shows a shadow map's depth as grayscale.
             .shadowDebugShader = CreateShader(
                 {{"shaders/fullscreen.vsh", ShaderType::Vertex},
-                 {"shaders/shadowDebug.fsh", ShaderType::Fragment}})});
+                 {"shaders/shadowDebug.fsh", ShaderType::Fragment}}),
+            // The screen-space reflections' march and fold, both over the
+            // shared fullscreen pass.
+            .ssrMarchShader = CreateShader(
+                {{"shaders/fullscreen.vsh", ShaderType::Vertex},
+                 {"shaders/DSScreenSpaceReflections.fsh",
+                  ShaderType::Fragment}}),
+            .ssrFoldShader = CreateShader(
+                {{"shaders/fullscreen.vsh", ShaderType::Vertex},
+                 {"shaders/DSAddToLight.fsh", ShaderType::Fragment}})});
+    // The demo opts into the reflections for its glossy-floor showcase
+    // (decision 9 of the plan); the defaults' roughness band gives the
+    // platform's polish full reflection weight. The march budget is the
+    // showcase's: a screen-constant step is millimetre-small across the
+    // dozen metres to the panels, so the step and the step count are raised
+    // until the march can actually reach them.
+    deferredPipeline->SetScreenSpaceReflections(
+        ScreenSpaceReflectionSettings{.enabled = true,
+                                      .maxSteps = 128,
+                                      .stepScale = 6.0F});
     glFlush();
     initialized = true;
     return 0;
@@ -894,6 +957,12 @@ void Application::DrawDebugUi() {
     DrawCameraControls();
     DrawToneMappingControls();
     DrawRenderStatistics();
+    ImGui::SeparatorText("Screen-space reflections");
+    ScreenSpaceReflectionSettings reflections =
+        deferredPipeline->GetScreenSpaceReflections();
+    if (ImGui::Checkbox("Enabled", &reflections.enabled)) {
+        deferredPipeline->SetScreenSpaceReflections(reflections);
+    }
 
     if (simulation_ != nullptr) {
         DrawAnimationControls();
