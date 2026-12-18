@@ -105,7 +105,14 @@ DeferredPipeline::DeferredPipeline(DeferredPipelineResources resources)
                         "models/normal_geosphere.obj"),
       spotLightVolume_(gsl_lite::not_null{spotLightMaterial_},
                        "models/cone.obj"),
-      shadowDebugShader_(std::move(resources.shadowDebugShader)) {}
+      shadowDebugShader_(std::move(resources.shadowDebugShader)) {
+    if (resources.ssrMarchShader != nullptr &&
+        resources.ssrFoldShader != nullptr) {
+        ssrPass_ = std::make_unique<ScreenSpaceReflections>(
+            gsl_lite::not_null{std::move(resources.ssrMarchShader)},
+            gsl_lite::not_null{std::move(resources.ssrFoldShader)});
+    }
+}
 
 void DeferredPipeline::Render(const SceneView& scene,
                               ForwardPipeline& transparentPipeline) {
@@ -163,6 +170,18 @@ void DeferredPipeline::Render(const SceneView& scene,
             DirectionalLightPass(light, scene.camera,
                                  shadowPass_.GetDirectionalShadow(index));
         }
+    }
+    // After the last light pass and before the sky, so the sky still
+    // overwrites its own pixels (decision 3 of the plan).
+    if (ssrPass_ != nullptr && ssrSettings_.enabled) {
+        ssrPass_->SetSky(postProcess_->GetSky());
+        ssrPass_->Render(*gBuffer_, scene.camera, gBuffer_->GetWidth(),
+                         gBuffer_->GetHeight(), ssrSettings_);
+        // The pass drew into framebuffers of its own with cull face off;
+        // the sky and what follow need the G-buffer at the camera's size.
+        gBuffer_->BindForWriting();
+        glViewport(0, 0, scene.camera.GetWidth(), scene.camera.GetHeight());
+        glEnable(GL_CULL_FACE);
     }
     gBuffer_->BindForLightPass();
     glEnable(GL_DEPTH_TEST);

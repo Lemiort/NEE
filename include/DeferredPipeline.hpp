@@ -12,6 +12,7 @@
 #include "PostProcess.hpp"
 #include "RenderStatistics.hpp"
 #include "SceneView.hpp"
+#include "ScreenSpaceReflections.hpp"
 #include "Shader.hpp"
 #include "ShadowPass.hpp"
 
@@ -34,6 +35,11 @@ struct DeferredPipelineResources {
     // shaders/fullscreen.vsh with shaders/shadowDebug.fsh: the shadow debug
     // view's cascade-coloured scene pass. Null leaves the view out.
     std::shared_ptr<Shader> shadowDebugShader{};
+    // shaders/fullscreen.vsh with shaders/DSScreenSpaceReflections.fsh for
+    // the march and shaders/DSAddToLight.fsh for the fold: the screen-space
+    // reflections; the pass needs both.
+    std::shared_ptr<Shader> ssrMarchShader{};
+    std::shared_ptr<Shader> ssrFoldShader{};
 };
 
 class DeferredPipeline {
@@ -45,6 +51,14 @@ public:
     // every cascade its own colour, shadows black - on the default
     // framebuffer.
     void RenderShadowDebug(const SceneView& scene);
+    void SetScreenSpaceReflections(
+        const ScreenSpaceReflectionSettings& settings) {
+        ssrSettings_ = settings;
+    }
+    [[nodiscard]] const ScreenSpaceReflectionSettings&
+    GetScreenSpaceReflections() const noexcept {
+        return ssrSettings_;
+    }
     // What the last frame's geometry pass drew and culled.
     [[nodiscard]] const RenderStatistics& GetStatistics() const noexcept {
         return statistics_;
@@ -87,6 +101,8 @@ private:
     RenderStatistics statistics_;
     VertexArray fullscreenVertexArray_;
     std::shared_ptr<Shader> shadowDebugShader_;
+    std::unique_ptr<ScreenSpaceReflections> ssrPass_;
+    ScreenSpaceReflectionSettings ssrSettings_;
 };
 
 #endif  // DEFERRED_PIPELINE_HPP_INCLUDED

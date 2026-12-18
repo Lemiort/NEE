@@ -1,0 +1,104 @@
+#ifndef SCREEN_SPACE_REFLECTIONS_HPP_INCLUDED
+#define SCREEN_SPACE_REFLECTIONS_HPP_INCLUDED
+
+#include <glad/gl.h>
+
+#include <glm/ext/matrix_float4x4.hpp>
+#include <glm/ext/vector_float2.hpp>
+#include <glm/ext/vector_float3.hpp>
+#include <gsl-lite/gsl-lite.hpp>
+#include <memory>
+#include <optional>
+
+#include "Camera.hpp"
+#include "GBuffer.hpp"
+#include "Shader.hpp"
+#include "Sky.hpp"
+#include "VertexArray.hpp"
+
+// Screen-space reflections over the deferred G-buffer (see
+// docs/screen-space-reflections-plan.md): a world-space march along the
+// reflection ray takes the light target's own colour at the hit pixel, or
+// the analytic sky where the march leaves the screen. The result lands in a
+// scratch target the pass owns and folds into the light target with one
+// additive blend, so the march never samples a bound draw buffer.
+struct ScreenSpaceReflectionSettings {
+    bool enabled{false};
+    int maxSteps{48};
+    float maxDistance{10.0F};
+    // Full reflection weight at or below roughnessStart, none at or above
+    // roughnessEnd, faded between.
+    float roughnessStart{0.45F};
+    float roughnessEnd{0.75F};
+    // The march starts this far in front of a surface, and the depth
+    // compare gives it the same slack, widened for the point's distance.
+    float thickness{0.1F};
+    float stepScale{1.0F};
+};
+
+// The pure maths of the march, kept in step with
+// shaders/DSScreenSpaceReflections.fsh by hand.
+
+[[nodiscard]] glm::vec3 ReflectionDirection(const glm::vec3& toViewer,
+                                            const glm::vec3& normal);
+
+// nullopt when the point is behind the camera.
+[[nodiscard]] std::optional<glm::vec2> ReprojectToScreen(
+    const glm::mat4& viewProjection, const glm::vec3& position);
+
+[[nodiscard]] float ScreenPixelFootprint(float fovDegrees,
+                                         GLsizei viewportHeight);
+
+[[nodiscard]] float RoughnessWeight(float roughness, float roughnessStart,
+                                    float roughnessEnd);
+
+[[nodiscard]] float DistanceFade(float distance, float maxDistance,
+                                 float fadeStart, float fadeEnd);
+
+[[nodiscard]] float ScreenEdgeFade(const glm::vec2& uv,
+                                   float screenFadeStart);
+
+[[nodiscard]] glm::vec3 ReflectionF0(const glm::vec3& baseColor,
+                                     float metallic);
+
+class ScreenSpaceReflections {
+public:
+    ScreenSpaceReflections(
+        gsl_lite::not_null<std::shared_ptr<Shader>> marchShader,
+        gsl_lite::not_null<std::shared_ptr<Shader>> foldShader);
+    ~ScreenSpaceReflections();
+    ScreenSpaceReflections(const ScreenSpaceReflections&) = delete;
+    ScreenSpaceReflections& operator=(const ScreenSpaceReflections&) = delete;
+    ScreenSpaceReflections(ScreenSpaceReflections&&) = delete;
+    ScreenSpaceReflections& operator=(ScreenSpaceReflections&&) = delete;
+
+    // The sky the march falls back to; the same settings PostProcess draws
+    // with, so the reflection and the sky agree.
+    void SetSky(const SkySettings& sky);
+    [[nodiscard]] const SkySettings& GetSky() const noexcept {
+        return sky_;
+    }
+
+    // The G-buffer must hold the frame that was just rendered. Runs after
+    // the last light pass and before DrawSky; does nothing while disabled.
+    void Render(GBuffer& gBuffer, const Camera& camera, GLsizei width,
+                GLsizei height,
+                const ScreenSpaceReflectionSettings& settings);
+
+private:
+    void Resize(GLsizei width, GLsizei height);
+    void Release();
+    void UploadSkyUniforms(Shader& shader) const;
+
+    gsl_lite::not_null<std::shared_ptr<Shader>> marchShader_;
+    gsl_lite::not_null<std::shared_ptr<Shader>> foldShader_;
+    GLuint scratchFbo_{};
+    GLuint scratchTexture_{};
+    GLuint foldFbo_{};
+    GLsizei width_{};
+    GLsizei height_{};
+    SkySettings sky_{};
+    VertexArray vertexArray_;
+};
+
+#endif  // SCREEN_SPACE_REFLECTIONS_HPP_INCLUDED

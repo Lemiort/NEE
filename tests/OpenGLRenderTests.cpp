@@ -41,6 +41,7 @@
 #include "PhotometricUnits.hpp"
 #include "PostProcess.hpp"
 #include "RandomTexture.hpp"
+#include "ScreenSpaceReflections.hpp"
 #include "Screenshot.hpp"
 #include "Shader.hpp"
 #include "ShadowMapFBO.hpp"
@@ -707,7 +708,7 @@ struct Pipelines {
     std::unique_ptr<ForwardPipeline> forward;
 };
 
-Pipelines MakePipelines() {
+Pipelines MakePipelines(bool withScreenSpaceReflections = false) {
     const auto shader = [](const char* vertex, const char* fragment) {
         return LoadShader(std::string("shaders/") + vertex,
                           fragment[0] == '\0'
@@ -727,6 +728,12 @@ Pipelines MakePipelines() {
     const auto directional =
         shader("DSDirectionalLight.vsh", "DSDirectionalLight.fsh");
     const auto shadowDebug = shader("fullscreen.vsh", "shadowDebug.fsh");
+    std::shared_ptr<Shader> ssrMarch;
+    std::shared_ptr<Shader> ssrFold;
+    if (withScreenSpaceReflections) {
+        ssrMarch = shader("fullscreen.vsh", "DSScreenSpaceReflections.fsh");
+        ssrFold = shader("fullscreen.vsh", "DSAddToLight.fsh");
+    }
     pipelines.postProcess = std::make_shared<PostProcess>(PostProcessResources{
         .toneMapShader =
             gsl_lite::not_null{shader("tonemap.vsh", "tonemap.fsh")},
@@ -750,7 +757,9 @@ Pipelines MakePipelines() {
             .pointLightMaterial = material(point),
             .spotLightMaterial = material(spot),
             .directionalLightMaterial = material(directional),
-            .shadowDebugShader = shadowDebug});
+            .shadowDebugShader = shadowDebug,
+            .ssrMarchShader = ssrMarch,
+            .ssrFoldShader = ssrFold});
     pipelines.forward = std::make_unique<ForwardPipeline>(
         gsl_lite::not_null{pipelines.meshShader});
     return pipelines;
@@ -1287,6 +1296,143 @@ TEST_F(OpenGLRender, AtmosphereDrawsWhatSkyRadianceComputes) {
         EXPECT_NEAR(Linear8(pixel[1]), expected.g, 3.0F);
         EXPECT_NEAR(Linear8(pixel[2]), expected.b, 3.0F);
     }
+}
+
+TEST_F(OpenGLRender, SkyRadianceChunkComputesWhatSkyRadianceComputes) {
+    // shaders/skyRadiance.glsl must agree with its C++ twin, which the CPU
+    // tests check against physics: render the chunk's radiance for a spread
+    // of directions into a float target and compare each value. Stars,
+    // clouds and the discs stay out of the chunk's entry function, so the
+    // settings below leave the stars and the clouds off.
+    constexpr auto kFragment = R"(#version 460 core
+#include "skyRadiance.glsl"
+uniform vec3 rayDirection;
+out vec4 fColor;
+void main()
+{
+    vec3 seen;
+    bool belowHorizon;
+    fColor = vec4(SkyRadiance(normalize(rayDirection), seen, belowHorizon),
+                  1.0);
+})";
+    auto shader = std::make_shared<Shader>();
+    shader->AddShader(ReadShaderSource(Asset("shaders/fullscreen.vsh")),
+                      ShaderType::Vertex);
+    shader->AddShader(ExpandShaderIncludes(kFragment, Asset("shaders")),
+                      ShaderType::Fragment);
+    shader->Link();
+
+    // A single float texel holds one direction's radiance at full precision.
+    GLuint framebuffer = 0;
+    glCreateFramebuffers(1, &framebuffer);
+    GLuint texture = 0;
+    glCreateTextures(GL_TEXTURE_2D, 1, &texture);
+    glTextureStorage2D(texture, 1, GL_RGBA32F, 1, 1);
+    glNamedFramebufferTexture(framebuffer, GL_COLOR_ATTACHMENT0, texture, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    ASSERT_EQ(glCheckFramebufferStatus(GL_FRAMEBUFFER),
+              GL_FRAMEBUFFER_COMPLETE);
+    glViewport(0, 0, 1, 1);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    VertexArray vao;
+    vao.Bind();
+
+    // The chunk's uniforms, sent as PostProcess::DrawSky sends them.
+    const auto setSky = [&shader](const SkySettings& sky) {
+        const auto location = [&shader](const char* name) {
+            return shader->GetUniformLocation(name);
+        };
+        const auto vector = [&location](const char* name, const glm::vec3& v) {
+            glUniform3fv(location(name), 1, glm::value_ptr(v));
+        };
+        const auto number = [&location](const char* name, float value) {
+            glUniform1f(location(name), value);
+        };
+        const auto cosRadius = [](float degrees) {
+            return glm::cos(glm::radians(degrees));
+        };
+        glUniform1i(location("model"),
+                    sky.model == SkyModel::Atmosphere ? 1 : 0);
+        vector("zenithColor", sky.zenith);
+        vector("horizonColor", sky.horizon);
+        vector("groundColor", sky.ground);
+        vector("glowColor", sky.glowColor);
+        number("glowExponent", sky.glowExponent);
+        vector("sunDirection", sky.sun.direction);
+        vector("sunColor", sky.sun.color * sky.sun.illuminance.Get());
+        number("sunCosRadius", cosRadius(sky.sun.radiusDegrees));
+        vector("moonDirection", sky.moon.direction);
+        vector("moonColor", sky.moon.color * sky.moon.illuminance.Get());
+        number("moonCosRadius", cosRadius(sky.moon.radiusDegrees));
+        const SkyAtmosphere& air = sky.atmosphere;
+        number("planetRadius", air.planetRadiusKm);
+        number("atmosphereRadius", air.planetRadiusKm + air.thicknessKm);
+        number("viewerAltitude", air.viewerAltitudeKm);
+        vector("rayleighScattering", air.rayleighScattering);
+        number("rayleighScaleHeight", air.rayleighScaleHeightKm);
+        number("mieScattering", air.mieScattering);
+        number("mieExtinction", air.mieExtinction);
+        number("mieScaleHeight", air.mieScaleHeightKm);
+        number("mieAnisotropy", air.mieAnisotropy);
+        vector("ozoneAbsorption", air.ozoneAbsorption);
+        number("ozoneAltitude", air.ozoneAltitudeKm);
+        number("ozoneHalfWidth", air.ozoneHalfWidthKm);
+        vector("horizonGlow", sky.horizonGlow);
+        number("horizonGlowHeight", sky.horizonGlowHeight);
+    };
+
+    shader->Use();
+
+    // Up, along the horizon, toward and away from the sun, down through the
+    // ground, and slanted.
+    const std::array<glm::vec3, 7> directions{
+        glm::vec3(0.0F, 1.0F, 0.0F),
+        glm::vec3(1.0F, 0.0F, 0.0F),
+        glm::vec3(0.3F, 0.03F, -1.0F),
+        glm::vec3(-0.3F, 0.5F, 1.0F),
+        glm::vec3(0.3F, -0.2F, -1.0F),
+        glm::vec3(0.0F, -1.0F, 0.0F),
+        glm::vec3(-0.6F, 0.4F, 0.5F),
+    };
+
+    SkySettings sky{.enabled = true, .model = SkyModel::Atmosphere};
+    sky.ground = {0.05F, 0.05F, 0.05F};
+    sky.sun = {.direction = {0.3F, 0.03F, -1.0F}, .illuminance = 4.0_lx};
+    sky.moon = {.direction = {-0.5F, 0.4F, 0.7F}, .illuminance = 0.2_lx};
+    sky.horizonGlow = {0.02F, 0.01F, 0.005F};
+    for (const auto model : {SkyModel::Atmosphere, SkyModel::Gradient}) {
+        SCOPED_TRACE(model == SkyModel::Atmosphere ? "atmosphere"
+                                                   : "gradient");
+        sky.model = model;
+        if (model == SkyModel::Gradient)
+            sky.glowColor = {0.3F, 0.15F, 0.05F};
+        setSky(sky);
+        for (const auto& ray : directions) {
+            SCOPED_TRACE(testing::Message() << ray.x << ", " << ray.y << ", "
+                                            << ray.z);
+            glUniform3fv(shader->GetUniformLocation("rayDirection"), 1,
+                         glm::value_ptr(ray));
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            std::array<float, 4> rgba{};
+            glReadPixels(0, 0, 1, 1, GL_RGBA, GL_FLOAT, rgba.data());
+            const glm::vec3 expected = SkyRadiance(sky, ray);
+            for (int c = 0; c < 3; ++c) {
+                // GPU and CPU run the same arithmetic in a different order,
+                // with different exp, pow and sqrt and with FMA contraction:
+                // a thousandth of the value, plus a floor of a ten-thousandth
+                // of a nit for the dark directions, stays far below what an
+                // 8-bit target can show.
+                EXPECT_NEAR(rgba[c], expected[c],
+                            1e-4F + 1e-3F * std::max(0.0F, expected[c]));
+            }
+        }
+    }
+    glDeleteFramebuffers(1, &framebuffer);
+    glDeleteTextures(1, &texture);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
 }
 
 TEST_F(OpenGLRender, PbrShaderComputesWhatPbrReflectanceComputes) {
@@ -3014,4 +3160,361 @@ TEST_F(OpenGLRender, ImGuiOverlayDrawsOnTopAndRestoresState) {
     glGetIntegerv(GL_CURRENT_PROGRAM, &programAfter);
     EXPECT_EQ(programAfter, programBefore);
     EXPECT_FALSE(overlay.WantsKeyboard());
+}
+
+namespace {
+// The deferred geometry pass driven by hand, as DeferredPipeline::Render
+// does before its light passes: the G-buffer filled from the queue and the
+// emissive blitted into the light accumulation target. No lights and no
+// post-processing, so the light target holds the emissive alone until the
+// reflections pass folds onto it.
+void FillGBufferForReflections(GBuffer& gBuffer, Shader& geometryShader,
+                               const Camera& camera, RenderQueue& queue) {
+    gBuffer.BindForGeomPass();
+    glEnable(GL_FRAMEBUFFER_SRGB);
+    glDepthMask(GL_TRUE);
+    glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    const glm::mat4 viewProjection = camera.GetViewProjectionMatrix();
+    geometryShader.Use();
+    glUniformMatrix4fv(geometryShader.GetUniformLocation("gVC"), 1, GL_FALSE,
+                       glm::value_ptr(viewProjection));
+    glUniform3fv(geometryShader.GetUniformLocation("cameraPosition"), 1,
+                 glm::value_ptr(camera.GetPos()));
+    // The geometry shader pre-exposes the emissive term by the camera.
+    glUniform1f(geometryShader.GetUniformLocation("exposureScale"),
+                std::pow(2.0F, -camera.GetExposure().ev100));
+    MeshInstanceRenderer renderer;
+    renderer.Render(queue.GetOpaqueMeshes(),
+                    MeshShaderBindings::FromShader(geometryShader),
+                    Frustum::FromViewProjection(viewProjection),
+                    &geometryShader);
+    glDisable(GL_FRAMEBUFFER_SRGB);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_DEPTH_TEST);
+    gBuffer.CopyEmissiveToLight();
+}
+
+// The camera ray through pixel (x, y) of the test window, in view space:
+// the camera sits at the origin looking down -Z with a square viewport.
+glm::vec3 CameraRay(int x, int y) {
+    const float tangent = glm::tan(glm::radians(30.0F));
+    const float ndcX = ((x + 0.5F) / kSize) * 2.0F - 1.0F;
+    const float ndcY = ((y + 0.5F) / kSize) * 2.0F - 1.0F;
+    return glm::vec3(ndcX * tangent, ndcY * tangent, -1.0F);
+}
+}  // namespace
+
+TEST_F(OpenGLRender, MirrorFloorReflectsPanelIntoTheLightTarget) {
+    // A mirror-smooth metallic floor under an emissive panel: the pixel
+    // whose reflection ray meets the panel takes the panel's colour,
+    // pre-exposed, folded into the light target. The same pixel before the
+    // pass shows nothing — the floor gives no light of its own — and the
+    // panel's hue, not the floor's black, is what lands there.
+    GBuffer gBuffer(kSize, kSize);
+    auto geometryShader = LoadShader("shaders/DSGeometryPass.vsh",
+                                     "shaders/DSGeometryPass.fsh");
+    auto marchShader = LoadShader("shaders/fullscreen.vsh",
+                                  "shaders/DSScreenSpaceReflections.fsh");
+    auto foldShader = LoadShader("shaders/fullscreen.vsh",
+                                 "shaders/DSAddToLight.fsh");
+
+    // A full-metal white floor with a flat normal map: its F0 is the base
+    // colour, white, so the Fresnel reflectance is 1 at any angle and the
+    // stored normal is exact.
+    const auto floorMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{geometryShader});
+    floorMaterial->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    floorMaterial->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    floorMaterial->SetOcclusionTexture(SolidTexture({255, 255, 255, 255}));
+    floorMaterial->SetMetallic(1.0F);
+    floorMaterial->SetRoughness(0.2F);  // below the band's start: full weight
+    Mesh floorMesh(gsl_lite::not_null{floorMaterial},
+                   Asset("models/cube2x2x2.obj").string());
+
+    const auto panelMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{geometryShader});
+    panelMaterial->SetEmissiveTexture(SolidTexture({255, 255, 255, 255}));
+    panelMaterial->SetEmissiveColor({0.25F, 0.5F, 1.0F});
+    Mesh panelMesh(gsl_lite::not_null{panelMaterial},
+                   Asset("models/cube2x2x2.obj").string());
+
+    RenderQueue queue;
+    // The floor's top face sits at y = -1 (the 2x2x2 cube scaled 4 at
+    // y = -5); the panel hangs at z = -4, its front face at z = -3.9.
+    queue.SubmitOpaqueMesh(
+        floorMesh,
+        Transform{.position = {0.0F, -5.0F, -4.0F}, .scale = glm::vec3(4.0F)},
+        floorMaterial);
+    queue.SubmitOpaqueMesh(
+        panelMesh,
+        Transform{.position = {0.0F, 0.8F, -4.0F},
+                  .scale = glm::vec3(1.0F, 0.8F, 0.1F)},
+        panelMaterial);
+
+    Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    // An EV100 of 1 halves the light: the test fails if the pass forgets
+    // the camera's pre-exposure.
+    camera.SetExposure(Exposure(1.0F));
+
+    FillGBufferForReflections(gBuffer, *geometryShader, camera, queue);
+    // The pixel whose reflection ray meets the panel: the camera ray
+    // through it meets the floor (y = -1) at z ≈ -1.83, and reflecting
+    // about the floor's up normal sends it to the panel's front face.
+    const std::size_t pixel = (static_cast<std::size_t>(3) * kSize + 64) * 4;
+    const auto before =
+        ReadFloatTexture(gBuffer.GetLightTexture(), kSize, kSize);
+    EXPECT_NEAR(before[pixel], 0.0F, 1e-3F);
+
+    ScreenSpaceReflections ssr(gsl_lite::not_null{marchShader},
+                               gsl_lite::not_null{foldShader});
+    ScreenSpaceReflectionSettings settings{.enabled = true,
+                                           .stepScale = 4.0F};
+    ssr.Render(gBuffer, camera, kSize, kSize, settings);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+
+    const auto after =
+        ReadFloatTexture(gBuffer.GetLightTexture(), kSize, kSize);
+    // The panel's colour, pre-exposed: the reflectance is 1 and the hit is
+    // near, central and unoccluded, so every fade carries full weight.
+    EXPECT_NEAR(after[pixel], 0.125F, 0.02F);
+    EXPECT_NEAR(after[pixel + 1], 0.25F, 0.02F);
+    EXPECT_NEAR(after[pixel + 2], 0.5F, 0.02F);
+    EXPECT_GT(after[pixel + 2], 3.0F * after[pixel]);
+}
+
+TEST_F(OpenGLRender, RoughFloorReflectsNothing) {
+    // The same scene with the floor's roughness above the band's end: the
+    // roughness gate discards the march, so the pixel that the mirror floor
+    // fed with the panel's colour stays black. The panel pixel still shows
+    // the panel — the pass ran and folded nothing onto the light target.
+    GBuffer gBuffer(kSize, kSize);
+    auto geometryShader = LoadShader("shaders/DSGeometryPass.vsh",
+                                     "shaders/DSGeometryPass.fsh");
+    auto marchShader = LoadShader("shaders/fullscreen.vsh",
+                                  "shaders/DSScreenSpaceReflections.fsh");
+    auto foldShader = LoadShader("shaders/fullscreen.vsh",
+                                 "shaders/DSAddToLight.fsh");
+
+    const auto floorMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{geometryShader});
+    floorMaterial->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    floorMaterial->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    floorMaterial->SetOcclusionTexture(SolidTexture({255, 255, 255, 255}));
+    floorMaterial->SetMetallic(1.0F);
+    floorMaterial->SetRoughness(0.8F);  // above the band's end: no weight
+    Mesh floorMesh(gsl_lite::not_null{floorMaterial},
+                   Asset("models/cube2x2x2.obj").string());
+
+    const auto panelMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{geometryShader});
+    panelMaterial->SetEmissiveTexture(SolidTexture({255, 255, 255, 255}));
+    panelMaterial->SetEmissiveColor({0.25F, 0.5F, 1.0F});
+    Mesh panelMesh(gsl_lite::not_null{panelMaterial},
+                   Asset("models/cube2x2x2.obj").string());
+
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        floorMesh,
+        Transform{.position = {0.0F, -5.0F, -4.0F}, .scale = glm::vec3(4.0F)},
+        floorMaterial);
+    queue.SubmitOpaqueMesh(
+        panelMesh,
+        Transform{.position = {0.0F, 0.8F, -4.0F},
+                  .scale = glm::vec3(1.0F, 0.8F, 0.1F)},
+        panelMaterial);
+
+    Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    camera.SetExposure(Exposure(1.0F));
+
+    FillGBufferForReflections(gBuffer, *geometryShader, camera, queue);
+
+    ScreenSpaceReflections ssr(gsl_lite::not_null{marchShader},
+                               gsl_lite::not_null{foldShader});
+    ScreenSpaceReflectionSettings settings{.enabled = true,
+                                           .stepScale = 4.0F};
+    ssr.Render(gBuffer, camera, kSize, kSize, settings);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+
+    const auto texels =
+        ReadFloatTexture(gBuffer.GetLightTexture(), kSize, kSize);
+    const std::size_t floorPixel =
+        (static_cast<std::size_t>(3) * kSize + 64) * 4;
+    // The mirror floor fed this pixel with the panel's colour; the rough
+    // one must leave it at the floor's own emissive, black.
+    EXPECT_NEAR(texels[floorPixel], 0.0F, 1e-3F);
+    EXPECT_NEAR(texels[floorPixel + 1], 0.0F, 1e-3F);
+    EXPECT_NEAR(texels[floorPixel + 2], 0.0F, 1e-3F);
+    // The panel's own pixel keeps its pre-exposed colour: the pass ran.
+    const std::size_t panelPixel = (static_cast<std::size_t>(80) * kSize + 64) * 4;
+    EXPECT_NEAR(texels[panelPixel], 0.125F, 0.02F);
+    EXPECT_NEAR(texels[panelPixel + 1], 0.25F, 0.02F);
+    EXPECT_NEAR(texels[panelPixel + 2], 0.5F, 0.02F);
+}
+
+TEST_F(OpenGLRender, MissedMarchFallsBackToTheSky) {
+    // A floor alone, smooth enough to reflect: where the march finds
+    // nothing it takes the sky, and the reflection is the CPU twin's
+    // colour — the gradient's, pre-exposed by the camera — times the
+    // surface's reflectance, which the full-metal white floor makes 1.
+    GBuffer gBuffer(kSize, kSize);
+    auto geometryShader = LoadShader("shaders/DSGeometryPass.vsh",
+                                     "shaders/DSGeometryPass.fsh");
+    auto marchShader = LoadShader("shaders/fullscreen.vsh",
+                                  "shaders/DSScreenSpaceReflections.fsh");
+    auto foldShader = LoadShader("shaders/fullscreen.vsh",
+                                 "shaders/DSAddToLight.fsh");
+
+    const auto floorMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{geometryShader});
+    floorMaterial->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    floorMaterial->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    floorMaterial->SetOcclusionTexture(SolidTexture({255, 255, 255, 255}));
+    floorMaterial->SetMetallic(1.0F);
+    floorMaterial->SetRoughness(0.2F);
+    Mesh floorMesh(gsl_lite::not_null{floorMaterial},
+                   Asset("models/cube2x2x2.obj").string());
+
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        floorMesh,
+        Transform{.position = {0.0F, -5.0F, -4.0F}, .scale = glm::vec3(4.0F)},
+        floorMaterial);
+
+    Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    camera.SetExposure(Exposure(1.0F));
+
+    FillGBufferForReflections(gBuffer, *geometryShader, camera, queue);
+
+    // A gradient sky with the colours far enough apart that a wrong model
+    // or a missing pre-exposure cannot pass.
+    SkySettings sky{.enabled = true};
+    sky.zenith = {0.1F, 0.3F, 0.9F};
+    sky.horizon = {0.9F, 0.6F, 0.2F};
+    sky.ground = {0.05F, 0.05F, 0.05F};
+
+    ScreenSpaceReflections ssr(gsl_lite::not_null{marchShader},
+                               gsl_lite::not_null{foldShader});
+    ssr.SetSky(sky);
+    ScreenSpaceReflectionSettings settings{.enabled = true,
+                                           .stepScale = 4.0F};
+    ssr.Render(gBuffer, camera, kSize, kSize, settings);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+
+    // The pixel whose reflection ray flies off over the floor's far end:
+    // the camera ray through it meets the floor (y = -1) at z ≈ -4.03,
+    // well inside the floor, and the reflected ray leaves the screen's
+    // geometry behind and runs out of march steps.
+    const glm::vec3 ray = CameraRay(64, 36);
+    const glm::vec3 surface = ray * (-1.0F / ray.y);
+    const glm::vec3 direction =
+        ReflectionDirection(-surface, glm::vec3(0.0F, 1.0F, 0.0F));
+    const glm::vec3 expected = SkyRadiance(sky, direction) * 0.5F;
+
+    const std::size_t pixel = (static_cast<std::size_t>(36) * kSize + 64) * 4;
+    const auto texels =
+        ReadFloatTexture(gBuffer.GetLightTexture(), kSize, kSize);
+    for (int c = 0; c < 3; ++c) {
+        // The half-float scratch and the additive fold round the value
+        // twice; a thousandth of the value plus a hundredth of a nit
+        // covers that and the CPU/GPU sky difference the sky-chunk test
+        // measures, and stays far below what a wrong branch or a missing
+        // pre-exposure would be off by.
+        EXPECT_NEAR(texels[pixel + c], expected[c],
+                    0.01F + 0.01F * expected[c]);
+    }
+    EXPECT_GT(texels[pixel], 0.05F);
+}
+
+TEST_F(OpenGLRender, DeferredPipelineFoldsScreenSpaceReflectionsOnlyWhenWired) {
+    // The wiring's three faces, one scene: a mirror-smooth metallic floor
+    // under an emissive panel, driven through the whole deferred pipeline.
+    // The floor's pixel whose reflection ray meets the panel takes the
+    // panel's pre-exposed colour once the pipeline both holds the pass's
+    // shaders and is given enabled settings; it stays the floor's own
+    // black when either is missing, and the frame is untouched when the
+    // settings disable the pass.
+    Pipelines bare = MakePipelines();
+    const auto floorMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{bare.meshShader});
+    // A full-metal white floor with a flat normal map: its F0 is the base
+    // colour, white, so the Fresnel reflectance is 1 at any angle and the
+    // stored normal is exact.
+    floorMaterial->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    floorMaterial->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    floorMaterial->SetOcclusionTexture(SolidTexture({255, 255, 255, 255}));
+    floorMaterial->SetMetallic(1.0F);
+    floorMaterial->SetRoughness(0.2F);  // below the band's start: full weight
+    Mesh floorMesh(gsl_lite::not_null{floorMaterial},
+                   Asset("models/cube2x2x2.obj").string());
+
+    const auto panelMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{bare.meshShader});
+    panelMaterial->SetEmissiveTexture(SolidTexture({255, 255, 255, 255}));
+    panelMaterial->SetEmissiveColor({0.25F, 0.5F, 1.0F});
+    Mesh panelMesh(gsl_lite::not_null{panelMaterial},
+                   Asset("models/cube2x2x2.obj").string());
+
+    RenderQueue queue;
+    // The floor's top face sits at y = -1 (the 2x2x2 cube scaled 4 at
+    // y = -5); the panel hangs at z = -4, its front face at z = -3.9.
+    queue.SubmitOpaqueMesh(
+        floorMesh,
+        Transform{.position = {0.0F, -5.0F, -4.0F}, .scale = glm::vec3(4.0F)},
+        floorMaterial);
+    queue.SubmitOpaqueMesh(
+        panelMesh,
+        Transform{.position = {0.0F, 0.8F, -4.0F},
+                  .scale = glm::vec3(1.0F, 0.8F, 0.1F)},
+        panelMaterial);
+
+    Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    // An EV100 of 1 halves the light: the emissive and the fold both
+    // pre-expose by the camera, and the expected colour below carries it.
+    camera.SetExposure(Exposure(1.0F));
+    const SceneView view{.camera = camera, .queue = queue};
+    // The pixel whose reflection ray meets the panel: the camera ray
+    // through it meets the floor (y = -1) at z ≈ -1.83, and reflecting
+    // about the floor's up normal sends it to the panel's front face.
+    const std::size_t floorPixel =
+        (static_cast<std::size_t>(3) * kSize + 64) * 4;
+    const auto render = [&](Pipelines& pipelines) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+        glClear(GL_COLOR_BUFFER_BIT);
+        pipelines.deferred->Render(view, *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize,
+                                kSize);
+    };
+
+    // The settings ask for reflections, but the pipeline was built without
+    // either shader: there is no pass to fold, and the floor's pixel keeps
+    // its own black.
+    bare.deferred->SetScreenSpaceReflections(
+        ScreenSpaceReflectionSettings{.enabled = true, .stepScale = 4.0F});
+    const auto unwired = render(bare);
+    EXPECT_NEAR(unwired[floorPixel], 0.0F, 1e-3F);
+
+    // The shaders are there but the settings disable the pass: the frame
+    // is the one without any reflections, texel for texel.
+    Pipelines muted = MakePipelines(/*withScreenSpaceReflections=*/true);
+    muted.deferred->SetScreenSpaceReflections(
+        ScreenSpaceReflectionSettings{.enabled = false});
+    EXPECT_EQ(render(muted), unwired);
+
+    // Both wired: the pixel takes the panel's colour, pre-exposed — the
+    // reflectance is 1 and the hit is near, central and unoccluded, so
+    // every fade carries full weight.
+    Pipelines wired = MakePipelines(/*withScreenSpaceReflections=*/true);
+    wired.deferred->SetScreenSpaceReflections(
+        ScreenSpaceReflectionSettings{.enabled = true, .stepScale = 4.0F});
+    const auto folded = render(wired);
+    EXPECT_NEAR(folded[floorPixel], 0.125F, 0.02F);
+    EXPECT_NEAR(folded[floorPixel + 1], 0.25F, 0.02F);
+    EXPECT_NEAR(folded[floorPixel + 2], 0.5F, 0.02F);
+    EXPECT_GT(folded[floorPixel + 2], 3.0F * folded[floorPixel]);
 }

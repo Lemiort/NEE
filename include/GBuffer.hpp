@@ -48,6 +48,9 @@ public:
 
     GLuint GetTexture(unsigned num);
 
+    [[nodiscard]] GLsizei GetWidth() const { return m_width; }
+    [[nodiscard]] GLsizei GetHeight() const { return m_height; }
+
     [[nodiscard]] GLuint GetDepthTexture() const;
     // The light accumulation target, in half floats so light can pass 1.
     [[nodiscard]] GLuint GetLightTexture() const;
