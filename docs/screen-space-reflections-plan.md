@@ -36,14 +36,14 @@ rains) roughness-dropped streets are the showcase.
 - `PostProcess::GetSky()` (`include/PostProcess.hpp:63`) returns the current
   `SkySettings`, so a reflection pass can read the same sky the sky pass
   draws from.
-- Mechapunk (downstream app, separate repo) is already staged for this:
+- Mechapunk (downstream app, separate repository) is already staged for this:
   `MaterialPalette::SetWetness` drives a `wetness` uniform, and
-  `assets/shaders/Textured.fsh:75-81` darkens sky-facing surfaces as it rains
-  and drops their roughness toward 0.2 (`roughness = mix(roughness,
-  min(roughness, 0.2), wet)`), written straight into the G-buffer's
-  metallic/roughness target. Weather's rain (0-100) feeds it. The glass panes
-  are opaque from outside with window textures; rain particles draw in the
-  transparent pass.
+  `assets/shaders/Textured.fsh:75-81` darkens sky-facing surfaces as it
+  rains and drops their roughness toward 0.2
+  (`roughness = mix(roughness, min(roughness, 0.2), wet)`), written
+  straight into the G-buffer's metallic/roughness target. Weather's rain
+  (0-100) feeds it. The glass panes are opaque from outside with window
+  textures; rain particles draw in the transparent pass.
 - Tests: GoogleTest with `nee_add_test`; GL tests render to off-screen
   targets and compare channels against C++ references (the pattern of
   `PbrShaderComputesWhatPbrReflectanceComputes`).
@@ -153,10 +153,10 @@ rains) roughness-dropped streets are the showcase.
       visible shimmer or a frame-time problem in Mechapunk, or off-screen
       reflections becoming a requirement.
 
-Downstream, in Mechapunk (separate repo, not a subtask here): give the glass
-pieces low roughness so they enter the gate, keep the rain-driven roughness
-drop that already feeds the G-buffer (wet streets reflect with no material
-work), and optionally perturb normals with a small ripple scaled by
+Downstream, in Mechapunk (separate repository, not a subtask here): give the
+glass pieces low roughness so they enter the gate, keep the rain-driven
+roughness drop that already feeds the G-buffer (wet streets reflect with no
+material work), and optionally perturb normals with a small ripple scaled by
 `wetness` while it rains, so the mirror reads as water. The submodule pointer
 bumps with the engine merge.
 
