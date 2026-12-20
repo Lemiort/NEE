@@ -165,7 +165,7 @@ PR 1:
       tolerance and distance, its constancy under fixed f/n, monotonicity
       in the widen term) in the pattern of
       `tests/ScreenSpaceReflectionsTests.cpp`.
-- [ ] **2. Depth-aware stepping** — gap-derived step cap with a floor; CPU
+- [x] **2. Depth-aware stepping** — gap-derived step cap with a floor; CPU
       tests pin the step scaling; drop the item if the A/B shows nothing.
 - [ ] **3. Hit blur kernel** — fixed normalised kernel, radius maths,
       on-screen renormalisation; CPU tests pin the radius curve and weight
