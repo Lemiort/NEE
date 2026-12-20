@@ -4,9 +4,11 @@
 #include <glad/gl.h>
 
 #include <array>
+#include <cstdint>
 #include <glm/ext/matrix_float4x4.hpp>
 #include <glm/ext/vector_float2.hpp>
 #include <glm/ext/vector_float3.hpp>
+#include <glm/ext/vector_int2.hpp>
 #include <gsl-lite/gsl-lite.hpp>
 #include <memory>
 #include <optional>
@@ -49,6 +51,11 @@ struct ScreenSpaceReflectionSettings {
     float hitBlurScale{8.0F};
     float hitBlurDistanceStretch{1.0F};
     float hitBlurMaxRadius{3.0F};
+    // The temporal path: jitter, reprojection, reject and accumulate over
+    // the history targets. Off by default so existing single-frame
+    // consumers keep their behaviour; the tuning fields land with the
+    // settings subtask, until then the weights are named constants.
+    bool temporalEnabled{false};
 };
 
 // The pure maths of the march, kept in step with
@@ -137,6 +144,45 @@ inline constexpr std::array<float, 5> kHitBlurKernelWeights = {
 [[nodiscard]] bool HistoryIsValid(bool previousHistoryValid, bool sizeMatches,
                                   bool enabledEdge, bool explicitlyInvalidated);
 
+// The jitter: a sub-pixel offset in pixels, hashed from the pixel's
+// screen coordinates mixed with the frame counter, so each frame samples
+// a slightly different ray at the same pixel and the accumulation
+// averages the march's stepping noise. Each component lands within half a
+// pixel — the shader applies the offset through the pixel footprint to
+// the reflection direction, so the direction moves by at most half a
+// pixel's worth of angle per frame. The shader's jitterOffset and its
+// Hash are the twins.
+[[nodiscard]] glm::vec2 JitterOffset(glm::ivec2 screenCoord,
+                                     std::uint32_t frameIndex);
+
+// The reject threshold's scale: the history depth must match the
+// surface's distance from the previous camera within this fraction of
+// that distance, so the tolerance grows where the reprojection error
+// does. The shader's kHistoryRejectScale is its twin.
+inline constexpr float kHistoryRejectScale = 0.05F;
+
+// The reject predicate: the surface that was visible at the history uv
+// lies elsewhere now — disocclusion or motion — when the distance from
+// the previous camera to the reflecting position runs past the stored
+// view depth by more than the threshold, and the pixel takes its own
+// colour. The shader's reject branch is its twin.
+[[nodiscard]] bool HistoryDepthConsistent(glm::vec3 previousCameraPosition,
+                                          glm::vec3 position,
+                                          float storedViewDepth);
+
+// The accumulation's blend weight: the fraction of the history a kept
+// pixel keeps, the plan's starting point to tune against Mechapunk's
+// motion. A rejected pixel takes zero and keeps its own colour. The
+// shader's kDefaultHistoryWeight is its twin.
+inline constexpr float kDefaultHistoryWeight = 0.75F;
+
+// The accumulation: mix(history, current, 1 - historyWeight), the twin
+// of the shader's temporal blend. At weight zero — a rejected pixel —
+// the pixel lands on the current frame's colour.
+[[nodiscard]] glm::vec3 BlendWithHistory(glm::vec3 history,
+                                         glm::vec3 current,
+                                         float historyWeight);
+
 class ScreenSpaceReflections {
 public:
     ScreenSpaceReflections(
@@ -187,6 +233,13 @@ private:
     bool historyValid_{false};
     bool historyInvalidated_{false};
     bool enabledLastFrame_{false};
+    // The frame state the temporal path reprojects through: the camera's
+    // position and view-projection, captured per rendered frame so the
+    // next frame's reprojection and reject see where the camera was, and
+    // the counter the jitter hash mixes in.
+    glm::vec3 previousCameraPosition_{};
+    glm::mat4 previousViewProjection_{};
+    std::uint32_t frameIndex_{0};
     SkySettings sky_{};
     VertexArray vertexArray_;
 };

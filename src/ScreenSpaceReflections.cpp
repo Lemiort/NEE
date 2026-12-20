@@ -18,6 +18,17 @@ float SmoothStep(float edge0, float edge1, float x) {
     const float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0F, 1.0F);
     return t * t * (3.0F - 2.0F * t);
 }
+
+// The 32-bit final mix the jitter hashes with: the twin of GLSL's Hash,
+// the same one particle_update.vsh seeds its randomness with.
+std::uint32_t JitterHash(std::uint32_t x) noexcept {
+    x ^= x >> 16;
+    x *= 0x7feb352dU;
+    x ^= x >> 15;
+    x *= 0x846ca68bU;
+    x ^= x >> 16;
+    return x;
+}
 }  // namespace
 
 glm::vec3 ReflectionDirection(const glm::vec3& toViewer,
@@ -112,6 +123,39 @@ bool HistoryIsValid(bool previousHistoryValid, bool sizeMatches,
     // invalidation on this frame.
     return previousHistoryValid && sizeMatches && !enabledEdge &&
            !explicitlyInvalidated;
+}
+
+glm::vec2 JitterOffset(glm::ivec2 screenCoord, std::uint32_t frameIndex) {
+    // The pixel's coordinates hash mixed with the frame counter, nested
+    // so the counter decorrelates the coordinates: each frame lands on a
+    // different sub-pixel offset, and the hash's two halves feed the two
+    // axes. Each component lands within half a pixel, so the reflected
+    // direction moves by at most half a pixel's worth of angle.
+    const std::uint32_t hash = JitterHash(
+        static_cast<std::uint32_t>(screenCoord.x) ^
+        JitterHash(static_cast<std::uint32_t>(screenCoord.y) ^ frameIndex));
+    const float u = static_cast<float>(hash & 0xFFFFU) / 65535.0F;
+    const float v = static_cast<float>(hash >> 16) / 65535.0F;
+    return {u - 0.5F, v - 0.5F};
+}
+
+bool HistoryDepthConsistent(glm::vec3 previousCameraPosition,
+                            glm::vec3 position, float storedViewDepth) {
+    // The surface's distance from the previous camera is the view depth
+    // the history stored for it; the compare runs against that, and the
+    // threshold grows with the distance so the tolerance tracks the
+    // reprojection error.
+    const float distance = glm::length(previousCameraPosition - position);
+    return std::abs(distance - storedViewDepth) <=
+           kHistoryRejectScale * distance;
+}
+
+glm::vec3 BlendWithHistory(glm::vec3 history, glm::vec3 current,
+                           float historyWeight) {
+    // The mix's twin: the history keeps its weight, the current frame
+    // takes the rest; at weight zero — a rejected pixel — the pixel
+    // lands on the current frame's colour.
+    return glm::mix(history, current, 1.0F - historyWeight);
 }
 
 ScreenSpaceReflections::ScreenSpaceReflections(
@@ -317,6 +361,15 @@ void ScreenSpaceReflections::Render(GBuffer& gBuffer,
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glDisable(GL_BLEND);
     glNamedFramebufferTexture(foldFbo_, GL_COLOR_ATTACHMENT0, 0, 0);
+
+    // The frame state for the next frame's reprojection: this frame's
+    // camera position and view-projection — the very ones the march was
+    // uploaded with — become the previous, and the counter advances so
+    // the jitter lands somewhere new. The disabled frames above never
+    // reach here, so they leave the state untouched.
+    previousCameraPosition_ = camera.GetPos();
+    previousViewProjection_ = viewProjection;
+    ++frameIndex_;
 }
 
 void ScreenSpaceReflections::InvalidateHistory() {

@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <cstdint>
+
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/ext/matrix_float4x4.hpp>
 #include <glm/ext/vector_float2.hpp>
@@ -335,6 +337,100 @@ TEST(ScreenSpaceReflectionMaths, ReflectionFMixesDielectricAndConductor) {
     EXPECT_NEAR(half.z, 0.12F, 1e-6F);
 }
 
+TEST(ScreenSpaceReflectionMaths, JitterStaysWithinHalfAPixel) {
+    // The bound the accumulation leans on: every component lands within
+    // half a pixel, so the reflected direction — the shader applies the
+    // offset through the pixel footprint — moves by at most half a
+    // pixel's worth of angle, whatever the pixel or the frame.
+    for (const int x : {0, 1, 191, 1023}) {
+        for (const int y : {0, 3, 64, 511}) {
+            for (const std::uint32_t frame : {0U, 1U, 47U, 100000U}) {
+                const glm::vec2 jitter = JitterOffset({x, y}, frame);
+                EXPECT_GE(jitter.x, -0.5F);
+                EXPECT_LE(jitter.x, 0.5F);
+                EXPECT_GE(jitter.y, -0.5F);
+                EXPECT_LE(jitter.y, 0.5F);
+            }
+        }
+    }
+}
+
+TEST(ScreenSpaceReflectionMaths, JitterDecorrelatesFramesAndPixels) {
+    // The same pixel on two frames, and neighbouring pixels on one
+    // frame, land on different offsets: the hash mixes the frame counter
+    // into the pixel, so consecutive frames sample different rays and
+    // neighbouring pixels do not share one offset.
+    const glm::vec2 atFrameZero = JitterOffset({128, 64}, 0);
+    EXPECT_NE(atFrameZero, JitterOffset({128, 64}, 1));
+    EXPECT_NE(atFrameZero, JitterOffset({129, 64}, 0));
+    EXPECT_NE(atFrameZero, JitterOffset({128, 65}, 0));
+    // Determinism: the same inputs land on the same offset — the jitter
+    // is a hash, not a random draw.
+    EXPECT_EQ(JitterOffset({128, 64}, 0), atFrameZero);
+    EXPECT_EQ(JitterOffset({128, 64}, 1), JitterOffset({128, 64}, 1));
+}
+
+TEST(ScreenSpaceReflectionMaths, RejectAcceptsMatchingDepth) {
+    // The steady state: a static surface five metres from the previous
+    // camera, the history storing exactly its distance — the reprojected
+    // pixel's depth matches and the history is kept. A disagreement
+    // within the threshold — the jitter's and the reprojection's slack —
+    // is kept too.
+    const glm::vec3 previousCamera{0.0F, 0.0F, 0.0F};
+    const glm::vec3 position{0.0F, 0.0F, -5.0F};
+    EXPECT_TRUE(HistoryDepthConsistent(previousCamera, position, 5.0F));
+    EXPECT_TRUE(HistoryDepthConsistent(previousCamera, position, 5.2F));
+}
+
+TEST(ScreenSpaceReflectionMaths, RejectRejectsDisplacement) {
+    // The surface that was visible at the history uv lies elsewhere now:
+    // it slid a metre further along the view, well past the threshold at
+    // five metres, and the pixel takes its own colour. Disocclusion
+    // reads the same way — the history stored a nearer surface's depth
+    // where the reflection now lands.
+    const glm::vec3 previousCamera{0.0F, 0.0F, 0.0F};
+    EXPECT_FALSE(HistoryDepthConsistent(previousCamera,
+                                        {0.0F, 0.0F, -6.0F}, 5.0F));
+    EXPECT_FALSE(HistoryDepthConsistent(previousCamera,
+                                        {0.0F, 0.0F, -2.0F}, 5.0F));
+}
+
+TEST(ScreenSpaceReflectionMaths, RejectThresholdScalesWithDistance) {
+    // The threshold is the scale's fraction of the distance: the same
+    // half-metre disagreement is noise a hundred metres out — inside
+    // the five-metre threshold — and a stale history a metre out.
+    const glm::vec3 previousCamera{0.0F, 0.0F, 0.0F};
+    EXPECT_TRUE(HistoryDepthConsistent(previousCamera,
+                                       {0.0F, 0.0F, -100.5F}, 100.0F));
+    EXPECT_FALSE(HistoryDepthConsistent(previousCamera,
+                                        {0.0F, 0.0F, -1.5F}, 1.0F));
+    EXPECT_FLOAT_EQ(kHistoryRejectScale, 0.05F);
+}
+
+TEST(ScreenSpaceReflectionMaths, BlendKeepsTheHistoryWeight) {
+    // The mix's twin: at the default weight the accumulated pixel keeps
+    // three quarters of the history and takes a quarter of the current
+    // frame. The constant is the plan's starting point, to tune against
+    // Mechapunk's motion.
+    EXPECT_FLOAT_EQ(kDefaultHistoryWeight, 0.75F);
+    const glm::vec3 blended = BlendWithHistory({1.0F, 0.0F, 0.0F},
+                                               {0.0F, 1.0F, 0.0F},
+                                               kDefaultHistoryWeight);
+    EXPECT_NEAR(blended.x, 0.75F, 1e-6F);
+    EXPECT_NEAR(blended.y, 0.25F, 1e-6F);
+    EXPECT_NEAR(blended.z, 0.0F, 1e-6F);
+}
+
+TEST(ScreenSpaceReflectionMaths, ARejectedPixelTakesItsOwnColour) {
+    // Weight zero — a rejected pixel — lands on the current frame's
+    // colour: the stale history drops out entirely. Weight one keeps
+    // the history whole.
+    EXPECT_EQ(BlendWithHistory({1.0F, 2.0F, 3.0F}, {4.0F, 5.0F, 6.0F}, 0.0F),
+              glm::vec3(4.0F, 5.0F, 6.0F));
+    EXPECT_EQ(BlendWithHistory({1.0F, 2.0F, 3.0F}, {4.0F, 5.0F, 6.0F}, 1.0F),
+              glm::vec3(1.0F, 2.0F, 3.0F));
+}
+
 TEST(ScreenSpaceReflectionSettings, DefaultsAreThePlansDecisions) {
     // Off by default; a screen-constant march of up to 48 steps over 10
     // metres; the roughness band 0.45 to 0.75; a tenth of a metre of
@@ -355,6 +451,15 @@ TEST(ScreenSpaceReflectionSettings, DefaultsAreThePlansDecisions) {
     EXPECT_FLOAT_EQ(settings.hitBlurScale, 8.0F);
     EXPECT_FLOAT_EQ(settings.hitBlurDistanceStretch, 1.0F);
     EXPECT_FLOAT_EQ(settings.hitBlurMaxRadius, 3.0F);
+}
+
+TEST(ScreenSpaceReflectionSettings, TheTemporalPathDefaultsOff) {
+    // Off by default so existing single-frame tests and consumers keep
+    // their behaviour; the opt-in is the minimal gate — the weight, the
+    // jitter scale and the reject threshold are named constants until
+    // the settings subtask gives them fields.
+    const ScreenSpaceReflectionSettings settings;
+    EXPECT_FALSE(settings.temporalEnabled);
 }
 
 TEST(ScreenSpaceReflectionHistory, ASteadyEnabledFrameKeepsTheHistory) {
