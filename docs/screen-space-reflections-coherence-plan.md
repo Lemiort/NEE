@@ -185,7 +185,7 @@ PR 2:
       CPU-tested (within ±0.5 px), reprojection reject predicate
       CPU-tested (accept on match, reject on displacement, scale the
       threshold), blend curve CPU-tested; GL convergence tests per 2.4.
-- [ ] **7. Settings and docs** — `temporalEnabled`, `historyWeight`,
+- [x] **7. Settings and docs** — `temporalEnabled`, `historyWeight`,
       `jitterScale`, reject threshold in `ScreenSpaceReflectionSettings`
       with defaults pinned by the settings test; decision 6 amendment
       written into the main plan.
