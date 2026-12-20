@@ -3877,3 +3877,254 @@ TEST_F(OpenGLRender, DeferredPipelineFoldsScreenSpaceReflectionsOnlyWhenWired) {
     EXPECT_NEAR(folded[floorPixel + 2], 0.5F, 0.02F);
     EXPECT_GT(folded[floorPixel + 2], 3.0F * folded[floorPixel]);
 }
+
+TEST_F(OpenGLRender,
+       TemporalReflectionsConvergeToTheSingleFrameWithAStaticCamera) {
+    // The coherence plan §2.4's static-camera proof: the temporal path
+    // jitters each frame's march and accumulates it over the history, and
+    // with the camera still — the reprojection landing on the very pixel,
+    // the reject keeping every sample — the accumulation converges to the
+    // single-frame result the non-temporal pass folds in one frame. The
+    // converged light target matches it over the reflection's patch,
+    // within the tolerance the half-float history and the sub-pixel jitter
+    // leave.
+    GBuffer gBuffer(kSize, kSize);
+    auto geometryShader = LoadShader("shaders/DSGeometryPass.vsh",
+                                     "shaders/DSGeometryPass.fsh");
+    auto marchShader = LoadShader("shaders/fullscreen.vsh",
+                                  "shaders/DSScreenSpaceReflections.fsh");
+    auto foldShader = LoadShader("shaders/fullscreen.vsh",
+                                 "shaders/DSAddToLight.fsh");
+    auto blendShader = LoadShader("shaders/fullscreen.vsh",
+                                  "shaders/DSTemporalReflections.fsh");
+    auto historyWriteShader = LoadShader("shaders/fullscreen.vsh",
+                                         "shaders/DSWriteHistory.fsh");
+
+    // The single-frame mirror test's scene: a mirror-smooth metallic floor
+    // under an emissive panel, the pixel whose reflection ray meets the
+    // panel giving the reflection both streams are compared over.
+    const auto floorMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{geometryShader});
+    floorMaterial->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    floorMaterial->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    floorMaterial->SetOcclusionTexture(SolidTexture({255, 255, 255, 255}));
+    floorMaterial->SetMetallic(1.0F);
+    floorMaterial->SetRoughness(0.2F);  // below the band's start: full weight
+    Mesh floorMesh(gsl_lite::not_null{floorMaterial},
+                   Asset("models/cube2x2x2.obj").string());
+
+    const auto panelMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{geometryShader});
+    panelMaterial->SetEmissiveTexture(SolidTexture({255, 255, 255, 255}));
+    panelMaterial->SetEmissiveColor({0.25F, 0.5F, 1.0F});
+    Mesh panelMesh(gsl_lite::not_null{panelMaterial},
+                   Asset("models/cube2x2x2.obj").string());
+
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        floorMesh,
+        Transform{.position = {0.0F, -5.0F, -4.0F}, .scale = glm::vec3(4.0F)},
+        floorMaterial);
+    queue.SubmitOpaqueMesh(
+        panelMesh,
+        Transform{.position = {0.0F, 0.8F, -4.0F},
+                  .scale = glm::vec3(1.0F, 0.8F, 0.1F)},
+        panelMaterial);
+
+    Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    camera.SetExposure(Exposure(1.0F));
+
+    // The single-frame reference: the non-temporal pass, no jitter and no
+    // history, folds the march in one frame.
+    ScreenSpaceReflections reference(gsl_lite::not_null{marchShader},
+                                     gsl_lite::not_null{foldShader});
+    ScreenSpaceReflectionSettings singleFrame{.enabled = true,
+                                              .stepScale = 4.0F};
+    FillGBufferForReflections(gBuffer, *geometryShader, camera, queue);
+    reference.Render(gBuffer, camera, kSize, kSize, singleFrame);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    const auto single =
+        ReadFloatTexture(gBuffer.GetLightTexture(), kSize, kSize);
+
+    // The temporal stream: the camera never moves; the first frame seeds
+    // the history and the rest accumulate over it, the jitter's per-frame
+    // noise averaging out as the history keeps its weight.
+    ScreenSpaceReflections ssr(gsl_lite::not_null{marchShader},
+                               gsl_lite::not_null{foldShader}, blendShader,
+                               historyWriteShader);
+    ScreenSpaceReflectionSettings temporal{.enabled = true,
+                                           .stepScale = 4.0F,
+                                           .temporalEnabled = true};
+    for (int frame = 0; frame < 24; ++frame) {
+        FillGBufferForReflections(gBuffer, *geometryShader, camera, queue);
+        ssr.Render(gBuffer, camera, kSize, kSize, temporal);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    }
+    const auto converged =
+        ReadFloatTexture(gBuffer.GetLightTexture(), kSize, kSize);
+
+    // The patch around the known pixel — the reflection ray meets the
+    // panel's face deep inside its patch, so every neighbouring ray does
+    // too — agrees with the single-frame result texel for texel.
+    for (int row = 2; row <= 4; ++row) {
+        for (int column = 63; column <= 65; ++column) {
+            const std::size_t pixel =
+                (static_cast<std::size_t>(row) * kSize + column) * 4;
+            for (int channel = 0; channel < 3; ++channel) {
+                EXPECT_NEAR(converged[pixel + channel],
+                            single[pixel + channel], 0.03F);
+            }
+        }
+    }
+    // ...and the agreement is the panel's reflection, not two zeroes: the
+    // known pixel carries the panel's pre-exposed colour in both streams.
+    const std::size_t pixel =
+        (static_cast<std::size_t>(3) * kSize + 64) * 4;
+    EXPECT_NEAR(single[pixel + 2], 0.5F, 0.03F);
+    EXPECT_NEAR(converged[pixel + 2], 0.5F, 0.03F);
+    EXPECT_GT(converged[pixel + 2], 3.0F * converged[pixel]);
+}
+
+TEST_F(OpenGLRender,
+       TemporalReflectionsUpdateWithinKFramesAfterTheCameraStops) {
+    // The coherence plan §2.4's moving-camera proof: the camera steps up
+    // and back — which changes what the floor's lower pixels reflect, the
+    // panel's reflection giving way to the black the reflected ray now
+    // misses it into — and then stops. The history written from the old
+    // camera keeps a weight per frame and decays away under the still
+    // frames; after kStillFrames the known reflection carries the new
+    // camera's single-frame value — no permanent ghost of the old one.
+    GBuffer gBuffer(kSize, kSize);
+    auto geometryShader = LoadShader("shaders/DSGeometryPass.vsh",
+                                     "shaders/DSGeometryPass.fsh");
+    auto marchShader = LoadShader("shaders/fullscreen.vsh",
+                                  "shaders/DSScreenSpaceReflections.fsh");
+    auto foldShader = LoadShader("shaders/fullscreen.vsh",
+                                 "shaders/DSAddToLight.fsh");
+    auto blendShader = LoadShader("shaders/fullscreen.vsh",
+                                  "shaders/DSTemporalReflections.fsh");
+    auto historyWriteShader = LoadShader("shaders/fullscreen.vsh",
+                                         "shaders/DSWriteHistory.fsh");
+
+    // The single-frame mirror test's scene.
+    const auto floorMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{geometryShader});
+    floorMaterial->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    floorMaterial->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    floorMaterial->SetOcclusionTexture(SolidTexture({255, 255, 255, 255}));
+    floorMaterial->SetMetallic(1.0F);
+    floorMaterial->SetRoughness(0.2F);  // below the band's start: full weight
+    Mesh floorMesh(gsl_lite::not_null{floorMaterial},
+                   Asset("models/cube2x2x2.obj").string());
+
+    const auto panelMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{geometryShader});
+    panelMaterial->SetEmissiveTexture(SolidTexture({255, 255, 255, 255}));
+    panelMaterial->SetEmissiveColor({0.25F, 0.5F, 1.0F});
+    Mesh panelMesh(gsl_lite::not_null{panelMaterial},
+                   Asset("models/cube2x2x2.obj").string());
+
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        floorMesh,
+        Transform{.position = {0.0F, -5.0F, -4.0F}, .scale = glm::vec3(4.0F)},
+        floorMaterial);
+    queue.SubmitOpaqueMesh(
+        panelMesh,
+        Transform{.position = {0.0F, 0.8F, -4.0F},
+                  .scale = glm::vec3(1.0F, 0.8F, 0.1F)},
+        panelMaterial);
+
+    // The cameras: the old one at the origin looking -Z; the motion three
+    // small steps up and back, all still looking -Z, so the reflection
+    // changes by viewpoint alone and the geometry never moves.
+    const auto makeCamera = [](const glm::vec3& position) {
+        Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F, position,
+                      glm::vec3(0.0F, 0.0F, -1.0F),
+                      glm::vec3(0.0F, 1.0F, 0.0F));
+        camera.SetExposure(Exposure(1.0F));
+        return camera;
+    };
+    const Camera oldCamera = makeCamera(glm::vec3(0.0F));
+    const Camera stepOne = makeCamera({0.0F, 0.5F, 0.35F});
+    const Camera stepTwo = makeCamera({0.0F, 1.0F, 0.7F});
+    const Camera newCamera = makeCamera({0.0F, 1.5F, 1.05F});
+
+    // The two single-frame references, non-temporal: what the old and the
+    // new camera each fold in one frame.
+    ScreenSpaceReflections reference(gsl_lite::not_null{marchShader},
+                                     gsl_lite::not_null{foldShader});
+    ScreenSpaceReflectionSettings singleFrame{.enabled = true,
+                                              .stepScale = 4.0F};
+    FillGBufferForReflections(gBuffer, *geometryShader, oldCamera, queue);
+    reference.Render(gBuffer, oldCamera, kSize, kSize, singleFrame);
+    const auto fromOld =
+        ReadFloatTexture(gBuffer.GetLightTexture(), kSize, kSize);
+    FillGBufferForReflections(gBuffer, *geometryShader, newCamera, queue);
+    reference.Render(gBuffer, newCamera, kSize, kSize, singleFrame);
+    const auto fromNew =
+        ReadFloatTexture(gBuffer.GetLightTexture(), kSize, kSize);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+
+    // The pixel the motion changes most, over the floor's lower half —
+    // the reflection's patch, away from the panel's own pixels.
+    int bestPixel = 0;
+    float bestDifference = 0.0F;
+    for (int row = 0; row < kSize / 2; ++row) {
+        for (int column = 0; column < kSize; ++column) {
+            const std::size_t pixel =
+                (static_cast<std::size_t>(row) * kSize + column) * 4;
+            float difference = 0.0F;
+            for (int channel = 0; channel < 3; ++channel) {
+                difference = std::max(
+                    difference,
+                    std::abs(fromOld[pixel + channel] -
+                             fromNew[pixel + channel]));
+            }
+            if (difference > bestDifference) {
+                bestDifference = difference;
+                bestPixel = static_cast<int>(pixel);
+            }
+        }
+    }
+    // Sanity: the motion really changes the reflection somewhere — a
+    // scene where no pixel differs would prove nothing.
+    EXPECT_GT(bestDifference, 0.1F);
+
+    // The temporal stream: two still frames from the old camera seed and
+    // settle the history with the old reflection, the three motion frames
+    // step the camera, and the still frames at the new camera let the
+    // history's stale colour decay under the accumulation's weight.
+    ScreenSpaceReflections ssr(gsl_lite::not_null{marchShader},
+                               gsl_lite::not_null{foldShader}, blendShader,
+                               historyWriteShader);
+    ScreenSpaceReflectionSettings temporal{.enabled = true,
+                                           .stepScale = 4.0F,
+                                           .temporalEnabled = true};
+    const auto renderFrame = [&](const Camera& camera) {
+        FillGBufferForReflections(gBuffer, *geometryShader, camera, queue);
+        ssr.Render(gBuffer, camera, kSize, kSize, temporal);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    };
+    renderFrame(oldCamera);
+    renderFrame(oldCamera);
+    renderFrame(stepOne);
+    renderFrame(stepTwo);
+    renderFrame(newCamera);
+    // K still frames after the motion stops: the stale remainder of the
+    // old reflection decays by the history weight per frame, twelve
+    // frames' worth far under the tolerance below.
+    constexpr int kStillFrames = 12;
+    for (int frame = 0; frame < kStillFrames; ++frame)
+        renderFrame(newCamera);
+    const auto converged =
+        ReadFloatTexture(gBuffer.GetLightTexture(), kSize, kSize);
+
+    // The known reflection has updated: the converged pixel carries the
+    // new camera's single-frame value, the old camera's reflection gone
+    // with the motion that wrote it.
+    for (int channel = 0; channel < 3; ++channel) {
+        EXPECT_NEAR(converged[bestPixel + channel],
+                    fromNew[bestPixel + channel], 0.04F);
+    }
+}

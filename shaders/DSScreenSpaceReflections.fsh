@@ -5,6 +5,9 @@
 // pixel, or the sky where the march leaves the screen. The pass renders into
 // a scratch target it owns and folds it into the light target with one
 // additive blend, so the march never samples a bound draw buffer.
+// The scratch's alpha marks the reflected pixels — 1 where the march wrote
+// a colour, 0 where it discarded — so the temporal blend can gate its
+// output on them; the fold reads the colour alone.
 
 // The fullscreen triangle passes no uv, so the shader derives it from its
 // own coordinates over the target size.
@@ -28,6 +31,15 @@ uniform float pixelFootprint;
 uniform int maxSteps = 48;
 uniform float maxDistance = 10.0;
 uniform float stepScale = 1.0;
+
+// The temporal jitter: whether the ray jitters at all, the frame counter
+// the hash mixes in, and the camera basis the pixel-space offset steers
+// the direction with. The twins of ScreenSpaceReflections.cpp's
+// JitterOffset and of the pass's upload of the view matrix's rows.
+uniform bool jitterEnabled = false;
+uniform uint frameIndex = 0;
+uniform vec3 cameraRight = vec3(1.0, 0.0, 0.0);
+uniform vec3 cameraUp = vec3(0.0, 1.0, 0.0);
 
 // The march starts this far in front of a surface; depthBiasScale scales
 // that thickness into the world tolerance the depth compare allows.
@@ -95,6 +107,33 @@ const vec2 kHitBlurOffsets[5] = vec2[5](vec2(0.0), vec2(1.0, 0.0),
                                         vec2(-1.0, 0.0), vec2(0.0, 1.0),
                                         vec2(0.0, -1.0));
 const float kHitBlurWeights[5] = float[5](0.4, 0.15, 0.15, 0.15, 0.15);
+
+// The 32-bit final mix the jitter hashes with: the twin of
+// ScreenSpaceReflections.cpp's JitterHash, the same one
+// particle_update.vsh seeds its randomness with.
+uint Hash(uint x)
+{
+    x ^= x >> 16;
+    x *= 0x7feb352dU;
+    x ^= x >> 15;
+    x *= 0x846ca68bU;
+    x ^= x >> 16;
+    return x;
+}
+
+// The sub-pixel jitter offset in pixels: the pixel's coordinates hashed
+// mixed with the frame counter, nested so the counter decorrelates the
+// coordinates, the twin of ScreenSpaceReflections.cpp's JitterOffset.
+// Each component lands within half a pixel, so the direction the offset
+// steers moves by at most half a pixel's worth of angle per axis.
+vec2 jitterOffset(ivec2 screenCoord, uint frame)
+{
+    uint hash = Hash(uint(screenCoord.x) ^
+                     Hash(uint(screenCoord.y) ^ frame));
+    float u = float(hash & 0xFFFFU) / 65535.0;
+    float v = float(hash >> 16) / 65535.0;
+    return vec2(u - 0.5, v - 0.5);
+}
 
 // Schlick's approximation, the twin of Pbr.hpp's FresnelSchlick; SSR has no
 // light direction, so the cosine is the view's against the normal.
@@ -204,6 +243,18 @@ void main()
     vec3 viewDir = normalize(toViewer);
     vec3 direction = reflect(-viewDir, normal);
 
+    // The jitter: each frame samples a slightly different ray, so the
+    // accumulation averages the march's stepping noise. The offset is in
+    // pixels; the camera basis turns it into a direction nudge scaled by
+    // the pixel footprint, at most half a pixel's worth of angle per axis.
+    if (jitterEnabled)
+    {
+        vec2 jitter = jitterOffset(ivec2(floor(gl_FragCoord.xy)), frameIndex);
+        direction = normalize(direction +
+                              (cameraRight * jitter.x + cameraUp * jitter.y) *
+                                  pixelFootprint);
+    }
+
     // Rough surfaces scatter too much for a mirror march; the band keeps a
     // diffuse floor matte.
     float roughness = clamp(metalRoughness.y, 0.0, 1.0);
@@ -308,7 +359,9 @@ void main()
         float edgeFade = 1.0 - smoothstep(screenFadeStart, 1.0, max(edge.x, edge.y));
         float occlusion = mix(1.0, base.a, occlusionStrength);
         float weight = roughWeight * distanceFade * edgeFade * occlusion;
-        fColor0 = vec4(hitColor * reflectance * weight, 0.0);
+        // The alpha marks the pixel as reflected: the temporal blend gates
+        // its output on it, the fold ignores it.
+        fColor0 = vec4(hitColor * reflectance * weight, 1.0);
     }
     else
     {
@@ -321,6 +374,6 @@ void main()
         // keeps border pixels from showing the march's unreliability.
         vec2 edge = abs(uv - 0.5) * 2.0;
         float edgeFade = 1.0 - smoothstep(screenFadeStart, 1.0, max(edge.x, edge.y));
-        fColor0 = vec4(sky * reflectance * roughWeight * edgeFade, 0.0);
+        fColor0 = vec4(sky * reflectance * roughWeight * edgeFade, 1.0);
     }
 }

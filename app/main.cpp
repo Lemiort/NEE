@@ -994,6 +994,16 @@ int Application::BootScene(GLFWwindow& window) {
                      .ssrFoldShader = CreateShader(
                          {{"shaders/fullscreen.vsh", ShaderType::Vertex},
                           {"shaders/DSAddToLight.fsh",
+                           ShaderType::Fragment}}),
+                     // The temporal path's stages; the settings' temporal
+                     // toggle decides whether they run.
+                     .ssrBlendShader = CreateShader(
+                         {{"shaders/fullscreen.vsh", ShaderType::Vertex},
+                          {"shaders/DSTemporalReflections.fsh",
+                           ShaderType::Fragment}}),
+                     .ssrHistoryWriteShader = CreateShader(
+                         {{"shaders/fullscreen.vsh", ShaderType::Vertex},
+                          {"shaders/DSWriteHistory.fsh",
                            ShaderType::Fragment}})});
                  // The march budget is the showcase's: a screen-constant
                  // step is millimetre-small across the dozen metres to

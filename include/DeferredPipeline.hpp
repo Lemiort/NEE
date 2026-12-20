@@ -40,6 +40,14 @@ struct DeferredPipelineResources {
     // reflections; the pass needs both.
     std::shared_ptr<Shader> ssrMarchShader{};
     std::shared_ptr<Shader> ssrFoldShader{};
+    // The temporal path's two optional shaders: shaders/DSTemporalReflections.fsh
+    // reprojects, rejects and accumulates over the history, and
+    // shaders/DSWriteHistory.fsh copies the blend target into the history
+    // textures. Both or neither: with them wired the settings' temporal
+    // toggle runs the temporal stages, without them the pass folds the
+    // single-frame scratch as before.
+    std::shared_ptr<Shader> ssrBlendShader{};
+    std::shared_ptr<Shader> ssrHistoryWriteShader{};
 };
 
 class DeferredPipeline {

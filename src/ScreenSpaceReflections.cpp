@@ -160,17 +160,23 @@ glm::vec3 BlendWithHistory(glm::vec3 history, glm::vec3 current,
 
 ScreenSpaceReflections::ScreenSpaceReflections(
     gsl_lite::not_null<std::shared_ptr<Shader>> marchShader,
-    gsl_lite::not_null<std::shared_ptr<Shader>> foldShader)
+    gsl_lite::not_null<std::shared_ptr<Shader>> foldShader,
+    std::shared_ptr<Shader> temporalBlendShader,
+    std::shared_ptr<Shader> historyWriteShader)
     : marchShader_(std::move(marchShader)),
-      foldShader_(std::move(foldShader)) {
+      foldShader_(std::move(foldShader)),
+      temporalBlendShader_(std::move(temporalBlendShader)),
+      historyWriteShader_(std::move(historyWriteShader)) {
     glCreateFramebuffers(1, &scratchFbo_);
     glCreateFramebuffers(1, &foldFbo_);
+    glCreateFramebuffers(1, &historyFbo_);
 }
 
 ScreenSpaceReflections::~ScreenSpaceReflections() {
     Release();
     glDeleteFramebuffers(1, &scratchFbo_);
     glDeleteFramebuffers(1, &foldFbo_);
+    glDeleteFramebuffers(1, &historyFbo_);
 }
 
 void ScreenSpaceReflections::SetSky(const SkySettings& sky) {
@@ -183,10 +189,16 @@ void ScreenSpaceReflections::Release() {
     glNamedFramebufferTexture(scratchFbo_, GL_COLOR_ATTACHMENT0, 0, 0);
     glDeleteTextures(1, &scratchTexture_);
     scratchTexture_ = 0;
+    // The history write's attachments go with the textures they hold; the
+    // framebuffer itself outlives the resize and is reattached below.
+    glNamedFramebufferTexture(historyFbo_, GL_COLOR_ATTACHMENT0, 0, 0);
+    glNamedFramebufferTexture(historyFbo_, GL_COLOR_ATTACHMENT1, 0, 0);
     glDeleteTextures(1, &historyRadianceTexture_);
     historyRadianceTexture_ = 0;
     glDeleteTextures(1, &historyDepthTexture_);
     historyDepthTexture_ = 0;
+    glDeleteTextures(1, &blendTexture_);
+    blendTexture_ = 0;
 }
 
 void ScreenSpaceReflections::Resize(GLsizei width, GLsizei height) {
@@ -216,6 +228,21 @@ void ScreenSpaceReflections::Resize(GLsizei width, GLsizei height) {
     glCreateTextures(GL_TEXTURE_2D, 1, &historyDepthTexture_);
     glTextureStorage2D(historyDepthTexture_, 1, GL_R32F, width, height);
     sampling(historyDepthTexture_, GL_NEAREST);
+    // The history write's attachments: the radiance history takes the
+    // blend target's colour, the depth history its alpha.
+    glNamedFramebufferTexture(historyFbo_, GL_COLOR_ATTACHMENT0,
+                              historyRadianceTexture_, 0);
+    glNamedFramebufferTexture(historyFbo_, GL_COLOR_ATTACHMENT1,
+                              historyDepthTexture_, 0);
+    const GLenum historyDrawBuffers[2] = {GL_COLOR_ATTACHMENT0,
+                                          GL_COLOR_ATTACHMENT1};
+    glNamedFramebufferDrawBuffers(historyFbo_, 2, historyDrawBuffers);
+    // The blend target: sampled texel-for-texel by the history write, so
+    // it filters nearest; the radiance history it feeds is the one that
+    // samples bilinearly at the reprojected uv.
+    glCreateTextures(GL_TEXTURE_2D, 1, &blendTexture_);
+    glTextureStorage2D(blendTexture_, 1, GL_RGBA16F, width, height);
+    sampling(blendTexture_, GL_NEAREST);
 }
 
 void ScreenSpaceReflections::UploadSkyUniforms(Shader& shader) const {
@@ -284,6 +311,14 @@ void ScreenSpaceReflections::Render(GBuffer& gBuffer,
     if (!sizeMatches)
         Resize(width, height);
 
+    // The temporal path runs only when it is asked for and wired: the
+    // march jitters its ray, the blend target accumulates over the
+    // history, and the history write refreshes it. Without both temporal
+    // shaders the pass folds the single-frame scratch as it always has.
+    const bool temporal = settings.temporalEnabled &&
+                          temporalBlendShader_ != nullptr &&
+                          historyWriteShader_ != nullptr;
+
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     glDisable(GL_BLEND);
@@ -327,6 +362,17 @@ void ScreenSpaceReflections::Render(GBuffer& gBuffer,
                 static_cast<float>(height));
     glUniform1f(location("pixelFootprint"),
                 ScreenPixelFootprint(camera.GetFov(), height));
+    // The jitter's camera basis: the view matrix's rows are the world-space
+    // right and up axes the sub-pixel offset steers the ray with.
+    const glm::mat4 view = camera.GetViewMatrix();
+    glUniform1i(location("jitterEnabled"), temporal ? 1 : 0);
+    glUniform1ui(location("frameIndex"), frameIndex_);
+    glUniform3fv(location("cameraRight"), 1,
+                 glm::value_ptr(
+                     glm::vec3(view[0][0], view[1][0], view[2][0])));
+    glUniform3fv(location("cameraUp"), 1,
+                 glm::value_ptr(glm::vec3(view[0][1], view[1][1],
+                                          view[2][1])));
     glUniform1i(location("maxSteps"), settings.maxSteps);
     glUniform1f(location("maxDistance"), settings.maxDistance);
     glUniform1f(location("stepScale"), settings.stepScale);
@@ -343,7 +389,30 @@ void ScreenSpaceReflections::Render(GBuffer& gBuffer,
     UploadSkyUniforms(*marchShader_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
-    // The fold adds the scratch onto the light target, then detaches it so
+    // The temporal stages run between the march and the fold, in this
+    // order: the blend reprojects, rejects and accumulates the scratch
+    // over the history into the blend target; the history write then
+    // copies the blend target into the history textures. The history is
+    // written after it has been sampled, and neither history texture is
+    // bound as a draw buffer while the blend samples it — the
+    // scratch/fold discipline of decision 3 stands for the march itself.
+    GLuint foldSource = scratchTexture_;
+    if (temporal) {
+        RenderTemporalBlend(
+            scratchTexture_,
+            gBuffer.GetTexture(GBuffer::GBUFFER_TEXTURE_TYPE_POSITION),
+            width, height, camera);
+        WriteHistory(width, height);
+        // The write is what makes the history valid: the predicate above
+        // carries it across quiet frames, a resize, the enable edge and
+        // an explicit invalidation drops it, and only this frame's write
+        // seeds it — the targets now hold the frame the next blend
+        // reprojects against.
+        historyValid_ = true;
+        foldSource = blendTexture_;
+    }
+
+    // The fold adds the source onto the light target, then detaches it so
     // the pass never holds the G-buffer's texture between frames.
     glBindFramebuffer(GL_FRAMEBUFFER, foldFbo_);
     glNamedFramebufferTexture(foldFbo_, GL_COLOR_ATTACHMENT0,
@@ -351,7 +420,7 @@ void ScreenSpaceReflections::Render(GBuffer& gBuffer,
     glNamedFramebufferDrawBuffer(foldFbo_, GL_COLOR_ATTACHMENT0);
     glViewport(0, 0, width, height);
     foldShader_->Use();
-    glBindTextureUnit(0, scratchTexture_);
+    glBindTextureUnit(0, foldSource);
     glUniform1i(foldShader_->GetUniformLocation("source"), 0);
     glUniform2f(foldShader_->GetUniformLocation("targetSize"),
                 static_cast<float>(width), static_cast<float>(height));
@@ -370,6 +439,66 @@ void ScreenSpaceReflections::Render(GBuffer& gBuffer,
     previousCameraPosition_ = camera.GetPos();
     previousViewProjection_ = viewProjection;
     ++frameIndex_;
+}
+
+void ScreenSpaceReflections::RenderTemporalBlend(GLuint sourceTexture,
+                                                 GLuint positionTexture,
+                                                 GLsizei width,
+                                                 GLsizei height,
+                                                 const Camera& camera) {
+    // The blend stage draws into the blend target through the fold's
+    // framebuffer with its attachment swapped: the sources — the scratch,
+    // the history and the G-buffer's position — are none of them the bound
+    // draw buffer, so the scratch/fold discipline holds.
+    glBindFramebuffer(GL_FRAMEBUFFER, foldFbo_);
+    glNamedFramebufferTexture(foldFbo_, GL_COLOR_ATTACHMENT0, blendTexture_,
+                              0);
+    glNamedFramebufferDrawBuffer(foldFbo_, GL_COLOR_ATTACHMENT0);
+    glViewport(0, 0, width, height);
+    temporalBlendShader_->Use();
+    glBindTextureUnit(0, sourceTexture);
+    glBindTextureUnit(1, historyRadianceTexture_);
+    glBindTextureUnit(2, historyDepthTexture_);
+    glBindTextureUnit(3, positionTexture);
+    const auto location = [this](const char* name) {
+        return temporalBlendShader_->GetUniformLocation(name);
+    };
+    glUniform1i(location("source"), 0);
+    glUniform1i(location("historyRadiance"), 1);
+    glUniform1i(location("historyDepth"), 2);
+    glUniform1i(location("gPosition"), 3);
+    glUniformMatrix4fv(location("prevViewProjection"), 1, GL_FALSE,
+                       glm::value_ptr(previousViewProjection_));
+    glUniform3fv(location("cameraPosition"), 1,
+                 glm::value_ptr(camera.GetPos()));
+    // The reject runs against the surface from the previous camera — the
+    // camera the history was written from — the twin of
+    // HistoryDepthConsistent's first term.
+    glUniform3fv(location("previousCameraPosition"), 1,
+                 glm::value_ptr(previousCameraPosition_));
+    glUniform1f(location("historyValid"), historyValid_ ? 1.0F : 0.0F);
+    glUniform2f(location("targetSize"), static_cast<float>(width),
+                static_cast<float>(height));
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+void ScreenSpaceReflections::WriteHistory(GLsizei width, GLsizei height) {
+    // The history write copies the blend target into the two history
+    // textures in one pass: the blend target is the only source, so the
+    // history textures are written, never sampled-while-bound. The
+    // framebuffer keeps holding them between frames — they are the
+    // pass's own, unlike the G-buffer's light target the fold detaches.
+    glBindFramebuffer(GL_FRAMEBUFFER, historyFbo_);
+    glViewport(0, 0, width, height);
+    historyWriteShader_->Use();
+    glBindTextureUnit(0, blendTexture_);
+    const auto location = [this](const char* name) {
+        return historyWriteShader_->GetUniformLocation(name);
+    };
+    glUniform1i(location("source"), 0);
+    glUniform2f(location("targetSize"), static_cast<float>(width),
+                static_cast<float>(height));
+    glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
 void ScreenSpaceReflections::InvalidateHistory() {

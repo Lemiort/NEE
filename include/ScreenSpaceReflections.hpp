@@ -185,9 +185,14 @@ inline constexpr float kDefaultHistoryWeight = 0.75F;
 
 class ScreenSpaceReflections {
 public:
+    // The temporal shaders are optional: the pass folds the scratch onto
+    // the light target as before without them, and the temporal stages run
+    // only when they are wired and the settings ask for them.
     ScreenSpaceReflections(
         gsl_lite::not_null<std::shared_ptr<Shader>> marchShader,
-        gsl_lite::not_null<std::shared_ptr<Shader>> foldShader);
+        gsl_lite::not_null<std::shared_ptr<Shader>> foldShader,
+        std::shared_ptr<Shader> temporalBlendShader = nullptr,
+        std::shared_ptr<Shader> historyWriteShader = nullptr);
     ~ScreenSpaceReflections();
     ScreenSpaceReflections(const ScreenSpaceReflections&) = delete;
     ScreenSpaceReflections& operator=(const ScreenSpaceReflections&) = delete;
@@ -216,15 +221,33 @@ private:
     void Resize(GLsizei width, GLsizei height);
     void Release();
     void UploadSkyUniforms(Shader& shader) const;
+    // The temporal stages: reprojection, reject and accumulate over the
+    // history into the blend target, then the history write that copies
+    // the blend target into the history textures. Both run between the
+    // march and the fold, so the fold's additive discipline is untouched
+    // and neither history texture is ever bound as a draw buffer while it
+    // is sampled.
+    void RenderTemporalBlend(GLuint sourceTexture, GLuint positionTexture,
+                             GLsizei width, GLsizei height,
+                             const Camera& camera);
+    void WriteHistory(GLsizei width, GLsizei height);
 
     gsl_lite::not_null<std::shared_ptr<Shader>> marchShader_;
     gsl_lite::not_null<std::shared_ptr<Shader>> foldShader_;
+    std::shared_ptr<Shader> temporalBlendShader_;
+    std::shared_ptr<Shader> historyWriteShader_;
     GLuint scratchFbo_{};
     GLuint scratchTexture_{};
+    // The blend target: the temporal stage's output, folded onto the light
+    // target in place of the scratch, and the history write's only source.
+    GLuint blendTexture_{};
     GLuint foldFbo_{};
     // The history targets: texture-only, never bound as a draw buffer.
     GLuint historyRadianceTexture_{};
     GLuint historyDepthTexture_{};
+    // The history write's framebuffer: the two history textures as its
+    // colour attachments, fed only from the blend target.
+    GLuint historyFbo_{};
     GLsizei width_{};
     GLsizei height_{};
     // The history lifecycle: the targets hold a usable frame, an

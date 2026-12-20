@@ -110,7 +110,9 @@ DeferredPipeline::DeferredPipeline(DeferredPipelineResources resources)
         resources.ssrFoldShader != nullptr) {
         ssrPass_ = std::make_unique<ScreenSpaceReflections>(
             gsl_lite::not_null{std::move(resources.ssrMarchShader)},
-            gsl_lite::not_null{std::move(resources.ssrFoldShader)});
+            gsl_lite::not_null{std::move(resources.ssrFoldShader)},
+            std::move(resources.ssrBlendShader),
+            std::move(resources.ssrHistoryWriteShader));
     }
 }
 
