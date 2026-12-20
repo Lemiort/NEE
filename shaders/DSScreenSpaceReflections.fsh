@@ -34,6 +34,12 @@ uniform float stepScale = 1.0;
 uniform float thickness = 0.1;
 uniform float depthBiasScale = 0.1;
 
+// The viewer-distance band: a hit landing within this many world units of
+// the start surface's own camera distance is the surface's own frames and
+// rims seen edge-on, and the march steps on through. Zero, the default,
+// counts every occlusion as a hit.
+uniform float hitViewerRange = 0.0;
+
 // Full reflection weight below roughnessStart, none by roughnessEnd.
 uniform float roughnessStart = 0.45;
 uniform float roughnessEnd = 0.75;
@@ -177,7 +183,8 @@ void main()
             break;  // the ray left the screen: the sky takes it
 
         pointDistance = length(point - cameraPosition);
-        if (occludedByDepth(sampleUv, point, pointDistance))
+        if (occludedByDepth(sampleUv, point, pointDistance) &&
+            abs(pointDistance - viewerDistance) >= hitViewerRange)
         {
             hit = true;
             point = refineHit(lastClear, point);

@@ -33,6 +33,11 @@ struct ScreenSpaceReflectionSettings {
     // The march starts this far in front of a surface, and the depth
     // compare gives it the same slack, widened for the point's distance.
     float thickness{0.1F};
+    // The viewer-distance band: a hit landing within this many world units
+    // of the start surface's own camera distance is the surface's own
+    // frames and rims seen edge-on; the march steps on through. Zero, the
+    // default, counts every occlusion as a hit.
+    float hitViewerRange{0.0F};
     float stepScale{1.0F};
 };
 

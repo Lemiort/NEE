@@ -143,7 +143,8 @@ TEST(ScreenSpaceReflectionMaths, ReflectionFMixesDielectricAndConductor) {
 TEST(ScreenSpaceReflectionSettings, DefaultsAreThePlansDecisions) {
     // Off by default; a screen-constant march of up to 48 steps over 10
     // metres; the roughness band 0.45 to 0.75; a tenth of a metre of
-    // thickness; steps at their natural length.
+    // thickness; the viewer-distance band closed; steps at their natural
+    // length.
     const ScreenSpaceReflectionSettings settings;
     EXPECT_FALSE(settings.enabled);
     EXPECT_EQ(settings.maxSteps, 48);
@@ -151,5 +152,6 @@ TEST(ScreenSpaceReflectionSettings, DefaultsAreThePlansDecisions) {
     EXPECT_FLOAT_EQ(settings.roughnessStart, 0.45F);
     EXPECT_FLOAT_EQ(settings.roughnessEnd, 0.75F);
     EXPECT_FLOAT_EQ(settings.thickness, 0.1F);
+    EXPECT_FLOAT_EQ(settings.hitViewerRange, 0.0F);
     EXPECT_FLOAT_EQ(settings.stepScale, 1.0F);
 }

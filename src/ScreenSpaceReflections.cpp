@@ -201,6 +201,7 @@ void ScreenSpaceReflections::Render(GBuffer& gBuffer,
     glUniform1f(location("maxDistance"), settings.maxDistance);
     glUniform1f(location("stepScale"), settings.stepScale);
     glUniform1f(location("thickness"), settings.thickness);
+    glUniform1f(location("hitViewerRange"), settings.hitViewerRange);
     glUniform1f(location("roughnessStart"), settings.roughnessStart);
     glUniform1f(location("roughnessEnd"), settings.roughnessEnd);
     glUniform1f(location("exposureScale"),
