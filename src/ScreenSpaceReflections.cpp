@@ -39,18 +39,36 @@ float ScreenPixelFootprint(float fovDegrees, GLsizei viewportHeight) {
            std::max(viewportHeight, 1);
 }
 
-float DepthSlack(float distance, float thickness, float depthBiasScale,
-                 float slackWidenScale, float nearPlane, float farPlane) {
+float WindowDepthPerWorldUnit(float distance, float nearPlane,
+                              float farPlane) {
     // Window depth compresses as dw/dd = f*n/((f-n)*d*d); a degenerate
-    // projection (far <= near) has no positive factor, so the slack falls
-    // to zero and the compare runs strict.
+    // projection (far <= near) has no positive factor and gives zero.
     const float depthSpan = farPlane - nearPlane;
     if (depthSpan <= 0.0F)
         return 0.0F;
+    return nearPlane * farPlane /
+           (depthSpan * std::max(distance * distance, 1e-6F));
+}
+
+float DepthSlack(float distance, float thickness, float depthBiasScale,
+                 float slackWidenScale, float nearPlane, float farPlane) {
+    // The world tolerance, constant or widened with distance, converted
+    // into window depth; a degenerate projection gives zero slack and the
+    // compare runs strict.
     const float worldTolerance =
         thickness * depthBiasScale * (1.0F + distance * slackWidenScale);
-    return worldTolerance * nearPlane * farPlane /
-           (depthSpan * std::max(distance * distance, 1e-6F));
+    return worldTolerance *
+           WindowDepthPerWorldUnit(distance, nearPlane, farPlane);
+}
+
+float DepthAwareStepLength(float stepLength, float thickness, float gap,
+                           float band) {
+    // Inside the band the step shrinks by the gap's ratio, floored at
+    // kMinStepScale; the quarter thickness still stands below it. A
+    // non-positive band leaves the step unscaled.
+    const float ratio =
+        band > 0.0F ? std::clamp(gap / band, kMinStepScale, 1.0F) : 1.0F;
+    return std::max(stepLength * ratio, thickness * 0.25F);
 }
 
 float RoughnessWeight(float roughness, float roughnessStart,

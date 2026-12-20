@@ -69,6 +69,10 @@ layout(location = 0) out vec4 fColor0;
 const int kMaxSteps = 64;
 const int kRefineIterations = 6;
 
+// The floor of the gap ratio in the depth-aware step cap: a step inside
+// the band shrinks by at least this fraction of its length.
+const float kMinStepScale = 0.25;
+
 // Schlick's approximation, the twin of Pbr.hpp's FresnelSchlick; SSR has no
 // light direction, so the cosine is the view's against the normal.
 vec3 fresnelSchlick(float vDotN, vec3 f0)
@@ -86,27 +90,46 @@ vec3 marchStart(vec3 position, vec3 normal)
     return position + normal * thickness;
 }
 
-// The depth compare happens in window space, where perspective compresses
-// depth with distance: dw/dd = f*n/((f-n)*d*d). The slack converts the
-// march's world tolerance, constant or widened with distance by
-// slackWidenScale, into window depth through that factor.
-bool occludedByDepth(vec2 uv, vec3 position, float distance)
+// Window depth compresses with distance as dw/dd = f*n/((f-n)*d*d): the
+// factor that converts a world length at distance d into window depth. A
+// degenerate projection (far <= near) has no positive factor and gives
+// zero, so the window quantities derived through it fall to zero.
+float windowDepthPerWorldUnit(float distance)
+{
+    float depthSpan = farPlane - nearPlane;
+    return depthSpan > 0.0
+               ? nearPlane * farPlane /
+                     (depthSpan * max(distance * distance, 1e-6))
+               : 0.0;
+}
+
+// The depth compare at one sample, from a single fetch of the stored
+// depth: the point is occluded when its window depth runs past the stored
+// surface plus the slack, and the gap is the window depth the point keeps
+// in front of that surface, negative once it runs behind.
+bool occludedByDepth(vec2 uv, vec3 position, float distance, out float gap)
 {
     vec4 clip = gViewProjection * vec4(position, 1.0);
     if (clip.w <= 1e-6)
-        return false;  // behind the camera: not in front of anything
+    {
+        gap = 0.0;  // behind the camera: not in front of anything
+        return false;
+    }
     float pointDepth = 0.5 * clip.z / clip.w + 0.5;
     float storedDepth = texture(gDepthSampler, uv).r;
+    gap = storedDepth - pointDepth;
     // A degenerate projection (far <= near) has no positive conversion
     // factor; the slack falls to zero and the compare runs strict.
-    float depthSpan = farPlane - nearPlane;
     float worldTolerance =
         thickness * depthBiasScale * (1.0 + distance * slackWidenScale);
-    float slack = depthSpan > 0.0
-                      ? worldTolerance * nearPlane * farPlane /
-                            (depthSpan * max(distance * distance, 1e-6))
-                      : 0.0;
+    float slack = worldTolerance * windowDepthPerWorldUnit(distance);
     return pointDepth > storedDepth + slack;
+}
+
+bool occludedByDepth(vec2 uv, vec3 position, float distance)
+{
+    float gap;
+    return occludedByDepth(uv, position, distance, gap);
 }
 
 // false when the point is behind the camera; the caller range-checks the uv.
@@ -172,18 +195,27 @@ void main()
 
     // A screen-constant step grown by the point's distance; no step shrinks
     // below a quarter of the thickness, so the march escapes its surface.
+    // Steps also shrink by the depth gap's ratio when the sample they leave
+    // sits inside the band above the surface, so neighbouring pixels
+    // resolve a crossing at consistent depth differences instead of
+    // disagreeing about where a coarse step crossed.
     vec3 point = marchStart(position, normal);
     float travelled = 0.0;
     bool hit = false;
     vec3 lastClear = point;
+    // The gap ratio for the step leaving the last clear sample; the first
+    // step leaves it unscaled, nothing having been sampled yet.
+    float stepRatio = 1.0;
 
     for (int i = 0; i < kMaxSteps; ++i)
     {
         if (i >= maxSteps)
             break;
         float pointDistance = length(point - cameraPosition);
-        float stepLength = max(pixelFootprint * stepScale * pointDistance,
-                               thickness * 0.25);
+        float stepLength =
+            max(max(pixelFootprint * stepScale * pointDistance,
+                    thickness * 0.25) * stepRatio,
+                thickness * 0.25);
         lastClear = point;
         point += direction * stepLength;
         travelled += stepLength;
@@ -197,12 +229,19 @@ void main()
             break;  // the ray left the screen: the sky takes it
 
         pointDistance = length(point - cameraPosition);
-        if (occludedByDepth(sampleUv, point, pointDistance))
+        float gap;
+        if (occludedByDepth(sampleUv, point, pointDistance, gap))
         {
             hit = true;
             point = refineHit(lastClear, point);
             break;
         }
+        // The gap at this clear sample caps the step leaving it: the band
+        // is a thickness of window depth, and inside it the ratio shrinks
+        // the step, floored at kMinStepScale. A degenerate projection has
+        // no positive band and leaves the step unscaled.
+        float band = thickness * windowDepthPerWorldUnit(pointDistance);
+        stepRatio = band > 0.0 ? clamp(gap / band, kMinStepScale, 1.0) : 1.0;
     }
 
     if (hit)

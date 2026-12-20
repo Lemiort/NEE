@@ -53,6 +53,13 @@ struct ScreenSpaceReflectionSettings {
 [[nodiscard]] float ScreenPixelFootprint(float fovDegrees,
                                          GLsizei viewportHeight);
 
+// The projection's depth compression dw/dd = f*n/((f-n)*d*d): the factor
+// that converts a world length at distance d into window depth. A
+// degenerate far <= near projection has no positive factor and gives zero,
+// so the window quantities derived through it fall to zero.
+[[nodiscard]] float WindowDepthPerWorldUnit(float distance, float nearPlane,
+                                            float farPlane);
+
 // The window-depth slack the depth compare allows: the march's world
 // tolerance, widened by slackWidenScale, converted through the
 // projection's dw/dd = f*n/((f-n)*d*d). A degenerate far <= near
@@ -60,6 +67,18 @@ struct ScreenSpaceReflectionSettings {
 [[nodiscard]] float DepthSlack(float distance, float thickness,
                                float depthBiasScale, float slackWidenScale,
                                float nearPlane, float farPlane);
+
+// The floor of the gap ratio in the depth-aware step cap: a step inside
+// the band shrinks by at least this fraction of its length. The shader's
+// kMinStepScale is its twin.
+inline constexpr float kMinStepScale = 0.25F;
+
+// The depth-aware step cap: inside the band the step shrinks by the gap's
+// ratio to it, floored at kMinStepScale and never below a quarter of the
+// thickness. A non-positive band, the degenerate projection's, leaves the
+// step unscaled.
+[[nodiscard]] float DepthAwareStepLength(float stepLength, float thickness,
+                                         float gap, float band);
 
 [[nodiscard]] float RoughnessWeight(float roughness, float roughnessStart,
                                     float roughnessEnd);

@@ -134,6 +134,84 @@ TEST(ScreenSpaceReflectionMaths, DepthSlackFallsToZeroOnADegenerateProjection) {
     EXPECT_FLOAT_EQ(DepthSlack(10.0F, 0.1F, 0.1F, 1.0F, 1.0F, 1.0F), 0.0F);
 }
 
+TEST(ScreenSpaceReflectionMaths, WindowDepthPerWorldUnitCompressesWithDistance) {
+    // dw/dd = f*n/((f-n)*d*d): the factor shrinks with the square of the
+    // distance, and a degenerate far <= near projection has no positive
+    // factor and gives zero.
+    const float nearPlane = 0.1F;
+    const float farPlane = 1000.0F;
+    EXPECT_FLOAT_EQ(WindowDepthPerWorldUnit(1.0F, nearPlane, farPlane),
+                    nearPlane * farPlane / (farPlane - nearPlane));
+    EXPECT_LT(WindowDepthPerWorldUnit(10.0F, nearPlane, farPlane),
+              WindowDepthPerWorldUnit(1.0F, nearPlane, farPlane));
+    EXPECT_FLOAT_EQ(WindowDepthPerWorldUnit(10.0F, 1000.0F, 0.1F), 0.0F);
+    EXPECT_FLOAT_EQ(WindowDepthPerWorldUnit(10.0F, 1.0F, 1.0F), 0.0F);
+}
+
+TEST(ScreenSpaceReflectionMaths, DepthAwareStepStaysFullFarFromTheSurface) {
+    // A gap at or wider than the band leaves the step untouched: the cap
+    // only bites inside the band.
+    const float thickness = 0.1F;
+    const float band = thickness * WindowDepthPerWorldUnit(10.0F, 0.1F, 100.0F);
+    const float step = 0.5F;
+    EXPECT_FLOAT_EQ(DepthAwareStepLength(step, thickness, band, band), step);
+    EXPECT_FLOAT_EQ(DepthAwareStepLength(step, thickness, 4.0F * band, band),
+                    step);
+}
+
+TEST(ScreenSpaceReflectionMaths, DepthAwareStepShrinksProportionallyInsideTheBand) {
+    // Inside the band the step shrinks by the gap's ratio: half the band
+    // is half the step, a quarter is a quarter.
+    const float thickness = 0.1F;
+    const float band = 0.002F;
+    const float step = 0.5F;
+    EXPECT_FLOAT_EQ(DepthAwareStepLength(step, thickness, 0.5F * band, band),
+                    0.25F);
+    EXPECT_FLOAT_EQ(DepthAwareStepLength(step, thickness, 0.25F * band, band),
+                    0.125F);
+}
+
+TEST(ScreenSpaceReflectionMaths, DepthAwareStepRespectsBothFloors) {
+    // The floor's value is the march's quarter, the same fraction the
+    // absolute step floor takes.
+    EXPECT_FLOAT_EQ(kMinStepScale, 0.25F);
+    // The ratio floor stops the shrink at kMinStepScale of the step, even
+    // with no gap at all or a gap behind the surface.
+    const float thickness = 0.1F;
+    const float band = 0.002F;
+    EXPECT_FLOAT_EQ(DepthAwareStepLength(0.5F, thickness, 0.0F, band),
+                    0.5F * kMinStepScale);
+    EXPECT_FLOAT_EQ(DepthAwareStepLength(0.5F, thickness, -0.001F, band),
+                    0.5F * kMinStepScale);
+    // A step whose floored shrink falls under a quarter of the thickness
+    // lands on the thickness floor instead.
+    EXPECT_FLOAT_EQ(DepthAwareStepLength(0.05F, thickness, 0.0F, band),
+                    thickness * 0.25F);
+}
+
+TEST(ScreenSpaceReflectionMaths, DepthAwareStepGrowsMonotonicallyWithTheGap) {
+    // The step never shrinks as the gap widens: each wider gap keeps at
+    // least the step the gap before it took.
+    const float thickness = 0.1F;
+    const float band = 0.002F;
+    float previous = 0.0F;
+    for (const float gap :
+         {0.0F, 0.25F * band, 0.5F * band, band, 4.0F * band}) {
+        const float step = DepthAwareStepLength(0.5F, thickness, gap, band);
+        EXPECT_GE(step, previous);
+        previous = step;
+    }
+}
+
+TEST(ScreenSpaceReflectionMaths, DepthAwareStepIgnoresADegenerateBand) {
+    // A degenerate projection has no positive conversion factor: the band
+    // falls to zero and the step stays unscaled rather than dividing by
+    // zero, the same guard the slack's conversion takes.
+    const float band = 0.1F * WindowDepthPerWorldUnit(10.0F, 1000.0F, 0.1F);
+    EXPECT_FLOAT_EQ(band, 0.0F);
+    EXPECT_FLOAT_EQ(DepthAwareStepLength(0.5F, 0.1F, 0.001F, band), 0.5F);
+}
+
 TEST(ScreenSpaceReflectionMaths, RoughnessWeightFadesAcrossTheBand) {
     // Full weight at or below the band's start, none at or above its end,
     // eased between.
