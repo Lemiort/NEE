@@ -33,8 +33,8 @@ Mechapunk-side tuning (stride 2.0, 64 honest steps) already landed there.
    it claims the slack "widens for the point's distance"; it does not.
    Window depth for a perspective projection satisfies
    `dw/dd = f·n/((f−n)·d²)`, so a window slack of `T/d²` implies a world
-   tolerance of `T·(f−n)/(f·n)` — *constant* with distance (~1 cm at
-   far = 1000, ~10 cm at far = 100 for the defaults). What degrades with
+   tolerance of `T·(f−n)/(f·n)` ≈ `T/near` — *constant* with distance and
+   nearly independent of far (~10 cm at the defaults). What degrades with
    distance is the slack-to-noise ratio: world-position reconstruction
    error grows like `d`, so the window-depth noise grows like
    `fn/((f−n)·d)` while the slack shrinks like `1/d²`; past a few hundred
@@ -59,6 +59,10 @@ no frame-dependent state; the pass stays deterministic.
   restores the comment's intent — slack that grows where the noise does —
   and `slackWidenScale` defaults small (start at 0.0, i.e. constant world
   tolerance, then tune).
+- Note the tightening: the derived base tolerance is `thickness·
+  depthBiasScale` (~1 cm), about ten times tighter than the old heuristic's
+  accidental ~10 cm; `slackWidenScale` (then `depthBiasScale`) is the knob
+  if the A/B shows more hit/miss flips than before.
 - Fix the comment to state what the formula does.
 - Cost: ALU only. Risk: a too-wide slack leaks hits through thin distant
   geometry; the widen term is opt-in per value, not forced.
@@ -155,7 +159,7 @@ Frame-dependent state; the pass stops being single-frame deterministic.
 ## Subtasks (sequential; each must build clean and pass ctest)
 
 PR 1:
-- [ ] **1. Honest depth slack** — near/far uniforms, derived window slack
+- [x] **1. Honest depth slack** — near/far uniforms, derived window slack
       with the widen term, corrected comment; CPU tests pin the pure maths
       (new twins in `src/ScreenSpaceReflections.cpp`: slack from world
       tolerance and distance, its constancy under fixed f/n, monotonicity
