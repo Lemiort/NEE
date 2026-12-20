@@ -181,7 +181,7 @@ PR 2:
 - [x] **5. History buffers and invalidation** — radiance and view-depth
       targets, resize/enable/explicit invalidation; CPU tests for the
       lifecycle predicates.
-- [ ] **6. Jitter, reprojection, reject, accumulate** — hash jitter bounds
+- [x] **6. Jitter, reprojection, reject, accumulate** — hash jitter bounds
       CPU-tested (within ±0.5 px), reprojection reject predicate
       CPU-tested (accept on match, reject on displacement, scale the
       threshold), blend curve CPU-tested; GL convergence tests per 2.4.
