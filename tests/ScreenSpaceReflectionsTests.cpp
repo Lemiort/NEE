@@ -88,6 +88,52 @@ TEST(ScreenSpaceReflectionMaths, ScreenPixelFootprintCoversTheViewportHeight) {
                 2.0F * glm::tan(glm::radians(30.0F)), 1e-6F);
 }
 
+TEST(ScreenSpaceReflectionMaths, DepthSlackKeepsWorldToleranceConstant) {
+    // At zero widen the slack's implied world tolerance, slack converted
+    // back through dw/dd = f*n/((f-n)*d*d), is thickness*depthBiasScale
+    // however far the point: the slack's one-over-d-squared shrink
+    // cancels the window depth's compression exactly.
+    const float thickness = 0.1F;
+    const float depthBiasScale = 0.1F;
+    const float nearPlane = 0.1F;
+    const float farPlane = 1000.0F;
+    for (const float distance : {1.0F, 10.0F, 100.0F, 500.0F}) {
+        const float slack = DepthSlack(distance, thickness, depthBiasScale,
+                                       0.0F, nearPlane, farPlane);
+        const float tolerance = slack * distance * distance *
+                                (farPlane - nearPlane) / (farPlane * nearPlane);
+        EXPECT_GT(slack, 0.0F);
+        EXPECT_NEAR(tolerance, thickness * depthBiasScale, 1e-6F);
+    }
+}
+
+TEST(ScreenSpaceReflectionMaths, DepthSlackGrowsWithTheWidenTerm) {
+    // At a fixed distance the slack grows monotonically with the widen
+    // term, and the growth is exactly the tolerance's: thickness times
+    // depthBiasScale times (1 + distance * slackWidenScale).
+    const float distance = 50.0F;
+    float previous = DepthSlack(distance, 0.1F, 0.1F, 0.0F, 0.1F, 1000.0F);
+    for (const float widen : {0.001F, 0.01F, 0.1F}) {
+        const float slack =
+            DepthSlack(distance, 0.1F, 0.1F, widen, 0.1F, 1000.0F);
+        EXPECT_GT(slack, previous);
+        previous = slack;
+    }
+    const float widened =
+        DepthSlack(distance, 0.1F, 0.1F, 0.1F, 0.1F, 1000.0F);
+    const float tolerance = widened * distance * distance *
+                            (1000.0F - 0.1F) / (1000.0F * 0.1F);
+    EXPECT_NEAR(tolerance, 0.01F * (1.0F + distance * 0.1F), 1e-6F);
+}
+
+TEST(ScreenSpaceReflectionMaths, DepthSlackFallsToZeroOnADegenerateProjection) {
+    // far <= near has no positive conversion factor: the slack falls to
+    // zero rather than dividing by zero or going negative, and the
+    // compare runs strict.
+    EXPECT_FLOAT_EQ(DepthSlack(10.0F, 0.1F, 0.1F, 0.0F, 1000.0F, 0.1F), 0.0F);
+    EXPECT_FLOAT_EQ(DepthSlack(10.0F, 0.1F, 0.1F, 1.0F, 1.0F, 1.0F), 0.0F);
+}
+
 TEST(ScreenSpaceReflectionMaths, RoughnessWeightFadesAcrossTheBand) {
     // Full weight at or below the band's start, none at or above its end,
     // eased between.
@@ -143,7 +189,8 @@ TEST(ScreenSpaceReflectionMaths, ReflectionFMixesDielectricAndConductor) {
 TEST(ScreenSpaceReflectionSettings, DefaultsAreThePlansDecisions) {
     // Off by default; a screen-constant march of up to 48 steps over 10
     // metres; the roughness band 0.45 to 0.75; a tenth of a metre of
-    // thickness; steps at their natural length.
+    // thickness; the slack's widen term off; steps at their natural
+    // length.
     const ScreenSpaceReflectionSettings settings;
     EXPECT_FALSE(settings.enabled);
     EXPECT_EQ(settings.maxSteps, 48);
@@ -151,5 +198,6 @@ TEST(ScreenSpaceReflectionSettings, DefaultsAreThePlansDecisions) {
     EXPECT_FLOAT_EQ(settings.roughnessStart, 0.45F);
     EXPECT_FLOAT_EQ(settings.roughnessEnd, 0.75F);
     EXPECT_FLOAT_EQ(settings.thickness, 0.1F);
+    EXPECT_FLOAT_EQ(settings.slackWidenScale, 0.0F);
     EXPECT_FLOAT_EQ(settings.stepScale, 1.0F);
 }

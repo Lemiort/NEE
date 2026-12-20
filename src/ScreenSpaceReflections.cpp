@@ -39,6 +39,20 @@ float ScreenPixelFootprint(float fovDegrees, GLsizei viewportHeight) {
            std::max(viewportHeight, 1);
 }
 
+float DepthSlack(float distance, float thickness, float depthBiasScale,
+                 float slackWidenScale, float nearPlane, float farPlane) {
+    // Window depth compresses as dw/dd = f*n/((f-n)*d*d); a degenerate
+    // projection (far <= near) has no positive factor, so the slack falls
+    // to zero and the compare runs strict.
+    const float depthSpan = farPlane - nearPlane;
+    if (depthSpan <= 0.0F)
+        return 0.0F;
+    const float worldTolerance =
+        thickness * depthBiasScale * (1.0F + distance * slackWidenScale);
+    return worldTolerance * nearPlane * farPlane /
+           (depthSpan * std::max(distance * distance, 1e-6F));
+}
+
 float RoughnessWeight(float roughness, float roughnessStart,
                       float roughnessEnd) {
     return 1.0F - SmoothStep(roughnessStart, roughnessEnd, roughness);
@@ -193,6 +207,8 @@ void ScreenSpaceReflections::Render(GBuffer& gBuffer,
                        glm::value_ptr(viewProjection));
     glUniform3fv(location("cameraPosition"), 1,
                  glm::value_ptr(camera.GetPos()));
+    glUniform1f(location("nearPlane"), camera.GetZNear());
+    glUniform1f(location("farPlane"), camera.GetZFar());
     glUniform2f(location("targetSize"), static_cast<float>(width),
                 static_cast<float>(height));
     glUniform1f(location("pixelFootprint"),
@@ -201,6 +217,7 @@ void ScreenSpaceReflections::Render(GBuffer& gBuffer,
     glUniform1f(location("maxDistance"), settings.maxDistance);
     glUniform1f(location("stepScale"), settings.stepScale);
     glUniform1f(location("thickness"), settings.thickness);
+    glUniform1f(location("slackWidenScale"), settings.slackWidenScale);
     glUniform1f(location("roughnessStart"), settings.roughnessStart);
     glUniform1f(location("roughnessEnd"), settings.roughnessEnd);
     glUniform1f(location("exposureScale"),

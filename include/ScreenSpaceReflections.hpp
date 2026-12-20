@@ -31,8 +31,12 @@ struct ScreenSpaceReflectionSettings {
     float roughnessStart{0.45F};
     float roughnessEnd{0.75F};
     // The march starts this far in front of a surface, and the depth
-    // compare gives it the same slack, widened for the point's distance.
+    // compare gives it the same slack as a world tolerance.
     float thickness{0.1F};
+    // The slack's widen term: the world tolerance grows by this fraction
+    // of the point's distance, so it grows where the noise does. Zero,
+    // the default, keeps the tolerance constant with distance.
+    float slackWidenScale{0.0F};
     float stepScale{1.0F};
 };
 
@@ -48,6 +52,14 @@ struct ScreenSpaceReflectionSettings {
 
 [[nodiscard]] float ScreenPixelFootprint(float fovDegrees,
                                          GLsizei viewportHeight);
+
+// The window-depth slack the depth compare allows: the march's world
+// tolerance, widened by slackWidenScale, converted through the
+// projection's dw/dd = f*n/((f-n)*d*d). A degenerate far <= near
+// projection has no positive factor and gives zero slack.
+[[nodiscard]] float DepthSlack(float distance, float thickness,
+                               float depthBiasScale, float slackWidenScale,
+                               float nearPlane, float farPlane);
 
 [[nodiscard]] float RoughnessWeight(float roughness, float roughnessStart,
                                     float roughnessEnd);

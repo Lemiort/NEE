@@ -29,10 +29,20 @@ uniform int maxSteps = 48;
 uniform float maxDistance = 10.0;
 uniform float stepScale = 1.0;
 
-// The march starts this far in front of a surface; depthBiasScale turns
-// world thickness into window depth, which compresses with distance.
+// The march starts this far in front of a surface; depthBiasScale scales
+// that thickness into the world tolerance the depth compare allows.
 uniform float thickness = 0.1;
 uniform float depthBiasScale = 0.1;
+
+// The camera's clip range: the slack converts its world tolerance into
+// window depth through the projection's dw/dd = f*n/((f-n)*d*d) factor.
+uniform float nearPlane = 0.1;
+uniform float farPlane = 1000.0;
+
+// The tolerance's widen term: it grows by this fraction of the point's
+// distance, so the slack grows where the reconstruction noise does. Zero
+// keeps the tolerance constant with distance.
+uniform float slackWidenScale = 0.0;
 
 // Full reflection weight below roughnessStart, none by roughnessEnd.
 uniform float roughnessStart = 0.45;
@@ -77,7 +87,9 @@ vec3 marchStart(vec3 position, vec3 normal)
 }
 
 // The depth compare happens in window space, where perspective compresses
-// depth with distance; the slack widens for the point's distance.
+// depth with distance: dw/dd = f*n/((f-n)*d*d). The slack converts the
+// march's world tolerance, constant or widened with distance by
+// slackWidenScale, into window depth through that factor.
 bool occludedByDepth(vec2 uv, vec3 position, float distance)
 {
     vec4 clip = gViewProjection * vec4(position, 1.0);
@@ -85,7 +97,15 @@ bool occludedByDepth(vec2 uv, vec3 position, float distance)
         return false;  // behind the camera: not in front of anything
     float pointDepth = 0.5 * clip.z / clip.w + 0.5;
     float storedDepth = texture(gDepthSampler, uv).r;
-    float slack = thickness * depthBiasScale / max(distance * distance, 1e-6);
+    // A degenerate projection (far <= near) has no positive conversion
+    // factor; the slack falls to zero and the compare runs strict.
+    float depthSpan = farPlane - nearPlane;
+    float worldTolerance =
+        thickness * depthBiasScale * (1.0 + distance * slackWidenScale);
+    float slack = depthSpan > 0.0
+                      ? worldTolerance * nearPlane * farPlane /
+                            (depthSpan * max(distance * distance, 1e-6))
+                      : 0.0;
     return pointDepth > storedDepth + slack;
 }
 
