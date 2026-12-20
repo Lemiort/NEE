@@ -174,7 +174,7 @@ PR 1:
       small emissive dot mirrored in a gloss floor and asserts the
       reflection spreads over several pixels with its energy conserved
       within tolerance.
-- [ ] **4. Demo proof** — striped emissive panel in the showcase, `--shot`
+- [x] **4. Demo proof** — striped emissive panel in the showcase, `--shot`
       evidence; full build + ctest green.
 
 PR 2:
