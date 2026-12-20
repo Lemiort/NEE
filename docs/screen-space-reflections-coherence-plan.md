@@ -178,7 +178,7 @@ PR 1:
       evidence; full build + ctest green.
 
 PR 2:
-- [ ] **5. History buffers and invalidation** — radiance and view-depth
+- [x] **5. History buffers and invalidation** — radiance and view-depth
       targets, resize/enable/explicit invalidation; CPU tests for the
       lifecycle predicates.
 - [ ] **6. Jitter, reprojection, reject, accumulate** — hash jitter bounds
