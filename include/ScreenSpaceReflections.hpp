@@ -3,6 +3,7 @@
 
 #include <glad/gl.h>
 
+#include <array>
 #include <glm/ext/matrix_float4x4.hpp>
 #include <glm/ext/vector_float2.hpp>
 #include <glm/ext/vector_float3.hpp>
@@ -38,6 +39,16 @@ struct ScreenSpaceReflectionSettings {
     // the default, keeps the tolerance constant with distance.
     float slackWidenScale{0.0F};
     float stepScale{1.0F};
+    // The hit blur kernel: a coherence filter smearing the lit hit colour
+    // by a couple of pixels to hide the march's hit disagreement between
+    // neighbouring pixels — not the prefiltered-environment blur the main
+    // plan's decision 5 rejected. The radius in pixels is the roughness
+    // times hitBlurScale, stretched by the hit's fraction of maxDistance
+    // and clamped to hitBlurMaxRadius; roughness zero collapses the
+    // kernel to its centre tap, so true mirrors stay sharp.
+    float hitBlurScale{8.0F};
+    float hitBlurDistanceStretch{1.0F};
+    float hitBlurMaxRadius{3.0F};
 };
 
 // The pure maths of the march, kept in step with
@@ -79,6 +90,31 @@ inline constexpr float kMinStepScale = 0.25F;
 // step unscaled.
 [[nodiscard]] float DepthAwareStepLength(float stepLength, float thickness,
                                          float gap, float band);
+
+// The hit blur kernel: a fixed normalised cross of five taps, the twin of
+// the shader's kHitBlurOffsets and kHitBlurWeights. The offsets are unit
+// vectors the blur radius scales into pixels; the weights sum to one, so
+// the blurred colour conserves the hit's energy.
+inline constexpr std::array<glm::vec2, 5> kHitBlurKernelOffsets = {
+    glm::vec2(0.0F, 0.0F),
+    glm::vec2(1.0F, 0.0F),
+    glm::vec2(-1.0F, 0.0F),
+    glm::vec2(0.0F, 1.0F),
+    glm::vec2(0.0F, -1.0F),
+};
+inline constexpr std::array<float, 5> kHitBlurKernelWeights = {
+    0.4F, 0.15F, 0.15F, 0.15F, 0.15F,
+};
+
+// The hit blur's radius in pixels: the roughness times hitBlurScale,
+// stretched by the hit's fraction of the march's budget and clamped to
+// hitBlurMaxRadius. Roughness zero gives a zero radius: the kernel
+// collapses onto its centre tap and true mirrors stay sharp. The shader's
+// hit branch is its twin.
+[[nodiscard]] float HitBlurRadius(float roughness, float hitDistance,
+                                  float maxDistance, float hitBlurScale,
+                                  float hitBlurDistanceStretch,
+                                  float hitBlurMaxRadius);
 
 [[nodiscard]] float RoughnessWeight(float roughness, float roughnessStart,
                                     float roughnessEnd);

@@ -48,6 +48,18 @@ uniform float slackWidenScale = 0.0;
 uniform float roughnessStart = 0.45;
 uniform float roughnessEnd = 0.75;
 
+// The hit blur kernel: a coherence filter smearing the lit hit colour by
+// a couple of pixels to hide the march's hit disagreement between
+// neighbouring pixels — not the prefiltered-environment blur the main
+// plan's decision 5 rejected: it blurs the already-lit hit colour, not a
+// BRDF lobe, and needs no prefiltered radiance. The radius in pixels is
+// the roughness times hitBlurScale, stretched by the hit's fraction of
+// maxDistance and clamped to hitBlurMaxRadius; roughness zero collapses
+// the kernel to its centre tap, so true mirrors stay sharp.
+uniform float hitBlurScale = 8.0;
+uniform float hitBlurDistanceStretch = 1.0;
+uniform float hitBlurMaxRadius = 3.0;
+
 uniform float fadeStart = 0.9;  // distance fade: reflections start to fade at...
 uniform float fadeEnd = 1.0;  // ...this fraction of maxDistance and are gone
 uniform float screenFadeStart = 0.8;  // screen-edge fade: start at this |uv-0.5| fraction
@@ -72,6 +84,17 @@ const int kRefineIterations = 6;
 // The floor of the gap ratio in the depth-aware step cap: a step inside
 // the band shrinks by at least this fraction of its length.
 const float kMinStepScale = 0.25;
+
+// The hit blur kernel: a fixed normalised cross of five taps, the twin of
+// ScreenSpaceReflections.hpp's kHitBlurKernelOffsets and
+// kHitBlurKernelWeights. The offsets are unit vectors the blur radius
+// scales into pixels; the weights sum to one, so the blurred colour
+// conserves the hit's energy.
+const int kHitBlurTapCount = 5;
+const vec2 kHitBlurOffsets[5] = vec2[5](vec2(0.0), vec2(1.0, 0.0),
+                                        vec2(-1.0, 0.0), vec2(0.0, 1.0),
+                                        vec2(0.0, -1.0));
+const float kHitBlurWeights[5] = float[5](0.4, 0.15, 0.15, 0.15, 0.15);
 
 // Schlick's approximation, the twin of Pbr.hpp's FresnelSchlick; SSR has no
 // light direction, so the cosine is the view's against the normal.
@@ -250,10 +273,35 @@ void main()
         if (!screenUv(point, hitUv) ||
             hitUv.x < 0.0 || hitUv.x > 1.0 || hitUv.y < 0.0 || hitUv.y > 1.0)
             discard;
-        // The hit's colour is the light target at the hit pixel: the surface
-        // as rendered, not re-lit.
-        vec3 hitColor = texture(gLightSampler, hitUv).rgb;
         float hitDistance = length(point - cameraPosition);
+        // The hit's colour is the light target around the hit pixel: the
+        // surface as rendered, not re-lit. The kernel smears it by the
+        // blur radius — the roughness scaled, stretched by the hit's
+        // fraction of the march's budget, clamped — so neighbouring
+        // pixels' disagreeing hits land as a soft patch rather than lone
+        // dots. Roughness zero gives a zero radius: the taps collapse
+        // onto the hit pixel and true mirrors stay sharp.
+        float blurRadius = clamp(
+            roughness * hitBlurScale *
+                (1.0 + hitDistance / maxDistance * hitBlurDistanceStretch),
+            0.0, hitBlurMaxRadius);
+        vec2 blurStep = blurRadius / targetSize;
+        vec3 hitColor = vec3(0.0);
+        float blurWeight = 0.0;
+        for (int i = 0; i < kHitBlurTapCount; ++i)
+        {
+            vec2 tapUv = hitUv + kHitBlurOffsets[i] * blurStep;
+            if (tapUv.x < 0.0 || tapUv.x > 1.0 || tapUv.y < 0.0 ||
+                tapUv.y > 1.0)
+                continue;
+            hitColor += texture(gLightSampler, tapUv).rgb * kHitBlurWeights[i];
+            blurWeight += kHitBlurWeights[i];
+        }
+        // Taps that leave the screen are dropped and the rest
+        // renormalised; if every tap is dropped, the clamped centre tap
+        // stands alone.
+        hitColor = blurWeight > 0.0 ? hitColor / blurWeight
+                                    : texture(gLightSampler, hitUv).rgb;
         float distanceFade = 1.0 - smoothstep(fadeStart * maxDistance,
                                               fadeEnd * maxDistance, hitDistance);
         vec2 edge = abs(hitUv - 0.5) * 2.0;

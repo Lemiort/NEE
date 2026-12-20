@@ -212,6 +212,77 @@ TEST(ScreenSpaceReflectionMaths, DepthAwareStepIgnoresADegenerateBand) {
     EXPECT_FLOAT_EQ(DepthAwareStepLength(0.5F, 0.1F, 0.001F, band), 0.5F);
 }
 
+TEST(ScreenSpaceReflectionMaths, HitBlurRadiusIsZeroForAMirror) {
+    // Roughness zero collapses the kernel onto its centre tap: true
+    // mirrors stay sharp however far the hit lies.
+    EXPECT_FLOAT_EQ(HitBlurRadius(0.0F, 0.0F, 10.0F, 8.0F, 1.0F, 3.0F), 0.0F);
+    EXPECT_FLOAT_EQ(HitBlurRadius(0.0F, 10.0F, 10.0F, 8.0F, 1.0F, 3.0F), 0.0F);
+}
+
+TEST(ScreenSpaceReflectionMaths, HitBlurRadiusGrowsWithRoughnessAndDistance) {
+    // Linear in each factor: the roughness scales the radius at the
+    // march's start, and the hit's fraction of the budget stretches it.
+    EXPECT_NEAR(HitBlurRadius(0.1F, 0.0F, 10.0F, 8.0F, 1.0F, 3.0F), 0.8F,
+                1e-6F);
+    EXPECT_NEAR(HitBlurRadius(0.2F, 0.0F, 10.0F, 8.0F, 1.0F, 3.0F), 1.6F,
+                1e-6F);
+    EXPECT_NEAR(HitBlurRadius(0.1F, 5.0F, 10.0F, 8.0F, 1.0F, 3.0F), 1.2F,
+                1e-6F);
+    EXPECT_NEAR(HitBlurRadius(0.1F, 10.0F, 10.0F, 8.0F, 1.0F, 3.0F), 1.6F,
+                1e-6F);
+    // Monotone in both: a rougher surface or a farther hit never blurs
+    // less.
+    float previousRoughness = 0.0F;
+    for (const float roughness : {0.0F, 0.1F, 0.22F, 0.5F}) {
+        const float radius =
+            HitBlurRadius(roughness, 5.0F, 10.0F, 8.0F, 1.0F, 3.0F);
+        EXPECT_GE(radius, previousRoughness);
+        previousRoughness = radius;
+    }
+    float previousDistance = 0.0F;
+    for (const float distance : {0.0F, 2.5F, 5.0F, 10.0F}) {
+        const float radius =
+            HitBlurRadius(0.22F, distance, 10.0F, 8.0F, 1.0F, 3.0F);
+        EXPECT_GE(radius, previousDistance);
+        previousDistance = radius;
+    }
+}
+
+TEST(ScreenSpaceReflectionMaths, HitBlurRadiusClampsAtTheMaximum) {
+    // The clamp holds the worst hit to the maximum: Mechapunk-style glass
+    // at roughness 0.22 blurs 1.76 pixels near and reaches the clamp of
+    // three at the march's end — a couple of pixels of coherence,
+    // whatever the distance.
+    EXPECT_NEAR(HitBlurRadius(0.22F, 0.0F, 10.0F, 8.0F, 1.0F, 3.0F), 1.76F,
+                1e-5F);
+    EXPECT_FLOAT_EQ(HitBlurRadius(0.22F, 10.0F, 10.0F, 8.0F, 1.0F, 3.0F),
+                    3.0F);
+    EXPECT_FLOAT_EQ(HitBlurRadius(1.0F, 10.0F, 10.0F, 8.0F, 1.0F, 3.0F),
+                    3.0F);
+}
+
+TEST(ScreenSpaceReflectionMaths, HitBlurKernelIsANormalisedCross) {
+    // The weights sum to one, so the blurred colour conserves the hit's
+    // energy; the centre carries the most and the four arms share the
+    // rest equally.
+    float sum = 0.0F;
+    for (const float weight : kHitBlurKernelWeights)
+        sum += weight;
+    EXPECT_NEAR(sum, 1.0F, 1e-6F);
+    EXPECT_FLOAT_EQ(kHitBlurKernelWeights[0], 0.4F);
+    for (std::size_t i = 1; i < kHitBlurKernelWeights.size(); ++i)
+        EXPECT_FLOAT_EQ(kHitBlurKernelWeights[i], 0.15F);
+    // The offsets are the unit cross the shader mirrors, centre first.
+    const std::array<glm::vec2, 5> expectedCross = {
+        glm::vec2(0.0F, 0.0F),
+        glm::vec2(1.0F, 0.0F),
+        glm::vec2(-1.0F, 0.0F),
+        glm::vec2(0.0F, 1.0F),
+        glm::vec2(0.0F, -1.0F),
+    };
+    EXPECT_EQ(kHitBlurKernelOffsets, expectedCross);
+}
+
 TEST(ScreenSpaceReflectionMaths, RoughnessWeightFadesAcrossTheBand) {
     // Full weight at or below the band's start, none at or above its end,
     // eased between.
@@ -268,7 +339,10 @@ TEST(ScreenSpaceReflectionSettings, DefaultsAreThePlansDecisions) {
     // Off by default; a screen-constant march of up to 48 steps over 10
     // metres; the roughness band 0.45 to 0.75; a tenth of a metre of
     // thickness; the slack's widen term off; steps at their natural
-    // length.
+    // length; the hit blur at eight pixels of radius per unit roughness,
+    // stretched by the hit's fraction of the budget and held to three
+    // pixels — Mechapunk-style glass at 0.22 lands at 1.76 pixels, and
+    // roughness zero stays sharp.
     const ScreenSpaceReflectionSettings settings;
     EXPECT_FALSE(settings.enabled);
     EXPECT_EQ(settings.maxSteps, 48);
@@ -278,4 +352,7 @@ TEST(ScreenSpaceReflectionSettings, DefaultsAreThePlansDecisions) {
     EXPECT_FLOAT_EQ(settings.thickness, 0.1F);
     EXPECT_FLOAT_EQ(settings.slackWidenScale, 0.0F);
     EXPECT_FLOAT_EQ(settings.stepScale, 1.0F);
+    EXPECT_FLOAT_EQ(settings.hitBlurScale, 8.0F);
+    EXPECT_FLOAT_EQ(settings.hitBlurDistanceStretch, 1.0F);
+    EXPECT_FLOAT_EQ(settings.hitBlurMaxRadius, 3.0F);
 }

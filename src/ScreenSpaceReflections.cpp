@@ -71,6 +71,18 @@ float DepthAwareStepLength(float stepLength, float thickness, float gap,
     return std::max(stepLength * ratio, thickness * 0.25F);
 }
 
+float HitBlurRadius(float roughness, float hitDistance, float maxDistance,
+                    float hitBlurScale, float hitBlurDistanceStretch,
+                    float hitBlurMaxRadius) {
+    // The roughness scaled, stretched by the hit's fraction of the march's
+    // budget and clamped to the maximum: roughness zero gives a zero
+    // radius and the kernel collapses onto its centre tap.
+    const float radius =
+        roughness * hitBlurScale * (1.0F + hitDistance / maxDistance *
+                                        hitBlurDistanceStretch);
+    return std::clamp(radius, 0.0F, hitBlurMaxRadius);
+}
+
 float RoughnessWeight(float roughness, float roughnessStart,
                       float roughnessEnd) {
     return 1.0F - SmoothStep(roughnessStart, roughnessEnd, roughness);
@@ -238,6 +250,10 @@ void ScreenSpaceReflections::Render(GBuffer& gBuffer,
     glUniform1f(location("slackWidenScale"), settings.slackWidenScale);
     glUniform1f(location("roughnessStart"), settings.roughnessStart);
     glUniform1f(location("roughnessEnd"), settings.roughnessEnd);
+    glUniform1f(location("hitBlurScale"), settings.hitBlurScale);
+    glUniform1f(location("hitBlurDistanceStretch"),
+                settings.hitBlurDistanceStretch);
+    glUniform1f(location("hitBlurMaxRadius"), settings.hitBlurMaxRadius);
     glUniform1f(location("exposureScale"),
                 std::pow(2.0F, -camera.GetExposure().ev100));
     UploadSkyUniforms(*marchShader_);

@@ -3483,6 +3483,168 @@ TEST_F(OpenGLRender, MirrorFloorReflectsPanelIntoTheLightTarget) {
     EXPECT_GT(after[pixel + 2], 3.0F * after[pixel]);
 }
 
+TEST_F(OpenGLRender, GlossFloorSpreadsADotReflectionWithItsEnergyConserved) {
+    // A small emissive dot mirrored in a gloss floor: the hit blur
+    // spreads the folded reflection over more pixels than the single tap
+    // does, while the total energy holds — the kernel's weights are
+    // normalised, so the blur redistributes the dot's light without
+    // adding or destroying any. The dot hangs before a dim, uniform
+    // backdrop: the kernel's arms that leave the dot's patch land on the
+    // backdrop rather than on black, and the floor pixels whose own hit
+    // grazes past the dot gain its light from those arms — the spread
+    // this test measures. Differencing the no-reflection frame isolates
+    // the folded reflection alone.
+    Pipelines pipelines = MakePipelines(/*withScreenSpaceReflections=*/true);
+
+    // A full-metal white floor with a flat normal map: its F0 is the base
+    // colour, white, so the Fresnel reflectance is 1 at any angle and the
+    // stored normal is exact.
+    const auto floorMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{pipelines.meshShader});
+    floorMaterial->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    floorMaterial->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    floorMaterial->SetOcclusionTexture(SolidTexture({255, 255, 255, 255}));
+    floorMaterial->SetMetallic(1.0F);
+    floorMaterial->SetRoughness(0.2F);  // below the band's start: full weight
+    Mesh floorMesh(gsl_lite::not_null{floorMaterial},
+                   Asset("models/cube2x2x2.obj").string());
+
+    // The dot's and the backdrop's roughness both sit above the band's
+    // end: the march discards their own pixels, so the difference carries
+    // the floor's reflection alone.
+    const auto dotMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{pipelines.meshShader});
+    dotMaterial->SetEmissiveTexture(SolidTexture({255, 255, 255, 255}));
+    dotMaterial->SetEmissiveColor({0.25F, 0.5F, 1.0F});
+    dotMaterial->SetRoughness(0.9F);
+    Mesh dotMesh(gsl_lite::not_null{dotMaterial},
+                 Asset("models/cube2x2x2.obj").string());
+
+    const auto backdropMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{pipelines.meshShader});
+    backdropMaterial->SetEmissiveTexture(SolidTexture({255, 255, 255, 255}));
+    // Dim enough that the backdrop's own fold stays under the spread
+    // threshold: every pixel above it in the blurred frame carries the
+    // dot's light, not the backdrop's.
+    backdropMaterial->SetEmissiveColor({0.008F, 0.008F, 0.008F});
+    backdropMaterial->SetRoughness(0.9F);
+    Mesh backdropMesh(gsl_lite::not_null{backdropMaterial},
+                      Asset("models/cube2x2x2.obj").string());
+
+    // The floor's top face sits at y = -1 (the 2x2x2 cube scaled 4 at
+    // y = -5). The dot rides the reflection ray of the pixel the test
+    // measures: the camera ray through it meets the floor, and reflecting
+    // about the floor's up normal puts the dot three metres out along the
+    // ray — small enough to mirror as a dot rather than a panel. The
+    // backdrop closes the scene behind it: the 2x2x2 cube scaled 8 by 4
+    // by a quarter stands at z = -8, its front face rising from the
+    // floor's far edge.
+    const glm::vec3 ray = CameraRay(64, 3);
+    const glm::vec3 surface = ray * (-1.0F / ray.y);
+    const glm::vec3 direction =
+        ReflectionDirection(-surface, glm::vec3(0.0F, 1.0F, 0.0F));
+    const glm::vec3 dotCentre = surface + direction * 3.0F;
+
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        floorMesh,
+        Transform{.position = {0.0F, -5.0F, -4.0F}, .scale = glm::vec3(4.0F)},
+        floorMaterial);
+    queue.SubmitOpaqueMesh(
+        dotMesh,
+        Transform{.position = dotCentre, .scale = glm::vec3(0.12F)},
+        dotMaterial);
+    queue.SubmitOpaqueMesh(
+        backdropMesh,
+        Transform{.position = {0.0F, 3.0F, -8.125F},
+                  .scale = glm::vec3(8.0F, 4.0F, 0.25F)},
+        backdropMaterial);
+
+    Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    // An EV100 of 1 halves the light, as in the mirror test: the dot's
+    // blue lands at 0.5 pre-exposed.
+    camera.SetExposure(Exposure(1.0F));
+    const SceneView view{.camera = camera, .queue = queue};
+
+    const auto render = [&](const ScreenSpaceReflectionSettings& settings) {
+        pipelines.deferred->SetScreenSpaceReflections(settings);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+        glClear(GL_COLOR_BUFFER_BIT);
+        pipelines.deferred->Render(view, *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize,
+                                kSize);
+    };
+
+    // The frame without the fold: the dot's and the backdrop's emissive
+    // alone, the floor black.
+    const auto bare = render(ScreenSpaceReflectionSettings{.enabled = false});
+    // The single tap the kernel replaced: a zero radius collapses it onto
+    // the hit pixel, the pass's old fetch.
+    const auto singleTap = render(ScreenSpaceReflectionSettings{
+        .enabled = true, .stepScale = 4.0F, .hitBlurScale = 0.0F});
+    // The blurred fold: the default kernel, its radius a couple of
+    // pixels at the dot's distance.
+    const auto blurred = render(
+        ScreenSpaceReflectionSettings{.enabled = true, .stepScale = 4.0F});
+
+    // The folded reflection alone: what each pass added to the
+    // no-reflection frame. The dot's blue channel carries its strongest
+    // component, so the spread and the energy are measured on it.
+    const auto reflect = [](const std::vector<float>& folded,
+                            const std::vector<float>& base) {
+        std::vector<float> reflection(folded.size());
+        for (std::size_t i = 0; i < folded.size(); ++i)
+            reflection[i] = folded[i] - base[i];
+        return reflection;
+    };
+    const std::vector<float> blurredReflection = reflect(blurred, bare);
+    const std::vector<float> singleTapReflection = reflect(singleTap, bare);
+    const auto blueAt = [](const std::vector<float>& values, int row,
+                           int column) {
+        return values[static_cast<std::size_t>((row * kSize + column) * 4 + 2)];
+    };
+
+    int blurredPixels = 0;
+    int singleTapPixels = 0;
+    float blurredEnergy = 0.0F;
+    float singleTapEnergy = 0.0F;
+    for (int row = 0; row < kSize; ++row) {
+        for (int column = 0; column < kSize; ++column) {
+            const float blurredBlue = blueAt(blurredReflection, row, column);
+            const float singleTapBlue =
+                blueAt(singleTapReflection, row, column);
+            blurredEnergy += blurredBlue;
+            singleTapEnergy += singleTapBlue;
+            blurredPixels += blurredBlue > 0.01F ? 1 : 0;
+            singleTapPixels += singleTapBlue > 0.01F ? 1 : 0;
+        }
+    }
+    // The dot mirrors at all, and the blur spreads the reflection over
+    // more pixels than the single tap: the kernel's arms reach the dot
+    // from reflecting pixels whose own hit lands on the backdrop beside
+    // it, lighting them above the threshold the single tap leaves them
+    // at.
+    EXPECT_GE(singleTapPixels, 1);
+    EXPECT_GE(blurredPixels, 3);
+    EXPECT_GT(blurredPixels, singleTapPixels);
+    // The total energy holds against the single tap's: the weights are
+    // normalised, so the blur redistributes the dot's light without
+    // adding or destroying any. Exact conservation needs the taps to
+    // stay on equally bright content; here the dot is bright against a
+    // dark backdrop, so the anchors at the smear's rim bleed some of
+    // their light into the dark, which the kernel never wins back — a
+    // few percent on this scene, which the tolerance covers with room
+    // to spare. Anything that broke the kernel's normalisation — a
+    // weight sum off one, a radius in the wrong units — would shift
+    // the total by tens of percent or more, well clear of it. The
+    // half-float scratch and fold, and the bilinear taps' sub-texel
+    // shifts, sit far under.
+    EXPECT_NEAR(blurredEnergy, singleTapEnergy,
+                0.02F + 0.10F * singleTapEnergy);
+}
+
 TEST_F(OpenGLRender, RoughFloorReflectsNothing) {
     // The same scene with the floor's roughness above the band's end: the
     // roughness gate discards the march, so the pixel that the mirror floor
