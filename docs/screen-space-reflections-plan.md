@@ -151,7 +151,10 @@ rains) roughness-dropped streets are the showcase.
       temporal accumulation against the moving camera, forward-pipeline
       support, and reflection probes for off-screen quality. Triggers:
       visible shimmer or a frame-time problem in Mechapunk, or off-screen
-      reflections becoming a requirement.
+      reflections becoming a requirement. The trace family (reflections
+      shattering into stretched fragments on glossy surfaces) is scoped in
+      `docs/screen-space-reflections-coherence-plan.md`: PR 1 marches
+      coherently, PR 2 is the temporal half of this subtask.
 
 Downstream, in Mechapunk (separate repository, not a subtask here): give the
 glass pieces low roughness so they enter the gate, keep the rain-driven
