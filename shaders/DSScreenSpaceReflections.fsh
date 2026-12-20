@@ -186,9 +186,18 @@ void main()
         if (occludedByDepth(sampleUv, point, pointDistance) &&
             abs(pointDistance - viewerDistance) >= hitViewerRange)
         {
-            hit = true;
-            point = refineHit(lastClear, point);
-            break;
+            // The refine can pull the hit back inside the band: on a
+            // grazing plane the bisected point lands on the start surface's
+            // own frames and rims. The band rejects those, so it is
+            // re-checked at the refined point and the march steps on.
+            const vec3 refined = refineHit(lastClear, point);
+            if (abs(length(refined - cameraPosition) - viewerDistance) >=
+                hitViewerRange)
+            {
+                hit = true;
+                point = refined;
+                break;
+            }
         }
     }
 
