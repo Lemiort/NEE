@@ -128,6 +128,15 @@ inline constexpr std::array<float, 5> kHitBlurKernelWeights = {
 [[nodiscard]] glm::vec3 ReflectionF0(const glm::vec3& baseColor,
                                      float metallic);
 
+// The history targets' lifecycle decision: they carry into the next
+// frame only when they were valid before, the frame's size matches the
+// allocated targets, and neither the disabled-to-enabled edge nor an
+// explicit InvalidateHistory() has fired. A resize, the enable edge and
+// the explicit call each drop the history; a quiet, same-sized, enabled
+// frame keeps it.
+[[nodiscard]] bool HistoryIsValid(bool previousHistoryValid, bool sizeMatches,
+                                  bool enabledEdge, bool explicitlyInvalidated);
+
 class ScreenSpaceReflections {
 public:
     ScreenSpaceReflections(
@@ -152,6 +161,11 @@ public:
                 GLsizei height,
                 const ScreenSpaceReflectionSettings& settings);
 
+    // A camera cut makes the history stale the moment it lands; the call
+    // drops it and the next frame rebuilds it. Teleport detection via
+    // matrix deltas is fragile — an explicit call is honest.
+    void InvalidateHistory();
+
 private:
     void Resize(GLsizei width, GLsizei height);
     void Release();
@@ -162,8 +176,17 @@ private:
     GLuint scratchFbo_{};
     GLuint scratchTexture_{};
     GLuint foldFbo_{};
+    // The history targets: texture-only, never bound as a draw buffer.
+    GLuint historyRadianceTexture_{};
+    GLuint historyDepthTexture_{};
     GLsizei width_{};
     GLsizei height_{};
+    // The history lifecycle: the targets hold a usable frame, an
+    // InvalidateHistory() awaits the next Render, and the enabled state
+    // of the last frame the pass saw.
+    bool historyValid_{false};
+    bool historyInvalidated_{false};
+    bool enabledLastFrame_{false};
     SkySettings sky_{};
     VertexArray vertexArray_;
 };

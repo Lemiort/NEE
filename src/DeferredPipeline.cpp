@@ -172,16 +172,22 @@ void DeferredPipeline::Render(const SceneView& scene,
         }
     }
     // After the last light pass and before the sky, so the sky still
-    // overwrites its own pixels (decision 3 of the plan).
-    if (ssrPass_ != nullptr && ssrSettings_.enabled) {
+    // overwrites its own pixels (decision 3 of the plan). The pass is
+    // called every frame it is wired, even while disabled: it must see
+    // the disabled frames to know when it re-enables and drop its
+    // history.
+    if (ssrPass_ != nullptr) {
         ssrPass_->SetSky(postProcess_->GetSky());
         ssrPass_->Render(*gBuffer_, scene.camera, gBuffer_->GetWidth(),
                          gBuffer_->GetHeight(), ssrSettings_);
-        // The pass drew into framebuffers of its own with cull face off;
-        // the sky and what follow need the G-buffer at the camera's size.
-        gBuffer_->BindForWriting();
-        glViewport(0, 0, scene.camera.GetWidth(), scene.camera.GetHeight());
-        glEnable(GL_CULL_FACE);
+        if (ssrSettings_.enabled) {
+            // The pass drew into framebuffers of its own with cull face
+            // off; the sky and what follow need the G-buffer at the
+            // camera's size.
+            gBuffer_->BindForWriting();
+            glViewport(0, 0, scene.camera.GetWidth(), scene.camera.GetHeight());
+            glEnable(GL_CULL_FACE);
+        }
     }
     gBuffer_->BindForLightPass();
     glEnable(GL_DEPTH_TEST);

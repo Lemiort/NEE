@@ -356,3 +356,31 @@ TEST(ScreenSpaceReflectionSettings, DefaultsAreThePlansDecisions) {
     EXPECT_FLOAT_EQ(settings.hitBlurDistanceStretch, 1.0F);
     EXPECT_FLOAT_EQ(settings.hitBlurMaxRadius, 3.0F);
 }
+
+TEST(ScreenSpaceReflectionHistory, ASteadyEnabledFrameKeepsTheHistory) {
+    // The accumulation's steady state: a valid history at the allocated
+    // size, with neither the disabled-to-enabled edge nor an explicit
+    // invalidation on the frame, carries into the next frame. An invalid
+    // history is never resurrected by a quiet frame.
+    EXPECT_TRUE(HistoryIsValid(true, true, false, false));
+    EXPECT_FALSE(HistoryIsValid(false, true, false, false));
+}
+
+TEST(ScreenSpaceReflectionHistory, ResizeDropsTheHistory) {
+    // A size that no longer matches the allocated targets: the history
+    // texels belong to the old frame, and the targets are reallocated.
+    EXPECT_FALSE(HistoryIsValid(true, false, false, false));
+}
+
+TEST(ScreenSpaceReflectionHistory, TheEnableEdgeDropsTheHistory) {
+    // The frame the pass re-enables after a disabled stretch: the
+    // history predates it, and whatever changed meanwhile is invisible
+    // to the pass.
+    EXPECT_FALSE(HistoryIsValid(true, true, true, false));
+}
+
+TEST(ScreenSpaceReflectionHistory, AnExplicitCallDropsTheHistory) {
+    // InvalidateHistory() for a camera cut: teleport detection via
+    // matrix deltas is fragile; an explicit call is honest.
+    EXPECT_FALSE(HistoryIsValid(true, true, false, true));
+}

@@ -104,6 +104,16 @@ glm::vec3 ReflectionF0(const glm::vec3& baseColor, float metallic) {
     return glm::mix(glm::vec3(kDielectricReflectance), baseColor, metallic);
 }
 
+bool HistoryIsValid(bool previousHistoryValid, bool sizeMatches,
+                    bool enabledEdge, bool explicitlyInvalidated) {
+    // The history carries into the next frame only when all four stand
+    // together: a valid history, a size matching the allocated targets,
+    // and neither the disabled-to-enabled edge nor an explicit
+    // invalidation on this frame.
+    return previousHistoryValid && sizeMatches && !enabledEdge &&
+           !explicitlyInvalidated;
+}
+
 ScreenSpaceReflections::ScreenSpaceReflections(
     gsl_lite::not_null<std::shared_ptr<Shader>> marchShader,
     gsl_lite::not_null<std::shared_ptr<Shader>> foldShader)
@@ -129,21 +139,39 @@ void ScreenSpaceReflections::Release() {
     glNamedFramebufferTexture(scratchFbo_, GL_COLOR_ATTACHMENT0, 0, 0);
     glDeleteTextures(1, &scratchTexture_);
     scratchTexture_ = 0;
+    glDeleteTextures(1, &historyRadianceTexture_);
+    historyRadianceTexture_ = 0;
+    glDeleteTextures(1, &historyDepthTexture_);
+    historyDepthTexture_ = 0;
 }
 
 void ScreenSpaceReflections::Resize(GLsizei width, GLsizei height) {
     Release();
     width_ = width;
     height_ = height;
+    const auto sampling = [](GLuint texture, GLint filter) {
+        glTextureParameteri(texture, GL_TEXTURE_MIN_FILTER, filter);
+        glTextureParameteri(texture, GL_TEXTURE_MAG_FILTER, filter);
+        glTextureParameteri(texture, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTextureParameteri(texture, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    };
     glCreateTextures(GL_TEXTURE_2D, 1, &scratchTexture_);
     glTextureStorage2D(scratchTexture_, 1, GL_RGBA16F, width, height);
-    glTextureParameteri(scratchTexture_, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTextureParameteri(scratchTexture_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTextureParameteri(scratchTexture_, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTextureParameteri(scratchTexture_, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    sampling(scratchTexture_, GL_LINEAR);
     glNamedFramebufferTexture(scratchFbo_, GL_COLOR_ATTACHMENT0,
                               scratchTexture_, 0);
     glNamedFramebufferDrawBuffer(scratchFbo_, GL_COLOR_ATTACHMENT0);
+    // The history targets are texture-only, read only through
+    // reprojection — the scratch/fold discipline of decision 3 never
+    // binds them as a draw buffer. The radiance history blends colours
+    // bilinearly; the depth history stores view-space metres and compares
+    // per texel, so it samples nearest.
+    glCreateTextures(GL_TEXTURE_2D, 1, &historyRadianceTexture_);
+    glTextureStorage2D(historyRadianceTexture_, 1, GL_RGBA16F, width, height);
+    sampling(historyRadianceTexture_, GL_LINEAR);
+    glCreateTextures(GL_TEXTURE_2D, 1, &historyDepthTexture_);
+    glTextureStorage2D(historyDepthTexture_, 1, GL_R32F, width, height);
+    sampling(historyDepthTexture_, GL_NEAREST);
 }
 
 void ScreenSpaceReflections::UploadSkyUniforms(Shader& shader) const {
@@ -195,9 +223,21 @@ void ScreenSpaceReflections::Render(GBuffer& gBuffer,
                                     const Camera& camera, GLsizei width,
                                     GLsizei height,
                                     const ScreenSpaceReflectionSettings& settings) {
-    if (!settings.enabled || width <= 0 || height <= 0)
+    if (width <= 0 || height <= 0)
         return;
-    if (width != width_ || height != height_)
+    // The pass must see the disabled frames to know when it re-enables:
+    // the pipeline calls Render every frame it is wired. A disabled
+    // frame only updates the tracker — the history decision belongs to
+    // the frames that can use it.
+    const bool enabledEdge = !enabledLastFrame_ && settings.enabled;
+    enabledLastFrame_ = settings.enabled;
+    if (!settings.enabled)
+        return;
+    const bool sizeMatches = width == width_ && height == height_;
+    historyValid_ = HistoryIsValid(historyValid_, sizeMatches, enabledEdge,
+                                   historyInvalidated_);
+    historyInvalidated_ = false;
+    if (!sizeMatches)
         Resize(width, height);
 
     glDisable(GL_DEPTH_TEST);
@@ -277,4 +317,8 @@ void ScreenSpaceReflections::Render(GBuffer& gBuffer,
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glDisable(GL_BLEND);
     glNamedFramebufferTexture(foldFbo_, GL_COLOR_ATTACHMENT0, 0, 0);
+}
+
+void ScreenSpaceReflections::InvalidateHistory() {
+    historyInvalidated_ = true;
 }
