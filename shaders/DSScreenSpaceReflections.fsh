@@ -33,11 +33,13 @@ uniform float maxDistance = 10.0;
 uniform float stepScale = 1.0;
 
 // The temporal jitter: whether the ray jitters at all, the frame counter
-// the hash mixes in, and the camera basis the pixel-space offset steers
-// the direction with. The twins of ScreenSpaceReflections.cpp's
-// JitterOffset and of the pass's upload of the view matrix's rows.
+// the hash mixes in, the offset's magnitude, and the camera basis the
+// pixel-space offset steers the direction with. The twins of
+// ScreenSpaceReflections.cpp's JitterOffset and of the pass's upload of
+// the view matrix's rows.
 uniform bool jitterEnabled = false;
 uniform uint frameIndex = 0;
+uniform float jitterScale = 1.0;
 uniform vec3 cameraRight = vec3(1.0, 0.0, 0.0);
 uniform vec3 cameraUp = vec3(0.0, 1.0, 0.0);
 
@@ -123,16 +125,17 @@ uint Hash(uint x)
 
 // The sub-pixel jitter offset in pixels: the pixel's coordinates hashed
 // mixed with the frame counter, nested so the counter decorrelates the
-// coordinates, the twin of ScreenSpaceReflections.cpp's JitterOffset.
-// Each component lands within half a pixel, so the direction the offset
-// steers moves by at most half a pixel's worth of angle per axis.
-vec2 jitterOffset(ivec2 screenCoord, uint frame)
+// coordinates, scaled by the jitter's magnitude — the twin of
+// ScreenSpaceReflections.cpp's JitterOffset. Each component lands within
+// half a pixel times the scale, so the direction the offset steers
+// moves by at most that much angle per axis.
+vec2 jitterOffset(ivec2 screenCoord, uint frame, float scale)
 {
     uint hash = Hash(uint(screenCoord.x) ^
                      Hash(uint(screenCoord.y) ^ frame));
     float u = float(hash & 0xFFFFU) / 65535.0;
     float v = float(hash >> 16) / 65535.0;
-    return vec2(u - 0.5, v - 0.5);
+    return vec2(u - 0.5, v - 0.5) * scale;
 }
 
 // Schlick's approximation, the twin of Pbr.hpp's FresnelSchlick; SSR has no
@@ -246,10 +249,12 @@ void main()
     // The jitter: each frame samples a slightly different ray, so the
     // accumulation averages the march's stepping noise. The offset is in
     // pixels; the camera basis turns it into a direction nudge scaled by
-    // the pixel footprint, at most half a pixel's worth of angle per axis.
+    // the pixel footprint, at most half a pixel times jitterScale of
+    // angle per axis.
     if (jitterEnabled)
     {
-        vec2 jitter = jitterOffset(ivec2(floor(gl_FragCoord.xy)), frameIndex);
+        vec2 jitter = jitterOffset(ivec2(floor(gl_FragCoord.xy)),
+                                   frameIndex, jitterScale);
         direction = normalize(direction +
                               (cameraRight * jitter.x + cameraUp * jitter.y) *
                                   pixelFootprint);

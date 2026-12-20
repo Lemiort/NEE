@@ -53,9 +53,23 @@ struct ScreenSpaceReflectionSettings {
     float hitBlurMaxRadius{3.0F};
     // The temporal path: jitter, reprojection, reject and accumulate over
     // the history targets. Off by default so existing single-frame
-    // consumers keep their behaviour; the tuning fields land with the
-    // settings subtask, until then the weights are named constants.
+    // consumers keep their behaviour.
     bool temporalEnabled{false};
+    // The jitter's magnitude: the hash's sub-pixel offset in pixels,
+    // scaled before it steers the reflection direction through the pixel
+    // footprint. One, the default, keeps each component within half a
+    // pixel.
+    float jitterScale{1.0F};
+    // The reject threshold's scale: the history depth must match the
+    // surface's distance from the previous camera within this fraction
+    // of that distance, so the tolerance grows where the reprojection
+    // error does.
+    float historyRejectScale{0.05F};
+    // The accumulation's blend weight: the fraction of the history a
+    // kept pixel keeps, the plan's starting point to tune against
+    // Mechapunk's motion. A rejected pixel takes zero and keeps its own
+    // colour.
+    float historyWeight{0.75F};
 };
 
 // The pure maths of the march, kept in step with
@@ -147,19 +161,14 @@ inline constexpr std::array<float, 5> kHitBlurKernelWeights = {
 // The jitter: a sub-pixel offset in pixels, hashed from the pixel's
 // screen coordinates mixed with the frame counter, so each frame samples
 // a slightly different ray at the same pixel and the accumulation
-// averages the march's stepping noise. Each component lands within half a
-// pixel — the shader applies the offset through the pixel footprint to
-// the reflection direction, so the direction moves by at most half a
-// pixel's worth of angle per frame. The shader's jitterOffset and its
-// Hash are the twins.
+// averages the march's stepping noise. Each component lands within half
+// a pixel times jitterScale — the shader applies the offset through the
+// pixel footprint to the reflection direction, so the direction moves
+// by at most that much angle per frame. The shader's jitterOffset and
+// its Hash are the twins.
 [[nodiscard]] glm::vec2 JitterOffset(glm::ivec2 screenCoord,
-                                     std::uint32_t frameIndex);
-
-// The reject threshold's scale: the history depth must match the
-// surface's distance from the previous camera within this fraction of
-// that distance, so the tolerance grows where the reprojection error
-// does. The shader's kHistoryRejectScale is its twin.
-inline constexpr float kHistoryRejectScale = 0.05F;
+                                     std::uint32_t frameIndex,
+                                     float jitterScale);
 
 // The reject predicate: the surface that was visible at the history uv
 // lies elsewhere now — disocclusion or motion — when the distance from
@@ -168,13 +177,8 @@ inline constexpr float kHistoryRejectScale = 0.05F;
 // colour. The shader's reject branch is its twin.
 [[nodiscard]] bool HistoryDepthConsistent(glm::vec3 previousCameraPosition,
                                           glm::vec3 position,
-                                          float storedViewDepth);
-
-// The accumulation's blend weight: the fraction of the history a kept
-// pixel keeps, the plan's starting point to tune against Mechapunk's
-// motion. A rejected pixel takes zero and keeps its own colour. The
-// shader's kDefaultHistoryWeight is its twin.
-inline constexpr float kDefaultHistoryWeight = 0.75F;
+                                          float storedViewDepth,
+                                          float historyRejectScale);
 
 // The accumulation: mix(history, current, 1 - historyWeight), the twin
 // of the shader's temporal blend. At weight zero — a rejected pixel —
@@ -229,7 +233,8 @@ private:
     // is sampled.
     void RenderTemporalBlend(GLuint sourceTexture, GLuint positionTexture,
                              GLsizei width, GLsizei height,
-                             const Camera& camera);
+                             const Camera& camera,
+                             const ScreenSpaceReflectionSettings& settings);
     void WriteHistory(GLsizei width, GLsizei height);
 
     gsl_lite::not_null<std::shared_ptr<Shader>> marchShader_;

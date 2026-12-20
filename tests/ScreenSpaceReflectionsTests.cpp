@@ -338,14 +338,16 @@ TEST(ScreenSpaceReflectionMaths, ReflectionFMixesDielectricAndConductor) {
 }
 
 TEST(ScreenSpaceReflectionMaths, JitterStaysWithinHalfAPixel) {
-    // The bound the accumulation leans on: every component lands within
-    // half a pixel, so the reflected direction — the shader applies the
-    // offset through the pixel footprint — moves by at most half a
-    // pixel's worth of angle, whatever the pixel or the frame.
+    // The bound the accumulation leans on: at the default scale every
+    // component lands within half a pixel, so the reflected direction —
+    // the shader applies the offset through the pixel footprint — moves
+    // by at most half a pixel's worth of angle, whatever the pixel or
+    // the frame. The scale multiplies the offset, and the bound scales
+    // with it.
     for (const int x : {0, 1, 191, 1023}) {
         for (const int y : {0, 3, 64, 511}) {
             for (const std::uint32_t frame : {0U, 1U, 47U, 100000U}) {
-                const glm::vec2 jitter = JitterOffset({x, y}, frame);
+                const glm::vec2 jitter = JitterOffset({x, y}, frame, 1.0F);
                 EXPECT_GE(jitter.x, -0.5F);
                 EXPECT_LE(jitter.x, 0.5F);
                 EXPECT_GE(jitter.y, -0.5F);
@@ -353,6 +355,11 @@ TEST(ScreenSpaceReflectionMaths, JitterStaysWithinHalfAPixel) {
             }
         }
     }
+    const glm::vec2 scaled = JitterOffset({128, 64}, 0, 2.0F);
+    EXPECT_GE(scaled.x, -1.0F);
+    EXPECT_LE(scaled.x, 1.0F);
+    EXPECT_GE(scaled.y, -1.0F);
+    EXPECT_LE(scaled.y, 1.0F);
 }
 
 TEST(ScreenSpaceReflectionMaths, JitterDecorrelatesFramesAndPixels) {
@@ -360,14 +367,15 @@ TEST(ScreenSpaceReflectionMaths, JitterDecorrelatesFramesAndPixels) {
     // frame, land on different offsets: the hash mixes the frame counter
     // into the pixel, so consecutive frames sample different rays and
     // neighbouring pixels do not share one offset.
-    const glm::vec2 atFrameZero = JitterOffset({128, 64}, 0);
-    EXPECT_NE(atFrameZero, JitterOffset({128, 64}, 1));
-    EXPECT_NE(atFrameZero, JitterOffset({129, 64}, 0));
-    EXPECT_NE(atFrameZero, JitterOffset({128, 65}, 0));
+    const glm::vec2 atFrameZero = JitterOffset({128, 64}, 0, 1.0F);
+    EXPECT_NE(atFrameZero, JitterOffset({128, 64}, 1, 1.0F));
+    EXPECT_NE(atFrameZero, JitterOffset({129, 64}, 0, 1.0F));
+    EXPECT_NE(atFrameZero, JitterOffset({128, 65}, 0, 1.0F));
     // Determinism: the same inputs land on the same offset — the jitter
     // is a hash, not a random draw.
-    EXPECT_EQ(JitterOffset({128, 64}, 0), atFrameZero);
-    EXPECT_EQ(JitterOffset({128, 64}, 1), JitterOffset({128, 64}, 1));
+    EXPECT_EQ(JitterOffset({128, 64}, 0, 1.0F), atFrameZero);
+    EXPECT_EQ(JitterOffset({128, 64}, 1, 1.0F),
+              JitterOffset({128, 64}, 1, 1.0F));
 }
 
 TEST(ScreenSpaceReflectionMaths, RejectAcceptsMatchingDepth) {
@@ -378,8 +386,10 @@ TEST(ScreenSpaceReflectionMaths, RejectAcceptsMatchingDepth) {
     // is kept too.
     const glm::vec3 previousCamera{0.0F, 0.0F, 0.0F};
     const glm::vec3 position{0.0F, 0.0F, -5.0F};
-    EXPECT_TRUE(HistoryDepthConsistent(previousCamera, position, 5.0F));
-    EXPECT_TRUE(HistoryDepthConsistent(previousCamera, position, 5.2F));
+    EXPECT_TRUE(HistoryDepthConsistent(previousCamera, position, 5.0F,
+                                       0.05F));
+    EXPECT_TRUE(HistoryDepthConsistent(previousCamera, position, 5.2F,
+                                       0.05F));
 }
 
 TEST(ScreenSpaceReflectionMaths, RejectRejectsDisplacement) {
@@ -390,32 +400,31 @@ TEST(ScreenSpaceReflectionMaths, RejectRejectsDisplacement) {
     // where the reflection now lands.
     const glm::vec3 previousCamera{0.0F, 0.0F, 0.0F};
     EXPECT_FALSE(HistoryDepthConsistent(previousCamera,
-                                        {0.0F, 0.0F, -6.0F}, 5.0F));
+                                        {0.0F, 0.0F, -6.0F}, 5.0F, 0.05F));
     EXPECT_FALSE(HistoryDepthConsistent(previousCamera,
-                                        {0.0F, 0.0F, -2.0F}, 5.0F));
+                                        {0.0F, 0.0F, -2.0F}, 5.0F, 0.05F));
 }
 
 TEST(ScreenSpaceReflectionMaths, RejectThresholdScalesWithDistance) {
-    // The threshold is the scale's fraction of the distance: the same
-    // half-metre disagreement is noise a hundred metres out — inside
-    // the five-metre threshold — and a stale history a metre out.
+    // The threshold is the scale's fraction of the distance: at the
+    // default scale the same half-metre disagreement is noise a hundred
+    // metres out — inside the five-metre threshold — and a stale history
+    // a metre out.
     const glm::vec3 previousCamera{0.0F, 0.0F, 0.0F};
     EXPECT_TRUE(HistoryDepthConsistent(previousCamera,
-                                       {0.0F, 0.0F, -100.5F}, 100.0F));
+                                       {0.0F, 0.0F, -100.5F}, 100.0F, 0.05F));
     EXPECT_FALSE(HistoryDepthConsistent(previousCamera,
-                                        {0.0F, 0.0F, -1.5F}, 1.0F));
-    EXPECT_FLOAT_EQ(kHistoryRejectScale, 0.05F);
+                                        {0.0F, 0.0F, -1.5F}, 1.0F, 0.05F));
 }
 
 TEST(ScreenSpaceReflectionMaths, BlendKeepsTheHistoryWeight) {
     // The mix's twin: at the default weight the accumulated pixel keeps
     // three quarters of the history and takes a quarter of the current
-    // frame. The constant is the plan's starting point, to tune against
+    // frame. The default is the plan's starting point, to tune against
     // Mechapunk's motion.
-    EXPECT_FLOAT_EQ(kDefaultHistoryWeight, 0.75F);
     const glm::vec3 blended = BlendWithHistory({1.0F, 0.0F, 0.0F},
                                                {0.0F, 1.0F, 0.0F},
-                                               kDefaultHistoryWeight);
+                                               0.75F);
     EXPECT_NEAR(blended.x, 0.75F, 1e-6F);
     EXPECT_NEAR(blended.y, 0.25F, 1e-6F);
     EXPECT_NEAR(blended.z, 0.0F, 1e-6F);
@@ -455,11 +464,15 @@ TEST(ScreenSpaceReflectionSettings, DefaultsAreThePlansDecisions) {
 
 TEST(ScreenSpaceReflectionSettings, TheTemporalPathDefaultsOff) {
     // Off by default so existing single-frame tests and consumers keep
-    // their behaviour; the opt-in is the minimal gate — the weight, the
-    // jitter scale and the reject threshold are named constants until
-    // the settings subtask gives them fields.
+    // their behaviour. The tuning defaults are the plan's starting
+    // points: the jitter at its natural sub-pixel scale, the reject
+    // threshold at five per cent of the surface's distance, and the
+    // accumulation keeping three quarters of the history.
     const ScreenSpaceReflectionSettings settings;
     EXPECT_FALSE(settings.temporalEnabled);
+    EXPECT_FLOAT_EQ(settings.jitterScale, 1.0F);
+    EXPECT_FLOAT_EQ(settings.historyRejectScale, 0.05F);
+    EXPECT_FLOAT_EQ(settings.historyWeight, 0.75F);
 }
 
 TEST(ScreenSpaceReflectionHistory, ASteadyEnabledFrameKeepsTheHistory) {

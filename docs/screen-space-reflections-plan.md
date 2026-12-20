@@ -88,7 +88,11 @@ rains) roughness-dropped streets are the showcase.
    hit is refined with a few binary subdivision steps. No jitter and no
    temporal accumulation in v1: the result is deterministic and testable,
    and shimmer on the smoothest surfaces under motion is a recorded v1 limit
-   (temporal stabilisation is the later fix).
+   (temporal stabilisation is the later fix). Amendment (the coherence
+   plan's PR 2): v1's determinism was a testing choice, and the shimmer
+   recorded as a v1 limit is what the temporal pass fixes. The pass is
+   opt-in via `temporalEnabled` and defaults to off; the single-frame
+   march remains the default.
 7. **Fades hide the limits.** Reflection weight fades to zero with distance
    (by `maxDistance`) and near the screen edges, where rays cannot resolve
    what lies off-frame; a miss falls back to the sky per decision 4. The

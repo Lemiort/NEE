@@ -125,29 +125,31 @@ bool HistoryIsValid(bool previousHistoryValid, bool sizeMatches,
            !explicitlyInvalidated;
 }
 
-glm::vec2 JitterOffset(glm::ivec2 screenCoord, std::uint32_t frameIndex) {
+glm::vec2 JitterOffset(glm::ivec2 screenCoord, std::uint32_t frameIndex,
+                       float jitterScale) {
     // The pixel's coordinates hash mixed with the frame counter, nested
     // so the counter decorrelates the coordinates: each frame lands on a
     // different sub-pixel offset, and the hash's two halves feed the two
-    // axes. Each component lands within half a pixel, so the reflected
-    // direction moves by at most half a pixel's worth of angle.
+    // axes. Each component lands within half a pixel times the scale, so
+    // the reflected direction moves by at most that much angle.
     const std::uint32_t hash = JitterHash(
         static_cast<std::uint32_t>(screenCoord.x) ^
         JitterHash(static_cast<std::uint32_t>(screenCoord.y) ^ frameIndex));
     const float u = static_cast<float>(hash & 0xFFFFU) / 65535.0F;
     const float v = static_cast<float>(hash >> 16) / 65535.0F;
-    return {u - 0.5F, v - 0.5F};
+    return jitterScale * glm::vec2{u - 0.5F, v - 0.5F};
 }
 
 bool HistoryDepthConsistent(glm::vec3 previousCameraPosition,
-                            glm::vec3 position, float storedViewDepth) {
+                            glm::vec3 position, float storedViewDepth,
+                            float historyRejectScale) {
     // The surface's distance from the previous camera is the view depth
     // the history stored for it; the compare runs against that, and the
     // threshold grows with the distance so the tolerance tracks the
     // reprojection error.
     const float distance = glm::length(previousCameraPosition - position);
     return std::abs(distance - storedViewDepth) <=
-           kHistoryRejectScale * distance;
+           historyRejectScale * distance;
 }
 
 glm::vec3 BlendWithHistory(glm::vec3 history, glm::vec3 current,
@@ -367,6 +369,7 @@ void ScreenSpaceReflections::Render(GBuffer& gBuffer,
     const glm::mat4 view = camera.GetViewMatrix();
     glUniform1i(location("jitterEnabled"), temporal ? 1 : 0);
     glUniform1ui(location("frameIndex"), frameIndex_);
+    glUniform1f(location("jitterScale"), settings.jitterScale);
     glUniform3fv(location("cameraRight"), 1,
                  glm::value_ptr(
                      glm::vec3(view[0][0], view[1][0], view[2][0])));
@@ -401,7 +404,7 @@ void ScreenSpaceReflections::Render(GBuffer& gBuffer,
         RenderTemporalBlend(
             scratchTexture_,
             gBuffer.GetTexture(GBuffer::GBUFFER_TEXTURE_TYPE_POSITION),
-            width, height, camera);
+            width, height, camera, settings);
         WriteHistory(width, height);
         // The write is what makes the history valid: the predicate above
         // carries it across quiet frames, a resize, the enable edge and
@@ -445,7 +448,8 @@ void ScreenSpaceReflections::RenderTemporalBlend(GLuint sourceTexture,
                                                  GLuint positionTexture,
                                                  GLsizei width,
                                                  GLsizei height,
-                                                 const Camera& camera) {
+                                                 const Camera& camera,
+                                                 const ScreenSpaceReflectionSettings& settings) {
     // The blend stage draws into the blend target through the fold's
     // framebuffer with its attachment swapped: the sources — the scratch,
     // the history and the G-buffer's position — are none of them the bound
@@ -477,6 +481,11 @@ void ScreenSpaceReflections::RenderTemporalBlend(GLuint sourceTexture,
     glUniform3fv(location("previousCameraPosition"), 1,
                  glm::value_ptr(previousCameraPosition_));
     glUniform1f(location("historyValid"), historyValid_ ? 1.0F : 0.0F);
+    // The reject threshold and the accumulation's weight, straight from
+    // the settings — the parameters HistoryDepthConsistent and
+    // BlendWithHistory run on.
+    glUniform1f(location("historyRejectScale"), settings.historyRejectScale);
+    glUniform1f(location("historyWeight"), settings.historyWeight);
     glUniform2f(location("targetSize"), static_cast<float>(width),
                 static_cast<float>(height));
     glDrawArrays(GL_TRIANGLES, 0, 3);

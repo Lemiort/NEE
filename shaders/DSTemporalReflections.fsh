@@ -6,8 +6,8 @@
 // where the history radiance and depth are sampled; the pixel is rejected
 // when the surface that was visible there lies elsewhere now
 // (disocclusion or motion) and takes its own colour, and kept pixels
-// accumulate mix(history, current, 1 - kDefaultHistoryWeight). Rejected
-// pixels take weight zero.
+// accumulate mix(history, current, 1 - historyWeight). Rejected pixels
+// take weight zero.
 //
 // The two cameras keep the reject honest through motion: it runs against
 // the surface's distance from the previous camera — the camera the history
@@ -21,12 +21,6 @@
 // position — none of them the bound draw buffer (the scratch/fold
 // discipline of decision 3; ScreenSpaceReflections::Render).
 
-// The reject threshold's scale and the accumulation's blend weight: the
-// twins of ScreenSpaceReflections.hpp's kHistoryRejectScale and
-// kDefaultHistoryWeight.
-const float kHistoryRejectScale = 0.05;
-const float kDefaultHistoryWeight = 0.75;
-
 uniform sampler2D source;           // the march's scratch target
 uniform sampler2D historyRadiance;  // the previous frame's blend colours
 uniform sampler2D historyDepth;     // the previous frame's surface distances
@@ -37,6 +31,11 @@ uniform vec3 previousCameraPosition;
 // Whether the history holds a usable frame: without it the pixel takes
 // its own colour and the pass seeds the history with it.
 uniform float historyValid = 0.0;
+// The reject threshold's scale and the accumulation's blend weight,
+// uploaded from the settings — the parameters HistoryDepthConsistent
+// and BlendWithHistory run on.
+uniform float historyRejectScale = 0.05;
+uniform float historyWeight = 0.75;
 uniform vec2 targetSize;
 
 layout(location = 0) out vec4 fColor0;
@@ -61,7 +60,7 @@ void main()
     // HistoryDepthConsistent's first term.
     float previousDistance = length(previousCameraPosition - position);
 
-    float historyWeight = 0.0;
+    float weight = 0.0;
     vec3 historyColor = vec3(0.0);
     if (historyValid > 0.5)
     {
@@ -82,8 +81,8 @@ void main()
                 historyColor = texture(historyRadiance, historyUv).rgb;
                 float storedDepth = texture(historyDepth, historyUv).r;
                 if (abs(previousDistance - storedDepth) <=
-                    kHistoryRejectScale * previousDistance)
-                    historyWeight = kDefaultHistoryWeight;
+                    historyRejectScale * previousDistance)
+                    weight = historyWeight;
             }
         }
     }
@@ -92,7 +91,7 @@ void main()
     // takes the rest; at weight zero — a rejected pixel, or no history at
     // all — the pixel takes its own colour. The twin of
     // ScreenSpaceReflections.cpp's BlendWithHistory.
-    vec3 blended = mix(historyColor, current.rgb, 1.0 - historyWeight);
+    vec3 blended = mix(historyColor, current.rgb, 1.0 - weight);
     // The depth the next frame's reject compares against: this frame's
     // camera to the reflecting surface's position — next frame it is the
     // previous camera, and the compare runs against it.
