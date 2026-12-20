@@ -670,6 +670,36 @@ std::shared_ptr<Material> MakeTexturedMaterial(
     return material;
 }
 
+// The striped emissive mask of the coherence proof's panel: alternating
+// bright and dark columns, generated in memory instead of loaded from a
+// file. Linear storage, so the sampler reads the stored value: the bright
+// columns carry the full emissive colour, the dark ones none of it.
+std::shared_ptr<Texture2D> MakeStripeTexture(int stripeCount) {
+    constexpr int kPixelsPerStripe = 16;
+    constexpr int kHeight = 16;
+    const int width = stripeCount * 2 * kPixelsPerStripe;
+    DecodedImage image;
+    image.width = width;
+    image.height = kHeight;
+    image.channels = 4;
+    image.colorSpace = ColorSpace::Linear;
+    image.pixels.resize(static_cast<std::size_t>(width) * kHeight * 4);
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::uint8_t value =
+                (x / kPixelsPerStripe) % 2 == 0 ? 255 : 0;
+            const std::size_t offset =
+                (static_cast<std::size_t>(y) * width +
+                 static_cast<std::size_t>(x)) * 4;
+            image.pixels[offset] = value;
+            image.pixels[offset + 1] = value;
+            image.pixels[offset + 2] = value;
+            image.pixels[offset + 3] = 255;
+        }
+    }
+    return std::make_shared<Texture2D>(std::move(image));
+}
+
 // One main-thread GL step of the boot, staggered one per frame: compiles and
 // buffer setup never run on a worker, and one per frame keeps the boot
 // screen animating while they run. `label` feeds the status line.
@@ -1216,6 +1246,24 @@ void Application::AssembleScene() {
                                                 glm::vec3(1.0F, 0.75F, 0.05F)},
                                   panelMaterial);
         }
+        // The coherence proof's striped panel: vertical stripes, so its
+        // mirror image reads as bands rather than one smear. It stands
+        // beyond the coloured panels, in the canopy gap the demo camera
+        // looks through, so the shot catches its stripes directly; the
+        // platform strip its mirror lands on sits at the frame's faded
+        // bottom edge, where the sky fallback takes over.
+        auto stripedPanelMaterial =
+            std::make_shared<Material>(gsl_lite::not_null{meshShader});
+        stripedPanelMaterial->SetBaseColor({0.02F, 0.02F, 0.02F, 1.0F});
+        stripedPanelMaterial->SetNormalTexture(flat);
+        stripedPanelMaterial->SetEmissiveTexture(MakeStripeTexture(4));
+        stripedPanelMaterial->SetEmissiveColor({12000.0F, 12000.0F, 12000.0F});
+        scene.AddMeshInstance(cube,
+                              Transform{.position =
+                                            glm::vec3(1.0F, -2.2F, -12.5F),
+                                        .scale =
+                                            glm::vec3(1.0F, 0.75F, 0.05F)},
+                              stripedPanelMaterial);
     }
 
     glFlush();
