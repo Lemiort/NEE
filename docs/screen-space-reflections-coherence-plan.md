@@ -167,7 +167,7 @@ PR 1:
       `tests/ScreenSpaceReflectionsTests.cpp`.
 - [x] **2. Depth-aware stepping** — gap-derived step cap with a floor; CPU
       tests pin the step scaling; drop the item if the A/B shows nothing.
-- [ ] **3. Hit blur kernel** — fixed normalised kernel, radius maths,
+- [x] **3. Hit blur kernel** — fixed normalised kernel, radius maths,
       on-screen renormalisation; CPU tests pin the radius curve and weight
       sum; a GL test in the pattern of
       `DeferredPipelineFoldsScreenSpaceReflectionsOnlyWhenWired` renders a
