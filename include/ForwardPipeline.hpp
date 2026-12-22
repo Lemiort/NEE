@@ -68,6 +68,9 @@ public:
     // `shadows` holds the frame's shadow maps: the caller's ShadowPass on
     // the deferred path, this pipeline's own on the standalone one.
     void RenderTransparent(const SceneView& scene, const ShadowPass& shadows);
+    // Only for the maps the standalone Render owns; RenderTransparent takes
+    // the caller's.
+    void SetShadows(const ShadowSettings& settings);
     // What the last Render drew and culled of the opaque meshes and batches.
     [[nodiscard]] const RenderStatistics& GetStatistics() const noexcept {
         return statistics_;
@@ -116,6 +119,8 @@ private:
     // layout).
     GLuint shadowArray_{};
     GLsizei shadowArrayResolution_{};
+    GLsizei shadowArrayFaceEdge_{};
+    ShadowSettings shadowSettings_;
     std::unique_ptr<ShadowPass> ownShadowPass_;
 };
 

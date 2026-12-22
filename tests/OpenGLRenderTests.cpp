@@ -2882,6 +2882,83 @@ TEST_F(OpenGLRender, ForwardAndDeferredAgreeWithEveryShadowKind) {
     }
 }
 
+TEST_F(OpenGLRender, ShadowResolutionChangesBetweenFrames) {
+    Pipelines pipelines = MakePipelines();
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    material->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    material->SetMetallic(0.0F);
+    material->SetRoughness(0.8F);
+    Mesh mesh(gsl_lite::not_null{material},
+              Asset("models/cube2x2x2.obj").string());
+    // The wall, occluder and lamp of PointShadowsDarkenWhatTheOccluderBlocks,
+    // with a spot light beside the lamp.
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(mesh,
+                           Transform{.position = {0.0F, 0.0F, -3.25F},
+                                     .scale = glm::vec3(3.0F, 3.0F, 0.5F)},
+                           material);
+    queue.SubmitOpaqueMesh(mesh,
+                           Transform{.position = {0.0F, 0.0F, -2.2F},
+                                     .scale = glm::vec3(0.35F)},
+                           material);
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    // The light on a wall pixel behind the occluder, as {deferred, forward}.
+    const auto blockedLight = [&](bool pointOn, bool spotOn, bool shadowsOn) {
+        std::array<PointLight, 1> points{
+            PointLight(-1.5F, 0.0F, -1.0F, 1.0F, 1.0F, 1.0F,
+                       LuminousIntensity(pointOn ? 12.0F : 0.0F))};
+        std::array<SpotLight, 1> spots{
+            SpotLight(1.02F, 0.0F, -2.75F, 1.0F, 1.0F, 1.0F, -1.5F, 0.0F,
+                      -1.0F, 40.0F,
+                      LuminousIntensity(spotOn ? 12.0F : 0.0F))};
+        points[0].SetShadowsEnabled(shadowsOn);
+        spots[0].SetShadowsEnabled(shadowsOn);
+        const SceneView view{.camera = camera,
+                             .pointLights = points,
+                             .spotLights = spots,
+                             .queue = queue};
+        const auto read = [&] {
+            EXPECT_EQ(glGetError(), GL_NO_ERROR);
+            return ReadFloatTexture(pipelines.gBuffer->GetLightTexture(),
+                                    kSize,
+                                    kSize)[(kSize / 2 * kSize + 105) * 4];
+        };
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        pipelines.deferred->Render(view, *pipelines.forward);
+        const float deferred = read();
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        pipelines.forward->Render(view, *pipelines.gBuffer,
+                                  *pipelines.postProcess);
+        return std::array{deferred, read()};
+    };
+
+    const auto unshadowedPoint = blockedLight(true, false, false);
+    const auto unshadowedSpot = blockedLight(false, true, false);
+    for (const float light : {unshadowedPoint[0], unshadowedPoint[1],
+                              unshadowedSpot[0], unshadowedSpot[1]})
+        ASSERT_GT(light, 0.01F);
+    // The third asks for cube faces larger than the 2D maps.
+    for (const ShadowSettings& shadows :
+         {ShadowSettings{}, ShadowSettings{.pointResolution = 256},
+          ShadowSettings{.resolution = 512, .pointResolution = 1024},
+          ShadowSettings{.resolution = 2048, .pointResolution = 512}}) {
+        SCOPED_TRACE(shadows.resolution);
+        pipelines.deferred->SetShadows(shadows);
+        pipelines.forward->SetShadows(shadows);
+        // Nothing may still use the maps the change dropped.
+        blockedLight(true, true, false);
+        const auto point = blockedLight(true, false, true);
+        const auto spot = blockedLight(false, true, true);
+        for (std::size_t pipeline = 0; pipeline < 2; ++pipeline) {
+            SCOPED_TRACE(pipeline == 0 ? "deferred" : "forward");
+            EXPECT_LT(point[pipeline], 0.5F * unshadowedPoint[pipeline]);
+            EXPECT_LT(spot[pipeline], 0.5F * unshadowedSpot[pipeline]);
+        }
+    }
+}
+
 TEST_F(OpenGLRender, SunlitSkyStaysFiniteInTheHalfFloatTarget) {
     // The demo's daylight sky: the atmosphere lit by a 100,000 lx sun, the
     // camera pre-exposing at EV100 14. Every texel of the half-float light

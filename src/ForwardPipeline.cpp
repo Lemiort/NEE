@@ -139,9 +139,16 @@ void ForwardPipeline::RenderTransparent(const SceneView& scene,
 
 ShadowPass& ForwardPipeline::EnsureShadowPass() {
     if (ownShadowPass_ == nullptr) {
-        ownShadowPass_ = std::make_unique<ShadowPass>();
+        ownShadowPass_ = std::make_unique<ShadowPass>(shadowSettings_);
     }
     return *ownShadowPass_;
+}
+
+void ForwardPipeline::SetShadows(const ShadowSettings& settings) {
+    shadowSettings_ = settings;
+    if (ownShadowPass_ != nullptr) {
+        ownShadowPass_->SetSettings(settings);
+    }
 }
 
 void ForwardPipeline::PrepareLighting(const SceneView& scene,
@@ -225,8 +232,11 @@ void ForwardPipeline::PrepareLighting(const SceneView& scene,
 
 void ForwardPipeline::UpdateShadowArray(const ShadowPass& shadows) {
     const GLsizei resolution = shadows.GetResolution();
+    const GLsizei faceEdge = shadows.GetPointResolution();
     glActiveTexture(GL_TEXTURE0 + kShadowTextureUnit);
-    if (shadowArray_ == 0 || resolution != shadowArrayResolution_) {
+    // A smaller face would leave the larger one's depth around it.
+    if (shadowArray_ == 0 || resolution != shadowArrayResolution_ ||
+        faceEdge != shadowArrayFaceEdge_) {
         if (shadowArray_ != 0) {
             glDeleteTextures(1, &shadowArray_);
         }
@@ -262,6 +272,7 @@ void ForwardPipeline::UpdateShadowArray(const ShadowPass& shadows) {
                                 GL_UNSIGNED_INT, unoccluded.data());
         }
         shadowArrayResolution_ = resolution;
+        shadowArrayFaceEdge_ = faceEdge;
     } else {
         glBindTexture(GL_TEXTURE_2D_ARRAY, shadowArray_);
     }
@@ -308,9 +319,6 @@ void ForwardPipeline::UpdateShadowArray(const ShadowPass& shadows) {
         if (cube == 0) {
             continue;
         }
-        // The cube's faces keep their own default edge, not this pass's
-        // resolution.
-        const GLsizei faceEdge = CubeShadowMapFBO::kDefaultResolution;
         const std::size_t layerBase =
             static_cast<std::size_t>(kDirectionalShadowSlots) *
                 kDirectionalShadowCascades +
@@ -328,7 +336,7 @@ void ForwardPipeline::UpdateShadowArray(const ShadowPass& shadows) {
     // cube face's image coordinates by it, so the PCF step stays one array
     // texel.
     glUniform1f(shadowFaceScaleUniform_,
-                static_cast<float>(CubeShadowMapFBO::kDefaultResolution) /
+                static_cast<float>(faceEdge) /
                     static_cast<float>(shadowArrayResolution_));
     // The shader reads an entry only under its light's shadow flag, so the
     // identities past a kind's casters are never sampled. The directional

@@ -33,6 +33,10 @@ nee_add_test(screen_space_reflections_tests ScreenSpaceReflectionsTests.cpp)
 target_link_libraries(screen_space_reflections_tests PRIVATE glfw)
 gtest_discover_tests(screen_space_reflections_tests)
 
+nee_add_test(render_settings_tests RenderSettingsTests.cpp)
+target_link_libraries(render_settings_tests PRIVATE glfw)
+gtest_discover_tests(render_settings_tests)
+
 nee_add_test(shader_include_tests ShaderIncludeTests.cpp)
 gtest_discover_tests(shader_include_tests)
 
