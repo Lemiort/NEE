@@ -143,9 +143,10 @@ TEST(ScreenSpaceReflectionMaths, ReflectionFMixesDielectricAndConductor) {
 TEST(ScreenSpaceReflectionMaths, CrossesSurfaceAtAnyAngleButOnlyNearIt) {
     constexpr float kThickness = 0.1F;
     const auto crosses = [](const glm::vec3& from, const glm::vec3& to,
-                            float pixelSize = 0.0F) {
+                            float pixelSize = 0.0F,
+                            const glm::vec3& viewer = {0.0F, 0.0F, 1.0F}) {
         return CrossesSurface(from, to, glm::vec3(0.0F),
-                              glm::vec3(0.0F, 0.0F, 1.0F), kThickness,
+                              glm::vec3(0.0F, 0.0F, 1.0F), viewer, kThickness,
                               pixelSize);
     };
     EXPECT_TRUE(crosses({0.0F, 0.0F, 0.01F}, {0.0F, 0.0F, -0.05F}));
@@ -160,8 +161,17 @@ TEST(ScreenSpaceReflectionMaths, CrossesSurfaceAtAnyAngleButOnlyNearIt) {
     EXPECT_FALSE(crosses({0.0F, 0.0F, -0.12F}, {0.0F, 0.0F, -0.17F}));
     EXPECT_TRUE(crosses({0.0F, 0.0F, -0.12F}, {0.0F, 0.0F, -0.17F}, 0.05F));
 
+    // An early one is accepted up to a pixel.
+    EXPECT_TRUE(crosses({0.0F, 0.0F, 0.05F}, {0.0F, 0.0F, 0.01F}, 0.02F));
+
+    // A pixel covers more of a surface seen at a slant.
+    EXPECT_FALSE(crosses({0.3F, 0.0F, 0.01F}, {0.3F, 0.0F, -0.01F}, 0.05F));
+    EXPECT_TRUE(crosses({0.3F, 0.0F, 0.01F}, {0.3F, 0.0F, -0.01F}, 0.05F,
+                        {1.0F, 0.0F, 0.2F}));
+
     EXPECT_FALSE(CrossesSurface({0.0F, 0.0F, 0.01F}, {0.0F, 0.0F, -0.05F},
-                                glm::vec3(0.0F), glm::vec3(0.0F), kThickness,
+                                glm::vec3(0.0F), glm::vec3(0.0F),
+                                glm::vec3(0.0F, 0.0F, 1.0F), kThickness,
                                 0.0F));
 }
 

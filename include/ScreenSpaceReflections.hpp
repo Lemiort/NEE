@@ -66,7 +66,8 @@ struct ScreenSpaceReflectionSettings {
 [[nodiscard]] bool CrossesSurface(const glm::vec3& from, const glm::vec3& to,
                                   const glm::vec3& surfacePoint,
                                   const glm::vec3& surfaceNormal,
-                                  float thickness, float pixelSize);
+                                  const glm::vec3& viewer, float thickness,
+                                  float pixelSize);
 
 class ScreenSpaceReflections {
 public:

@@ -60,6 +60,8 @@ const int kMaxSteps = 128;
 const int kRefineIterations = 6;
 // Bounds the step of a ray running almost along the view.
 const float kMinSinTheta = 0.1;
+// Bounds how much of a surface seen edge-on a pixel may cover.
+const float kMinFacing = 0.1;
 
 // Schlick's approximation, the twin of Pbr.hpp's FresnelSchlick; SSR has no
 // light direction, so the cosine is the view's against the normal.
@@ -101,13 +103,16 @@ bool crossesSurface(vec3 from, vec3 to, vec3 surfacePoint, vec3 surfaceNormal,
     vec3 normal = normalize(surfaceNormal);
     float before = dot(from - surfacePoint, normal);
     float after = dot(to - surfacePoint, normal);
-    // The depth slack and the pixel grid can report a crossing a step late.
+    // The depth slack reports a crossing late, the pixel grid late or early.
     bool startsInFront = before >= -(thickness + pixelSize);
-    bool endsBehind = after < 0.0 && after < before;
+    bool endsBehind = after < pixelSize && after < before;
     if (!startsInFront || !endsBehind)
         return false;
-    vec3 crossing = mix(from, to, max(before, 0.0) / (before - after));
-    return distance(crossing, surfacePoint) <= distance(from, to) + thickness;
+    vec3 crossing = mix(from, to, clamp(before / (before - after), 0.0, 1.0));
+    float facing = dot(normalize(cameraPosition - surfacePoint), normal);
+    float pixelOnSurface = pixelSize / max(facing, kMinFacing);
+    return distance(crossing, surfacePoint) <=
+           distance(from, to) + thickness + pixelOnSurface;
 }
 
 // false when the point is behind the camera; the caller range-checks the uv.
@@ -120,8 +125,19 @@ bool screenUv(vec3 position, out vec2 uv)
     return true;
 }
 
-// Bisect the segment between the last clear sample and the first hit.
-vec3 refineHit(vec3 before, vec3 after)
+bool hitsVisibleSurface(vec3 from, vec3 to)
+{
+    vec2 uv;
+    if (!screenUv(to, uv))
+        return false;
+    ivec2 texel = ivec2(uv * targetSize);
+    return crossesSurface(from, to, texelFetch(gSampler4, texel, 0).xyz,
+                          texelFetch(gSampler6, texel, 0).xyz,
+                          pixelFootprint * length(to - cameraPosition));
+}
+
+// Bisect the segment between a clear sample and an occluded one.
+void refineSegment(inout vec3 before, inout vec3 after)
 {
     for (int i = 0; i < kRefineIterations; ++i)
     {
@@ -134,7 +150,6 @@ vec3 refineHit(vec3 before, vec3 after)
         else
             before = mid;
     }
-    return (before + after) * 0.5;
 }
 
 void main()
@@ -201,15 +216,19 @@ void main()
             break;  // the ray left the screen: the sky takes it
 
         pointDistance = length(point - cameraPosition);
-        ivec2 texel = ivec2(sampleUv * targetSize);
-        if (occludedByDepth(sampleUv, point, pointDistance) &&
-            crossesSurface(lastClear, point, texelFetch(gSampler4, texel, 0).xyz,
-                           texelFetch(gSampler6, texel, 0).xyz,
-                           pixelFootprint * pointDistance))
+        if (occludedByDepth(sampleUv, point, pointDistance))
         {
-            hit = true;
-            point = refineHit(lastClear, point);
-            break;
+            vec3 before = lastClear;
+            vec3 after = point;
+            refineSegment(before, after);
+            // Not the whole step: it can end where a curved surface has
+            // already turned away.
+            hit = hitsVisibleSurface(before, after);
+            if (hit)
+            {
+                point = (before + after) * 0.5;
+                break;
+            }
         }
     }
 
