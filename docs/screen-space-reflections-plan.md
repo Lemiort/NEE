@@ -113,8 +113,9 @@ rains) roughness-dropped streets are the showcase.
    reflection without Mechapunk.
 10. **What v1 does not reflect** (recorded, accepted): transparent surfaces
     and rain particles (not in the G-buffer), the skybox mesh, anything
-    off-screen (the sky fallback covers those pixels), and the reflecting
-    surface's own reflection. Reflection probes for true off-screen quality
+    off-screen (the sky fallback covers those pixels), and objects seen in a
+    mirror's reflection of another mirror (the second mirror shows only the
+    sky). Reflection probes for true off-screen quality
     are a later option that slots onto the async loader's boot; they are not
     a subtask here.
 

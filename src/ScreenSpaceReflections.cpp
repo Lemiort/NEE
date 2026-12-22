@@ -60,6 +60,30 @@ glm::vec3 ReflectionF0(const glm::vec3& baseColor, float metallic) {
     return glm::mix(glm::vec3(kDielectricReflectance), baseColor, metallic);
 }
 
+bool CrossesSurface(const glm::vec3& from, const glm::vec3& to,
+                    const glm::vec3& surfacePoint,
+                    const glm::vec3& surfaceNormal, const glm::vec3& viewer,
+                    float thickness, float pixelSize) {
+    constexpr float kMinFacing = 0.1F;
+    if (glm::dot(surfaceNormal, surfaceNormal) < 1e-8F)
+        return false;
+    const glm::vec3 normal = glm::normalize(surfaceNormal);
+    const float before = glm::dot(from - surfacePoint, normal);
+    const float after = glm::dot(to - surfacePoint, normal);
+    // The depth slack reports a crossing late, the pixel grid late or early.
+    const bool startsInFront = before >= -(thickness + pixelSize);
+    const bool endsBehind = after < pixelSize && after < before;
+    if (!startsInFront || !endsBehind)
+        return false;
+    const glm::vec3 crossing = glm::mix(
+        from, to, std::clamp(before / (before - after), 0.0F, 1.0F));
+    const float facing =
+        glm::dot(glm::normalize(viewer - surfacePoint), normal);
+    const float pixelOnSurface = pixelSize / std::max(facing, kMinFacing);
+    return glm::distance(crossing, surfacePoint) <=
+           glm::distance(from, to) + thickness + pixelOnSurface;
+}
+
 ScreenSpaceReflections::ScreenSpaceReflections(
     gsl_lite::not_null<std::shared_ptr<Shader>> marchShader,
     gsl_lite::not_null<std::shared_ptr<Shader>> foldShader)

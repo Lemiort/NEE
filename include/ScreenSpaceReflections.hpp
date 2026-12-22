@@ -61,6 +61,14 @@ struct ScreenSpaceReflectionSettings {
 [[nodiscard]] glm::vec3 ReflectionF0(const glm::vec3& baseColor,
                                      float metallic);
 
+// Whether a march step goes through the surface at surfacePoint, rather than
+// passing behind it. pixelSize is a pixel's world size at that distance.
+[[nodiscard]] bool CrossesSurface(const glm::vec3& from, const glm::vec3& to,
+                                  const glm::vec3& surfacePoint,
+                                  const glm::vec3& surfaceNormal,
+                                  const glm::vec3& viewer, float thickness,
+                                  float pixelSize);
+
 class ScreenSpaceReflections {
 public:
     ScreenSpaceReflections(

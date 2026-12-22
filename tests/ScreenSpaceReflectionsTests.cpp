@@ -140,6 +140,41 @@ TEST(ScreenSpaceReflectionMaths, ReflectionFMixesDielectricAndConductor) {
     EXPECT_NEAR(half.z, 0.12F, 1e-6F);
 }
 
+TEST(ScreenSpaceReflectionMaths, CrossesSurfaceAtAnyAngleButOnlyNearIt) {
+    constexpr float kThickness = 0.1F;
+    const auto crosses = [](const glm::vec3& from, const glm::vec3& to,
+                            float pixelSize = 0.0F,
+                            const glm::vec3& viewer = {0.0F, 0.0F, 1.0F}) {
+        return CrossesSurface(from, to, glm::vec3(0.0F),
+                              glm::vec3(0.0F, 0.0F, 1.0F), viewer, kThickness,
+                              pixelSize);
+    };
+    EXPECT_TRUE(crosses({0.0F, 0.0F, 0.01F}, {0.0F, 0.0F, -0.05F}));
+    EXPECT_TRUE(crosses({-0.2F, 0.0F, 0.004F}, {0.2F, 0.0F, -0.004F}));
+
+    EXPECT_FALSE(crosses({0.0F, 0.0F, 0.05F}, {0.0F, 0.0F, 0.01F}));
+    EXPECT_FALSE(crosses({0.0F, 0.0F, -0.05F}, {0.0F, 0.0F, -0.02F}));
+    EXPECT_FALSE(crosses({0.5F, 0.0F, 0.01F}, {0.5F, 0.0F, -0.05F}));
+
+    // A late report is accepted up to the thickness and a pixel.
+    EXPECT_TRUE(crosses({0.0F, 0.0F, -0.05F}, {0.0F, 0.0F, -0.1F}));
+    EXPECT_FALSE(crosses({0.0F, 0.0F, -0.12F}, {0.0F, 0.0F, -0.17F}));
+    EXPECT_TRUE(crosses({0.0F, 0.0F, -0.12F}, {0.0F, 0.0F, -0.17F}, 0.05F));
+
+    // An early one is accepted up to a pixel.
+    EXPECT_TRUE(crosses({0.0F, 0.0F, 0.05F}, {0.0F, 0.0F, 0.01F}, 0.02F));
+
+    // A pixel covers more of a surface seen at a slant.
+    EXPECT_FALSE(crosses({0.3F, 0.0F, 0.01F}, {0.3F, 0.0F, -0.01F}, 0.05F));
+    EXPECT_TRUE(crosses({0.3F, 0.0F, 0.01F}, {0.3F, 0.0F, -0.01F}, 0.05F,
+                        {1.0F, 0.0F, 0.2F}));
+
+    EXPECT_FALSE(CrossesSurface({0.0F, 0.0F, 0.01F}, {0.0F, 0.0F, -0.05F},
+                                glm::vec3(0.0F), glm::vec3(0.0F),
+                                glm::vec3(0.0F, 0.0F, 1.0F), kThickness,
+                                0.0F));
+}
+
 TEST(ScreenSpaceReflectionSettings, DefaultsAreThePlansDecisions) {
     // Off by default; a screen-constant march of up to 48 steps over 10
     // metres; the roughness band 0.45 to 0.75; a tenth of a metre of
