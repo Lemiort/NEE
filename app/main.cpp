@@ -56,6 +56,7 @@ constexpr double kSimulationStepsPerSecond = 20.0;
 // so the scene, cascades and post-processing are all up and the first-frame
 // shader-compilation stutter has passed.
 constexpr int kAutoCaptureFrameDelay = 120;
+constexpr const char* kRenderSettingsFile = "render-settings.json";
 
 // The demo's required assets: without them the scene cannot be built, so
 // their failure stops the boot with an error line instead of degrading.
@@ -975,6 +976,11 @@ int Application::BootScene(GLFWwindow& window) {
                                                    .maxSteps = 128,
                                                    .thickness = 0.015F,
                                                    .stepScale = 6.0F});
+                 if (const auto saved = LoadRenderSettings(
+                         kRenderSettingsFile, CurrentRenderSettings())) {
+                     ApplyRenderSettings(*saved, *deferredPipeline,
+                                         *forwardPipeline, *postProcess);
+                 }
              }},
     };
 
@@ -1227,7 +1233,7 @@ void Application::AssembleScene() {
 }
 
 void Application::DrawDebugUi() {
-    constexpr ImVec2 kPosition{16.0F, 150.0F};
+    constexpr ImVec2 kPosition{16.0F, 80.0F};
     ImGui::SetNextWindowPos(kPosition, ImGuiCond_FirstUseEver);
     // End() is required even when Begin() reports the window collapsed.
     if (!ImGui::Begin("NEE demo", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -1259,11 +1265,42 @@ void Application::DrawDebugUi() {
     if (ImGui::Checkbox("Enabled", &reflections.enabled)) {
         deferredPipeline->SetScreenSpaceReflections(reflections);
     }
+    DrawShadowControls();
+    if (ImGui::Button("Save render settings")) {
+        SaveRenderSettings(CurrentRenderSettings(), kRenderSettingsFile);
+    }
 
     if (simulation_ != nullptr) {
         DrawAnimationControls();
     }
     ImGui::End();
+}
+
+RenderSettings Application::CurrentRenderSettings() const {
+    return {.shadows = deferredPipeline->GetShadows(),
+            .reflections = deferredPipeline->GetScreenSpaceReflections(),
+            .bloom = postProcess->GetBloom(),
+            .toneMapping = postProcess->GetToneMapping()};
+}
+
+void Application::DrawShadowControls() {
+    ImGui::SeparatorText("Shadows");
+    ShadowSettings shadows = deferredPipeline->GetShadows();
+    const std::string current = std::to_string(shadows.resolution);
+    if (!ImGui::BeginCombo("Resolution", current.c_str())) {
+        return;
+    }
+    for (const int resolution : {512, 1024, 2048, 4096}) {
+        const std::string label = std::to_string(resolution);
+        if (ImGui::Selectable(label.c_str(),
+                              resolution == shadows.resolution)) {
+            shadows = {.resolution = resolution,
+                       .pointResolution = resolution / 4};
+            deferredPipeline->SetShadows(shadows);
+            forwardPipeline->SetShadows(shadows);
+        }
+    }
+    ImGui::EndCombo();
 }
 
 void Application::DrawCameraControls() {

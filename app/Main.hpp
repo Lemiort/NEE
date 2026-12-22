@@ -16,6 +16,7 @@
 #include "ForwardPipeline.hpp"
 #include "GBuffer.hpp"
 #include "ImGuiOverlay.hpp"
+#include "RenderSettings.hpp"
 #include "Light.hpp"
 #include "Material.hpp"
 #include "Mesh.hpp"
@@ -115,6 +116,8 @@ private:
     void DrawToneMappingControls();
     void DrawSkyControls();
     void DrawRenderStatistics();
+    void DrawShadowControls();
+    [[nodiscard]] RenderSettings CurrentRenderSettings() const;
 
     int width = WINDOW_WIDTH;
     int height = WINDOW_HEIGHT;

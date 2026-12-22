@@ -1,5 +1,6 @@
 #include "ShadowPass.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <memory>
 
@@ -21,7 +22,8 @@ bool EmitsLight(const Light& light) {
 
 }  // namespace
 
-ShadowPass::ShadowPass(GLsizei resolution) : resolution_(resolution) {
+ShadowPass::ShadowPass(const ShadowSettings& settings) {
+    SetSettings(settings);
     shader_ = std::make_unique<Shader>();
     shader_->AddShader(ReadShaderSource("shaders/shadowDepth.vsh"),
                        ShaderType::Vertex);
@@ -32,6 +34,25 @@ ShadowPass::ShadowPass(GLsizei resolution) : resolution_(resolution) {
 }
 
 ShadowPass::~ShadowPass() = default;
+
+void ShadowPass::SetSettings(const ShadowSettings& settings) {
+    GLint maxSize = 0;
+    GLint maxCubeSize = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxSize);
+    glGetIntegerv(GL_MAX_CUBE_MAP_TEXTURE_SIZE, &maxCubeSize);
+    const GLsizei resolution = std::clamp(settings.resolution, 1, maxSize);
+    const GLsizei pointResolution = std::clamp(
+        settings.pointResolution, 1, std::min(resolution, maxCubeSize));
+    if (resolution != resolution_) {
+        directionalMaps_.clear();
+        spotMaps_.clear();
+        resolution_ = resolution;
+    }
+    if (pointResolution != pointResolution_) {
+        pointCubeMaps_.clear();
+        pointResolution_ = pointResolution;
+    }
+}
 
 void ShadowPass::Render(const SceneView& scene) {
     for (std::size_t index = 0;
@@ -94,8 +115,8 @@ void ShadowPass::Render(const SceneView& scene) {
             pointCubeMaps_.resize(index + 1);
         }
         if (pointCubeMaps_[index] == nullptr) {
-            // The cube keeps its own, smaller default face edge.
-            pointCubeMaps_[index] = std::make_unique<CubeShadowMapFBO>();
+            pointCubeMaps_[index] =
+                std::make_unique<CubeShadowMapFBO>(pointResolution_);
         }
         if (pointMatrices_.size() <= index) {
             pointMatrices_.resize(

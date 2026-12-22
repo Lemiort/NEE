@@ -59,6 +59,13 @@ public:
     GetScreenSpaceReflections() const noexcept {
         return ssrSettings_;
     }
+    void SetShadows(const ShadowSettings& settings) {
+        shadowSettings_ = settings;
+        shadowPass_.SetSettings(settings);
+    }
+    [[nodiscard]] const ShadowSettings& GetShadows() const noexcept {
+        return shadowSettings_;
+    }
     // What the last frame's geometry pass drew and culled.
     [[nodiscard]] const RenderStatistics& GetStatistics() const noexcept {
         return statistics_;
@@ -98,6 +105,7 @@ private:
     MeshInstanceRenderer instanceRenderer_;
     // Depth maps the light passes sample, rendered before them each frame.
     ShadowPass shadowPass_;
+    ShadowSettings shadowSettings_;
     RenderStatistics statistics_;
     VertexArray fullscreenVertexArray_;
     std::shared_ptr<Shader> shadowDebugShader_;

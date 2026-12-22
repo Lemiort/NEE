@@ -470,14 +470,13 @@ void DeferredPipeline::SpotLightPass(const SpotLight& light,
     spotLightShader_->Use();
     // The map rides SetShadowTexture so the material binds it at the
     // draw; the wrapper does not own it — ShadowPass outlives every
-    // frame that samples it.
-    const GLuint map = shadow.map;
-    const bool shadows = light.AreShadowsEnabled() && map != 0;
-    if (shadows) {
-        spotLightMaterial_->SetShadowTexture(
-            std::make_shared<Texture2D>(map, /*ownsTexture=*/false));
-        glBindTextureUnit(kShadowTextureUnit, map);
-    }
+    // frame that samples it. Without shadows it is reset, as the last map
+    // may be gone.
+    const bool shadows = light.AreShadowsEnabled() && shadow.map != 0;
+    const GLuint map = shadows ? shadow.map : 0;
+    spotLightMaterial_->SetShadowTexture(
+        std::make_shared<Texture2D>(map, /*ownsTexture=*/false));
+    glBindTextureUnit(kShadowTextureUnit, map);
     glUniform1i(spotLightShader_->GetUniformLocation("shadowTexSampler"),
                 kShadowTextureUnit);
     glUniformMatrix4fv(spotLightShader_->GetUniformLocation("lightVP"), 1,

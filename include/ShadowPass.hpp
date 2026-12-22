@@ -19,6 +19,13 @@
 class SceneView;
 class Shader;
 
+struct ShadowSettings {
+    // Edge in texels of every 2D map: each directional cascade and spot light.
+    int resolution{ShadowMapFBO::kDefaultResolution};
+    // Edge of a point light's cube faces; never larger than `resolution`.
+    int pointResolution{CubeShadowMapFBO::kDefaultResolution};
+};
+
 // One light's shadow data, bundled for the per-light passes that already
 // hold the light: its depth textures (0 until the light has cast) and the
 // world-to-light clip matrices that project the scene into them (identity
@@ -46,14 +53,15 @@ struct PointShadow {
 // place. Construct while an OpenGL context is current.
 class ShadowPass {
 public:
-    // Edge length in texels of every 2D map; cube maps keep their own face
-    // edge.
-    explicit ShadowPass(GLsizei resolution = ShadowMapFBO::kDefaultResolution);
+    explicit ShadowPass(const ShadowSettings& settings = {});
     ~ShadowPass();
     ShadowPass(const ShadowPass&) = delete;
     ShadowPass& operator=(const ShadowPass&) = delete;
     ShadowPass(ShadowPass&&) = delete;
     ShadowPass& operator=(ShadowPass&&) = delete;
+
+    // Drops the maps whose size changes; the next Render recreates them.
+    void SetSettings(const ShadowSettings& settings);
 
     // Renders depth for every casting light: shadows enabled, a non-zero
     // color, positive intensity and a usable aim.
@@ -80,6 +88,9 @@ public:
     [[nodiscard]] GLsizei GetResolution() const noexcept {
         return resolution_;
     }
+    [[nodiscard]] GLsizei GetPointResolution() const noexcept {
+        return pointResolution_;
+    }
 
 private:
     void RenderDepth(const SceneView& scene,
@@ -95,6 +106,7 @@ private:
                           const glm::mat4& lightViewProjection);
 
     GLsizei resolution_{};
+    GLsizei pointResolution_{};
     std::unique_ptr<Shader> shader_;
     MeshShaderBindings bindings_{};
     MeshInstanceRenderer instanceRenderer_;
