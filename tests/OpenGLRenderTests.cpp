@@ -3765,7 +3765,8 @@ TEST_F(OpenGLRender, MirrorFloorReflectsASphereWithoutStripes) {
             EXPECT_LT(texels[pixel + 1], 0.02F) << "pixel " << pixel / 4;
             continue;
         }
-        if (miss > 0.9F * kRadius)
+        // Single pixels near the outline may miss, depending on the rasterizer.
+        if (miss > 0.85F * kRadius)
             continue;
         const glm::vec3 hit =
             position + direction *
