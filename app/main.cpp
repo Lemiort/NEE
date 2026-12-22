@@ -968,10 +968,12 @@ int Application::BootScene(GLFWwindow& window) {
                  // The march budget is the showcase's: a screen-constant
                  // step is millimetre-small across the dozen metres to
                  // the panels, so the step and the step count are raised
-                 // until the march can reach them.
+                 // until the march can reach them. The thickness stays
+                 // well under the spheres' 0.05 radius.
                  deferredPipeline->SetScreenSpaceReflections(
                      ScreenSpaceReflectionSettings{.enabled = true,
                                                    .maxSteps = 128,
+                                                   .thickness = 0.015F,
                                                    .stepScale = 6.0F});
              }},
     };

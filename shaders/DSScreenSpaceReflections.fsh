@@ -56,8 +56,10 @@ uniform float skyStrength = 1.0;
 layout(location = 0) out vec4 fColor0;
 
 // The upper bound of the march loop; maxSteps narrows it.
-const int kMaxSteps = 64;
+const int kMaxSteps = 128;
 const int kRefineIterations = 6;
+// Bounds the step of a ray running almost along the view.
+const float kMinSinTheta = 0.1;
 
 // Schlick's approximation, the twin of Pbr.hpp's FresnelSchlick; SSR has no
 // light direction, so the cosine is the view's against the normal.
@@ -87,6 +89,25 @@ bool occludedByDepth(vec2 uv, vec3 position, float distance)
     float storedDepth = texture(gDepthSampler, uv).r;
     float slack = thickness * depthBiasScale / max(distance * distance, 1e-6);
     return pointDepth > storedDepth + slack;
+}
+
+// A ray passing far behind a silhouette is occluded too; a hit has to go
+// through the occluder's own surface.
+bool crossesSurface(vec3 from, vec3 to, vec3 surfacePoint, vec3 surfaceNormal,
+                    float pixelSize)
+{
+    if (dot(surfaceNormal, surfaceNormal) < 1e-8)
+        return false;
+    vec3 normal = normalize(surfaceNormal);
+    float before = dot(from - surfacePoint, normal);
+    float after = dot(to - surfacePoint, normal);
+    // The depth slack and the pixel grid can report a crossing a step late.
+    bool startsInFront = before >= -(thickness + pixelSize);
+    bool endsBehind = after < 0.0 && after < before;
+    if (!startsInFront || !endsBehind)
+        return false;
+    vec3 crossing = mix(from, to, max(before, 0.0) / (before - after));
+    return distance(crossing, surfacePoint) <= distance(from, to) + thickness;
 }
 
 // false when the point is behind the camera; the caller range-checks the uv.
@@ -150,8 +171,9 @@ void main()
     vec3 f0 = mix(vec3(0.04), base.rgb, metalRoughness.x);
     vec3 reflectance = fresnelSchlick(max(dot(normal, viewDir), 1e-4), f0);
 
-    // A screen-constant step grown by the point's distance; no step shrinks
-    // below a quarter of the thickness, so the march escapes its surface.
+    // A screen-constant step grown by the point's distance and by how closely
+    // the ray follows the view; no step shrinks below a quarter of the
+    // thickness, so the march escapes its surface.
     vec3 point = marchStart(position, normal);
     float travelled = 0.0;
     bool hit = false;
@@ -162,7 +184,9 @@ void main()
         if (i >= maxSteps)
             break;
         float pointDistance = length(point - cameraPosition);
-        float stepLength = max(pixelFootprint * stepScale * pointDistance,
+        float sinTheta = length(cross(direction, point - cameraPosition)) / pointDistance;
+        float stepLength = max(pixelFootprint * stepScale * pointDistance /
+                                   max(sinTheta, kMinSinTheta),
                                thickness * 0.25);
         lastClear = point;
         point += direction * stepLength;
@@ -177,7 +201,11 @@ void main()
             break;  // the ray left the screen: the sky takes it
 
         pointDistance = length(point - cameraPosition);
-        if (occludedByDepth(sampleUv, point, pointDistance))
+        ivec2 texel = ivec2(sampleUv * targetSize);
+        if (occludedByDepth(sampleUv, point, pointDistance) &&
+            crossesSurface(lastClear, point, texelFetch(gSampler4, texel, 0).xyz,
+                           texelFetch(gSampler6, texel, 0).xyz,
+                           pixelFootprint * pointDistance))
         {
             hit = true;
             point = refineHit(lastClear, point);
@@ -185,6 +213,10 @@ void main()
         }
     }
 
+    vec3 seen;
+    bool belowHorizon;
+    vec3 reflected = SkyRadiance(direction, seen, belowHorizon) * exposureScale *
+                     skyStrength;
     if (hit)
     {
         vec2 hitUv;
@@ -194,26 +226,12 @@ void main()
         // The hit's colour is the light target at the hit pixel: the surface
         // as rendered, not re-lit.
         vec3 hitColor = texture(gLightSampler, hitUv).rgb;
-        float hitDistance = length(point - cameraPosition);
         float distanceFade = 1.0 - smoothstep(fadeStart * maxDistance,
-                                              fadeEnd * maxDistance, hitDistance);
+                                              fadeEnd * maxDistance, travelled);
         vec2 edge = abs(hitUv - 0.5) * 2.0;
         float edgeFade = 1.0 - smoothstep(screenFadeStart, 1.0, max(edge.x, edge.y));
         float occlusion = mix(1.0, base.a, occlusionStrength);
-        float weight = roughWeight * distanceFade * edgeFade * occlusion;
-        fColor0 = vec4(hitColor * reflectance * weight, 0.0);
+        reflected = mix(reflected, hitColor * occlusion, distanceFade * edgeFade);
     }
-    else
-    {
-        // A miss: take the sky the ray would have flown into.
-        vec3 seen;
-        bool belowHorizon;
-        vec3 sky = SkyRadiance(direction, seen, belowHorizon) * exposureScale *
-                   skyStrength;
-        // The distance fade does not apply to the sky; the edge fade still
-        // keeps border pixels from showing the march's unreliability.
-        vec2 edge = abs(uv - 0.5) * 2.0;
-        float edgeFade = 1.0 - smoothstep(screenFadeStart, 1.0, max(edge.x, edge.y));
-        fColor0 = vec4(sky * reflectance * roughWeight * edgeFade, 0.0);
-    }
+    fColor0 = vec4(reflected * reflectance * roughWeight, 0.0);
 }

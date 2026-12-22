@@ -3403,6 +3403,32 @@ glm::vec3 CameraRay(int x, int y) {
     const float ndcY = ((y + 0.5F) / kSize) * 2.0F - 1.0F;
     return glm::vec3(ndcX * tangent, ndcY * tangent, -1.0F);
 }
+
+// White metal, so a reflection keeps its colour at any angle.
+std::shared_ptr<Material> MirrorMaterial(
+    const std::shared_ptr<Shader>& geometryShader) {
+    auto material =
+        std::make_shared<Material>(gsl_lite::not_null{geometryShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    material->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    material->SetOcclusionTexture(SolidTexture({255, 255, 255, 255}));
+    material->SetMetallic(1.0F);
+    material->SetRoughness(0.2F);
+    return material;
+}
+
+void RenderReflections(GBuffer& gBuffer, const Camera& camera,
+                       const ScreenSpaceReflectionSettings& settings,
+                       const SkySettings& sky) {
+    ScreenSpaceReflections ssr(
+        gsl_lite::not_null{LoadShader("shaders/fullscreen.vsh",
+                                      "shaders/DSScreenSpaceReflections.fsh")},
+        gsl_lite::not_null{LoadShader("shaders/fullscreen.vsh",
+                                      "shaders/DSAddToLight.fsh")});
+    ssr.SetSky(sky);
+    ssr.Render(gBuffer, camera, kSize, kSize, settings);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
 }  // namespace
 
 TEST_F(OpenGLRender, MirrorFloorReflectsPanelIntoTheLightTarget) {
@@ -3481,6 +3507,133 @@ TEST_F(OpenGLRender, MirrorFloorReflectsPanelIntoTheLightTarget) {
     EXPECT_NEAR(after[pixel + 1], 0.25F, 0.02F);
     EXPECT_NEAR(after[pixel + 2], 0.5F, 0.02F);
     EXPECT_GT(after[pixel + 2], 3.0F * after[pixel]);
+}
+
+TEST_F(OpenGLRender, MirrorFloorReflectsAFaceMetAtASharpAngle) {
+    GBuffer gBuffer(kSize, kSize);
+    auto geometryShader = LoadShader("shaders/DSGeometryPass.vsh",
+                                     "shaders/DSGeometryPass.fsh");
+    const auto floorMaterial = MirrorMaterial(geometryShader);
+    Mesh floorMesh(gsl_lite::not_null{floorMaterial},
+                   Asset("models/cube2x2x2.obj").string());
+    const auto wallMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{geometryShader});
+    wallMaterial->SetEmissiveTexture(SolidTexture({255, 255, 255, 255}));
+    wallMaterial->SetEmissiveColor({0.25F, 0.5F, 1.0F});
+    Mesh wallMesh(gsl_lite::not_null{wallMaterial},
+                  Asset("models/cube2x2x2.obj").string());
+
+    // A floor at y = -1 and, standing on it, a wall running away from the
+    // camera: its face spans y in [-1, 2] and z in [-8, -2].
+    constexpr float kFaceX = 0.8F;
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(floorMesh,
+                           Transform{.position = {0.0F, -11.0F, -4.0F},
+                                     .scale = glm::vec3(10.0F)},
+                           floorMaterial);
+    queue.SubmitOpaqueMesh(wallMesh,
+                           Transform{.position = {kFaceX + 0.1F, 0.5F, -5.0F},
+                                     .scale = glm::vec3(0.1F, 1.5F, 3.0F)},
+                           wallMaterial);
+    Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    FillGBufferForReflections(gBuffer, *geometryShader, camera, queue);
+    const ScreenSpaceReflectionSettings settings{.enabled = true,
+                                                 .maxSteps = 128,
+                                                 .thickness = 0.015F,
+                                                 .stepScale = 2.0F};
+    RenderReflections(gBuffer, camera, settings, SkySettings{});
+
+    const auto texels =
+        ReadFloatTexture(gBuffer.GetLightTexture(), kSize, kSize);
+    const auto positions =
+        ReadFloatTexture(gBuffer.GetTexture(0), kSize, kSize);
+    const auto normals = ReadFloatTexture(gBuffer.GetTexture(2), kSize, kSize);
+    int checked = 0;
+    for (std::size_t pixel = 0; pixel < texels.size(); pixel += 4) {
+        const glm::vec3 position = glm::make_vec3(&positions[pixel]);
+        const glm::vec3 normal = glm::make_vec3(&normals[pixel]);
+        if (normal.y < 0.9F || position.x > kFaceX - 0.05F)
+            continue;
+        const glm::vec3 direction = ReflectionDirection(-position, normal);
+        if (direction.x <= 0.0F || direction.x >= 0.2F)
+            continue;
+        const glm::vec3 hit =
+            position + direction * ((kFaceX - position.x) / direction.x);
+        const bool insideFace =
+            hit.y > -0.8F && hit.y < 1.7F && hit.z > -7.5F && hit.z < -2.5F;
+        const auto hitUv =
+            ReprojectToScreen(camera.GetViewProjectionMatrix(), hit);
+        if (!insideFace || !hitUv || ScreenEdgeFade(*hitUv, 0.8F) < 1.0F)
+            continue;
+        ++checked;
+        EXPECT_NEAR(texels[pixel], 0.25F, 0.02F) << "pixel " << pixel / 4;
+        EXPECT_NEAR(texels[pixel + 2], 1.0F, 0.02F) << "pixel " << pixel / 4;
+    }
+    EXPECT_GT(checked, 50);
+}
+
+TEST_F(OpenGLRender, TouchingMirrorSpheresReflectTheSkyBetweenThem) {
+    GBuffer gBuffer(kSize, kSize);
+    auto geometryShader = LoadShader("shaders/DSGeometryPass.vsh",
+                                     "shaders/DSGeometryPass.fsh");
+    const auto material = MirrorMaterial(geometryShader);
+    Mesh sphereMesh(gsl_lite::not_null{material},
+                    Asset("models/normal_geosphere.obj").string());
+    constexpr float kRadius = 0.05F;
+    std::vector<glm::vec3> centres;
+    RenderQueue queue;
+    for (int row = -4; row <= 4; ++row) {
+        for (int column = -4; column <= 4; ++column) {
+            centres.emplace_back(0.1F * row, -0.03F, 0.1F * column);
+            queue.SubmitOpaqueMesh(sphereMesh,
+                                   Transform{.position = centres.back(),
+                                             .scale = glm::vec3(kRadius)},
+                                   material);
+        }
+    }
+    Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    FillGBufferForReflections(gBuffer, *geometryShader, camera, queue);
+    SkySettings sky{.enabled = true};
+    sky.zenith = {0.1F, 0.3F, 0.9F};
+    sky.horizon = {0.9F, 0.6F, 0.2F};
+    sky.ground = {0.05F, 0.05F, 0.05F};
+    RenderReflections(gBuffer, camera,
+                      ScreenSpaceReflectionSettings{.enabled = true,
+                                                    .maxSteps = 128,
+                                                    .thickness = 0.015F,
+                                                    .stepScale = 0.5F},
+                      sky);
+
+    const auto texels =
+        ReadFloatTexture(gBuffer.GetLightTexture(), kSize, kSize);
+    const auto positions =
+        ReadFloatTexture(gBuffer.GetTexture(0), kSize, kSize);
+    const auto normals = ReadFloatTexture(gBuffer.GetTexture(2), kSize, kSize);
+    int checked = 0;
+    for (std::size_t pixel = 0; pixel < texels.size(); pixel += 4) {
+        const glm::vec3 position = glm::make_vec3(&positions[pixel]);
+        const glm::vec3 normal = glm::make_vec3(&normals[pixel]);
+        if (glm::length(normal) < 0.5F)
+            continue;
+        const glm::vec3 direction = ReflectionDirection(-position, normal);
+        // The mesh is faceted, so a near miss may be a real hit.
+        const bool seesSky = std::ranges::none_of(
+            centres, [&](const glm::vec3& centre) {
+                const float along = glm::dot(centre - position, direction);
+                return along > 0.0F &&
+                       glm::distance(position + direction * along, centre) <
+                           1.1F * kRadius;
+            });
+        if (!seesSky)
+            continue;
+        ++checked;
+        const glm::vec3 expected = SkyRadiance(sky, direction);
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(texels[pixel + c], expected[c], 0.03F)
+                << "pixel " << pixel / 4;
+        }
+    }
+    EXPECT_GT(checked, 500);
 }
 
 TEST_F(OpenGLRender, RoughFloorReflectsNothing) {
