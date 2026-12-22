@@ -152,14 +152,33 @@ void refineSegment(inout vec3 before, inout vec3 after)
     }
 }
 
+vec3 mirrorReflectance(vec2 uv, float vDotN)
+{
+    vec3 baseColor = texture(gSampler5, uv).rgb;
+    vec2 metalRoughness = texture(gSampler7, uv).rg;
+    // Rough surfaces scatter too much for a mirror march; the band keeps a
+    // diffuse floor matte.
+    float roughness = clamp(metalRoughness.y, 0.0, 1.0);
+    float roughWeight = 1.0 - smoothstep(roughnessStart, roughnessEnd, roughness);
+    // F0: the glTF dielectric-conductor mix, the twin of Pbr.hpp's
+    // kDielectricReflectance.
+    vec3 f0 = mix(vec3(0.04), baseColor, metalRoughness.x);
+    return fresnelSchlick(vDotN, f0) * roughWeight;
+}
+
+vec3 skyAlong(vec3 direction)
+{
+    vec3 seen;
+    bool belowHorizon;
+    return SkyRadiance(direction, seen, belowHorizon) * exposureScale * skyStrength;
+}
+
 void main()
 {
     vec2 uv = gl_FragCoord.xy / targetSize;
 
     vec3 position = texture(gSampler4, uv).xyz;
     vec4 normalData = texture(gSampler6, uv);
-    vec4 base = texture(gSampler5, uv);
-    vec2 metalRoughness = texture(gSampler7, uv).rg;
 
     // An empty G-buffer pixel: nothing reflects.
     if (dot(normalData.xyz, normalData.xyz) < 1e-8)
@@ -174,17 +193,9 @@ void main()
     vec3 viewDir = normalize(toViewer);
     vec3 direction = reflect(-viewDir, normal);
 
-    // Rough surfaces scatter too much for a mirror march; the band keeps a
-    // diffuse floor matte.
-    float roughness = clamp(metalRoughness.y, 0.0, 1.0);
-    float roughWeight = 1.0 - smoothstep(roughnessStart, roughnessEnd, roughness);
-    if (roughWeight <= 0.0)
+    vec3 reflectance = mirrorReflectance(uv, max(dot(normal, viewDir), 1e-4));
+    if (reflectance == vec3(0.0))
         discard;
-
-    // F0: the glTF dielectric-conductor mix, the twin of Pbr.hpp's
-    // kDielectricReflectance.
-    vec3 f0 = mix(vec3(0.04), base.rgb, metalRoughness.x);
-    vec3 reflectance = fresnelSchlick(max(dot(normal, viewDir), 1e-4), f0);
 
     // A screen-constant step grown by the point's distance and by how closely
     // the ray follows the view; no step shrinks below a quarter of the
@@ -232,10 +243,7 @@ void main()
         }
     }
 
-    vec3 seen;
-    bool belowHorizon;
-    vec3 reflected = SkyRadiance(direction, seen, belowHorizon) * exposureScale *
-                     skyStrength;
+    vec3 reflected = skyAlong(direction);
     if (hit)
     {
         vec2 hitUv;
@@ -245,12 +253,21 @@ void main()
         // The hit's colour is the light target at the hit pixel: the surface
         // as rendered, not re-lit.
         vec3 hitColor = texture(gLightSampler, hitUv).rgb;
+        // The light target holds no reflections yet, so a mirror would show
+        // up black; the sky stands in for whatever it reflects.
+        vec3 hitNormal = texture(gSampler6, hitUv).xyz;
+        if (dot(hitNormal, hitNormal) > 1e-8)
+        {
+            hitNormal = normalize(hitNormal);
+            hitColor += skyAlong(reflect(direction, hitNormal)) *
+                        mirrorReflectance(hitUv, max(-dot(direction, hitNormal), 1e-4));
+        }
         float distanceFade = 1.0 - smoothstep(fadeStart * maxDistance,
                                               fadeEnd * maxDistance, travelled);
         vec2 edge = abs(hitUv - 0.5) * 2.0;
         float edgeFade = 1.0 - smoothstep(screenFadeStart, 1.0, max(edge.x, edge.y));
-        float occlusion = mix(1.0, base.a, occlusionStrength);
+        float occlusion = mix(1.0, texture(gSampler5, uv).a, occlusionStrength);
         reflected = mix(reflected, hitColor * occlusion, distanceFade * edgeFade);
     }
-    fColor0 = vec4(reflected * reflectance * roughWeight, 0.0);
+    fColor0 = vec4(reflected * reflectance, 0.0);
 }

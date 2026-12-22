@@ -3706,6 +3706,56 @@ TEST_F(OpenGLRender, TouchingMirrorSpheresReflectTheSkyBetweenThem) {
     EXPECT_GT(checked, 500);
 }
 
+TEST_F(OpenGLRender, MirrorSeenInAMirrorReflectsTheSky) {
+    GBuffer gBuffer(kSize, kSize);
+    auto geometryShader = LoadShader("shaders/DSGeometryPass.vsh",
+                                     "shaders/DSGeometryPass.fsh");
+    const auto material = MirrorMaterial(geometryShader);
+    Mesh cube(gsl_lite::not_null{material},
+              Asset("models/cube2x2x2.obj").string());
+    // A mirror floor at y = -1 in front of a mirror wall facing the camera.
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(cube,
+                           Transform{.position = {0.0F, -11.0F, -4.0F},
+                                     .scale = glm::vec3(10.0F)},
+                           material);
+    queue.SubmitOpaqueMesh(cube,
+                           Transform{.position = {0.0F, 1.0F, -4.0F},
+                                     .scale = {4.0F, 2.0F, 0.1F}},
+                           material);
+    Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    camera.SetExposure(Exposure(1.0F));
+    FillGBufferForReflections(gBuffer, *geometryShader, camera, queue);
+    SkySettings sky{.enabled = true};
+    sky.zenith = {0.1F, 0.3F, 0.9F};
+    sky.horizon = {0.9F, 0.6F, 0.2F};
+    sky.ground = {0.05F, 0.05F, 0.05F};
+    // Both bounces rise equally; the glow around the sun tells them apart.
+    sky.sun.direction = glm::normalize(glm::vec3(0.0F, 0.5F, 1.0F));
+    sky.glowColor = {0.5F, 0.0F, 0.0F};
+    RenderReflections(gBuffer, camera,
+                      ScreenSpaceReflectionSettings{.enabled = true,
+                                                    .maxSteps = 128,
+                                                    .thickness = 0.015F,
+                                                    .stepScale = 2.0F},
+                      sky);
+
+    constexpr int kX = kSize / 2;
+    constexpr int kY = 20;
+    const glm::vec3 ray = CameraRay(kX, kY);
+    const glm::vec3 offFloor =
+        ReflectionDirection(-ray, glm::vec3(0.0F, 1.0F, 0.0F));
+    const glm::vec3 offWall =
+        ReflectionDirection(-offFloor, glm::vec3(0.0F, 0.0F, 1.0F));
+    const glm::vec3 expected = SkyRadiance(sky, offWall) * 0.5F;
+    ASSERT_GT(glm::distance(expected, SkyRadiance(sky, offFloor) * 0.5F),
+              0.05F);
+    const auto texels =
+        ReadFloatTexture(gBuffer.GetLightTexture(), kSize, kSize);
+    for (int c = 0; c < 3; ++c)
+        EXPECT_NEAR(texels[(kY * kSize + kX) * 4 + c], expected[c], 0.02F);
+}
+
 TEST_F(OpenGLRender, RoughFloorReflectsNothing) {
     // The same scene with the floor's roughness above the band's end: the
     // roughness gate discards the march, so the pixel that the mirror floor
