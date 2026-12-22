@@ -80,14 +80,19 @@ vec3 marchStart(vec3 position, vec3 normal)
     return position + normal * thickness;
 }
 
+float windowDepth(vec3 position)
+{
+    vec4 clip = gViewProjection * vec4(position, 1.0);
+    if (clip.w <= 1e-6)
+        return 0.0;  // behind the camera: not in front of anything
+    return 0.5 * clip.z / clip.w + 0.5;
+}
+
 // The depth compare happens in window space, where perspective compresses
 // depth with distance; the slack widens for the point's distance.
 bool occludedByDepth(vec2 uv, vec3 position, float distance)
 {
-    vec4 clip = gViewProjection * vec4(position, 1.0);
-    if (clip.w <= 1e-6)
-        return false;  // behind the camera: not in front of anything
-    float pointDepth = 0.5 * clip.z / clip.w + 0.5;
+    float pointDepth = windowDepth(position);
     float storedDepth = texture(gDepthSampler, uv).r;
     float slack = thickness * depthBiasScale / max(distance * distance, 1e-6);
     return pointDepth > storedDepth + slack;
@@ -173,6 +178,40 @@ vec3 skyAlong(vec3 direction)
     return SkyRadiance(direction, seen, belowHorizon) * exposureScale * skyStrength;
 }
 
+// A step can go behind a surface and leave past its edge, both ends clear.
+// Searches for the edge and moves `to` to an occluded point before it.
+bool occludedBeforeEdge(vec3 from, inout vec3 to)
+{
+    vec2 fromUv;
+    vec2 toUv;
+    if (!screenUv(from, fromUv) || !screenUv(to, toUv))
+        return false;
+    float surfaceDepth = texture(gDepthSampler, fromUv).r;
+    float beyondDepth = texture(gDepthSampler, toUv).r;
+    if (windowDepth(to) <= surfaceDepth || beyondDepth <= surfaceDepth)
+        return false;
+    float edgeDepth = (surfaceDepth + beyondDepth) * 0.5;
+    vec3 onSurface = from;
+    vec3 beyond = to;
+    for (int i = 0; i < kRefineIterations; ++i)
+    {
+        vec3 mid = (onSurface + beyond) * 0.5;
+        vec2 uv;
+        if (!screenUv(mid, uv))
+            return false;
+        if (occludedByDepth(uv, mid, length(mid - cameraPosition)))
+        {
+            to = mid;
+            return true;
+        }
+        if (texture(gDepthSampler, uv).r > edgeDepth)
+            beyond = mid;
+        else
+            onSurface = mid;
+    }
+    return false;
+}
+
 void main()
 {
     vec2 uv = gl_FragCoord.xy / targetSize;
@@ -227,10 +266,11 @@ void main()
             break;  // the ray left the screen: the sky takes it
 
         pointDistance = length(point - cameraPosition);
-        if (occludedByDepth(sampleUv, point, pointDistance))
+        vec3 before = lastClear;
+        vec3 after = point;
+        if (occludedByDepth(sampleUv, point, pointDistance) ||
+            occludedBeforeEdge(before, after))
         {
-            vec3 before = lastClear;
-            vec3 after = point;
             refineSegment(before, after);
             // Not the whole step: it can end where a curved surface has
             // already turned away.

@@ -3572,6 +3572,69 @@ TEST_F(OpenGLRender, MirrorFloorReflectsAFaceMetAtASharpAngle) {
     EXPECT_GT(checked, 50);
 }
 
+TEST_F(OpenGLRender, MirrorFloorReflectsAPanelUpToItsEdge) {
+    GBuffer gBuffer(kSize, kSize);
+    auto geometryShader = LoadShader("shaders/DSGeometryPass.vsh",
+                                     "shaders/DSGeometryPass.fsh");
+    const auto floorMaterial = MirrorMaterial(geometryShader);
+    Mesh floorMesh(gsl_lite::not_null{floorMaterial},
+                   Asset("models/cube2x2x2.obj").string());
+    const auto panelMaterial = std::make_shared<Material>(
+        gsl_lite::not_null{geometryShader});
+    panelMaterial->SetEmissiveTexture(SolidTexture({255, 255, 255, 255}));
+    panelMaterial->SetEmissiveColor({0.0F, 1.0F, 0.0F});
+    panelMaterial->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    Mesh panelMesh(gsl_lite::not_null{panelMaterial},
+                   Asset("models/cube2x2x2.obj").string());
+
+    // A panel standing on the floor at y = -1, its front face at z = -4.
+    constexpr float kFrontZ = -4.0F;
+    constexpr float kTopY = 0.2F;
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(floorMesh,
+                           Transform{.position = {0.0F, -11.0F, -4.0F},
+                                     .scale = glm::vec3(10.0F)},
+                           floorMaterial);
+    queue.SubmitOpaqueMesh(
+        panelMesh,
+        Transform{.position = {0.0F, kTopY - 1.0F, kFrontZ - 0.1F},
+                  .scale = {1.0F, 1.0F, 0.1F}},
+        panelMaterial);
+    Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    FillGBufferForReflections(gBuffer, *geometryShader, camera, queue);
+    RenderReflections(gBuffer, camera,
+                      ScreenSpaceReflectionSettings{.enabled = true,
+                                                    .maxSteps = 128,
+                                                    .thickness = 0.015F,
+                                                    .stepScale = 12.0F},
+                      SkySettings{});
+
+    const auto texels =
+        ReadFloatTexture(gBuffer.GetLightTexture(), kSize, kSize);
+    const auto positions =
+        ReadFloatTexture(gBuffer.GetTexture(0), kSize, kSize);
+    int belowEdge = 0;
+    int aboveEdge = 0;
+    for (std::size_t pixel = 0; pixel < texels.size(); pixel += 4) {
+        const glm::vec3 position = glm::make_vec3(&positions[pixel]);
+        if (std::abs(position.y + 1.0F) > 0.01F || position.z < kFrontZ)
+            continue;
+        const glm::vec3 direction =
+            ReflectionDirection(-position, glm::vec3(0.0F, 1.0F, 0.0F));
+        const glm::vec3 hit =
+            position + direction * ((kFrontZ - position.z) / direction.z);
+        if (std::abs(hit.x) > 0.9F || std::abs(hit.y - kTopY) > 0.3F ||
+            std::abs(hit.y - kTopY) < 0.03F)
+            continue;
+        const bool onPanel = hit.y < kTopY;
+        ++(onPanel ? belowEdge : aboveEdge);
+        EXPECT_NEAR(texels[pixel + 1], onPanel ? 1.0F : 0.0F, 0.02F)
+            << "pixel " << pixel / 4 << " hit y " << hit.y;
+    }
+    EXPECT_GT(belowEdge, 100);
+    EXPECT_GT(aboveEdge, 50);
+}
+
 TEST_F(OpenGLRender, MirrorFloorReflectsASphereWithoutStripes) {
     GBuffer gBuffer(kSize, kSize);
     auto geometryShader = LoadShader("shaders/DSGeometryPass.vsh",
