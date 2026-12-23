@@ -28,15 +28,37 @@ std::shared_ptr<Texture2D> LoadRequiredTexture(const std::string& path,
 }
 }  // namespace
 
-Material::Material(gsl_lite::not_null<std::shared_ptr<Shader>> shader)
-    : shaderProgram(std::move(shader)) {
-    // The base color is a color image stored sRGB-encoded; normals and the
-    // white masks are linear data. White leaves the metallic-roughness,
-    // occlusion and emissive factors as they are.
-    colorMap = LoadRequiredTexture("textures/checker.tga", ColorSpace::Srgb);
-    normalMap =
+// The base color is a color image stored sRGB-encoded; normals and the white
+// masks are linear data. White leaves the metallic-roughness, occlusion and
+// emissive factors as they are.
+struct Material::DefaultTextures {
+    std::shared_ptr<Texture2D> checker =
+        LoadRequiredTexture("textures/checker.tga", ColorSpace::Srgb);
+    std::shared_ptr<Texture2D> normal =
         LoadRequiredTexture("textures/normal_map.tga", ColorSpace::Linear);
-    shadowMap = LoadRequiredTexture("textures/white.png", ColorSpace::Linear);
+    std::shared_ptr<Texture2D> white =
+        LoadRequiredTexture("textures/white.png", ColorSpace::Linear);
+};
+
+std::shared_ptr<const Material::DefaultTextures>
+Material::SharedDefaultTextures() {
+    // Weak, so the textures are deleted with the last material, while the GL
+    // context is still current, rather than at exit.
+    static std::weak_ptr<const DefaultTextures> shared;
+    auto textures = shared.lock();
+    if (textures == nullptr) {
+        textures = std::make_shared<const DefaultTextures>();
+        shared = textures;
+    }
+    return textures;
+}
+
+Material::Material(gsl_lite::not_null<std::shared_ptr<Shader>> shader)
+    : shaderProgram(std::move(shader)),
+      defaultTextures_(SharedDefaultTextures()) {
+    colorMap = defaultTextures_->checker;
+    normalMap = defaultTextures_->normal;
+    shadowMap = defaultTextures_->white;
     metallicRoughnessMap = shadowMap;
     occlusionMap = shadowMap;
     emissiveMap = shadowMap;

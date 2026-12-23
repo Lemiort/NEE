@@ -89,6 +89,9 @@ Users build an async load from the engine API; the three use cases:
    - `Mesh`: a `Mesh(material, ModelData)` constructor keeps validation
      and upload; the path constructor becomes
      `Mesh(material, LoadModelData(path))`.
+   - `MeshBatch`: `BuildMeshBatchData(bounds, transforms)` computes the
+     instance matrices and bounds (CPU); a constructor taking the resulting
+     `MeshBatchData` uploads them.
    - Each task owns its decoder/importer instance (stb decode is
      independent; assimp importers are safe per instance).
 6. **Shaders stay main-thread, staggered**: a compile or two per frame
