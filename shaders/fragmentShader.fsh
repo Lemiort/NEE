@@ -5,6 +5,7 @@
 
 in vec3 fN;  // normal
 in vec3 Tangent;  // tangent
+in float BitangentSign;
 in vec2 UV;
 in vec3 fE;  // vector from the point to the camera
 in vec3 fPosition;  // world-space position
@@ -96,7 +97,7 @@ vec3 CalcBumpedNormal()
     if (dot(tangent, tangent) < 1e-12)
         return N;
     vec3 T = normalize(tangent);
-    vec3 B = cross(T, N);
+    vec3 B = cross(N, T) * BitangentSign;
     vec3 bump = 2.0 * texture(normTexSampler, UV).xyz - vec3(1.0);
     return normalize(mat3(T, B, N) * bump);
 }

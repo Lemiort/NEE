@@ -12,6 +12,25 @@
 #include <system_error>
 #include <utility>
 
+namespace {
+// The side of cross(normal, tangent) the texture's V axis is on. Not taken
+// from assimp's bitangents: the ones it calculates point against V.
+float BitangentSign(const aiMesh& mesh, const aiFace& face) {
+    const unsigned int first = face.mIndices[0];
+    const unsigned int second = face.mIndices[1];
+    const unsigned int third = face.mIndices[2];
+    const aiVector3D& origin = mesh.mVertices[first];
+    const float facing =
+        ((mesh.mVertices[second] - origin) ^ (mesh.mVertices[third] - origin)) *
+        mesh.mNormals[first];
+    const aiVector3D* uv = mesh.mTextureCoords[0];
+    const aiVector3D uvEdge1 = uv[second] - uv[first];
+    const aiVector3D uvEdge2 = uv[third] - uv[first];
+    const float uvArea = uvEdge1.x * uvEdge2.y - uvEdge1.y * uvEdge2.x;
+    return facing * uvArea < 0.0F ? -1.0F : 1.0F;
+}
+}  // namespace
+
 bool LoadModel(const std::string& path, ModelData& model) {
     std::error_code pathError;
     const auto resolvedPath = std::filesystem::absolute(path, pathError);
@@ -65,7 +84,7 @@ bool LoadModel(const std::string& path, ModelData& model) {
             }
             if (mesh->HasTangentsAndBitangents()) {
                 const aiVector3D& tangent = mesh->mTangents[vertexIndex];
-                vertex.tangent = {tangent.x, tangent.y, tangent.z};
+                vertex.tangent = {tangent.x, tangent.y, tangent.z, 1.0F};
             }
             imported.vertices.push_back(vertex);
         }
@@ -92,6 +111,14 @@ bool LoadModel(const std::string& path, ModelData& model) {
                     return false;
                 }
                 imported.indices.push_back(vertexOffset + face.mIndices[index]);
+            }
+            if (mesh->HasNormals() && mesh->HasTextureCoords(0)) {
+                const float sign = BitangentSign(*mesh, face);
+                for (unsigned int index = 0; index < face.mNumIndices;
+                     ++index) {
+                    imported.vertices[vertexOffset + face.mIndices[index]]
+                        .tangent[3] = sign;
+                }
             }
         }
     }

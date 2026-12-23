@@ -7,6 +7,7 @@ in vec3 fN;  // normal
 in vec2 UV;
 in vec4 Position;  // position in world coordinates
 in vec3 Tangent;
+in float BitangentSign;
 
 // Material textures; units are fixed in Material.
 uniform sampler2D colTexSampler;         // 0: base color, sRGB
@@ -36,7 +37,7 @@ vec3 CalcBumpedNormal()
     if (dot(tangent, tangent) < 1e-12)
         return Normal;
     vec3 Tangent1 = normalize(tangent);
-    vec3 Bitangent = cross(Tangent1, Normal);
+    vec3 Bitangent = cross(Normal, Tangent1) * BitangentSign;
     vec3 BumpMapNormal = 2.0 * texture(normTexSampler, UV).xyz - vec3(1.0);
     mat3 TBN = mat3(Tangent1, Bitangent, Normal);
     return normalize(TBN * BumpMapNormal);

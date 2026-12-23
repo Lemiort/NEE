@@ -12,7 +12,7 @@ uniform bool instanced;
 in vec3 s_vPosition;
 in vec4 s_vNormal;
 in vec2 s_vUV;
-in vec3 s_vTangent;
+in vec4 s_vTangent; // w: sign of the bitangent
 uniform vec3 s_vCamPos;
 
 // Material texture tiling: number of UV repeats per unit of the model.
@@ -21,6 +21,7 @@ uniform vec4 uvScale = vec4(1.0);
 
 out vec3 fN; // normal
 out vec3 Tangent; // tangent, as in DSGeometryPass.vsh
+out float BitangentSign;
 out vec2 UV; // tiled UVs
 out vec3 fE; // view vector
 out vec3 fPosition; // position in world coordinates
@@ -43,10 +44,11 @@ void main()
     // the fragment shader: a zero tangent (a model without tangents)
     // would give NaN here.
     vec4 normalWorld = vec4(s_vNormal.xyz, 0.0);
-    vec4 tangentWorld = vec4(s_vTangent, 0.0);
+    vec4 tangentWorld = vec4(s_vTangent.xyz, 0.0);
 
     fN = (normalMatrix * normalWorld).xyz;
     Tangent = (normalMatrix * tangentWorld).xyz;
+    BitangentSign = s_vTangent.w;
     UV = s_vUV * uvScale.xy;
     fPosition = (world * vec4(s_vPosition, 1.0)).xyz;
     fE = s_vCamPos - fPosition;

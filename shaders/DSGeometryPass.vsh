@@ -14,9 +14,10 @@ uniform vec4 uvScale = vec4(1.0);
 in vec3 s_vPosition;
 in vec4 s_vNormal;
 in vec2 s_vUV;
-in vec3 s_vTangent;
+in vec4 s_vTangent; // w: sign of the bitangent
 
  out vec3 Tangent;
+ out float BitangentSign;
  out vec2 UV;
  out vec3 fN; // normal
  out vec4 Position;
@@ -39,5 +40,6 @@ void main()
 	sR=((gWorld*vec4(1,1,1,1.0)).xyz-sLightPos);*/
 
 	// No normalize: a zero tangent would give NaN; the fragment shader checks.
-	Tangent=(normalMatrix * vec4(s_vTangent, 0.0)).xyz;
+	Tangent=(normalMatrix * vec4(s_vTangent.xyz, 0.0)).xyz;
+	BitangentSign=s_vTangent.w;
 }
