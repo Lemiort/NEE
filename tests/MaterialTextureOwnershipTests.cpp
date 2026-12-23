@@ -141,6 +141,31 @@ TEST_F(MaterialTextureOwnership, BorrowedSharedTextureRemainsOwnedByCaller) {
     texture.reset();
     EXPECT_EQ(std::ranges::count(deletedTextures, textureId), 1);
 }
+
+TEST_F(MaterialTextureOwnership, DefaultTexturesLoadOnceWhileAMaterialLives) {
+    constexpr GLuint replacement = 10001;
+    const auto shader = std::make_shared<Shader>();
+    GLuint loadedOnce = 0;
+    {
+        Material first(gsl_lite::not_null{shader});
+        loadedOnce = nextTexture;
+        const auto texture = std::make_shared<Texture2D>(replacement);
+        first.SetBaseColorTexture(texture);
+        first.SetNormalTexture(texture);
+        first.SetMetallicRoughnessTexture(texture);
+        first.SetOcclusionTexture(texture);
+        first.SetShadowTexture(texture);
+        first.SetEmissiveTexture(texture);
+        const Material second(gsl_lite::not_null{shader});
+        EXPECT_EQ(nextTexture, loadedOnce);
+    }
+    for (GLuint texture = 1; texture < loadedOnce; ++texture) {
+        EXPECT_EQ(std::ranges::count(deletedTextures, texture), 1);
+    }
+    const Material afterwards(gsl_lite::not_null{shader});
+    EXPECT_GT(nextTexture, loadedOnce);
+}
+
 TEST_F(MaterialTextureOwnership, OcclusionTextureTakesUnitFour) {
     // Unit 4 belongs to the occlusion map: custom textures may not use it.
     constexpr GLuint occlusionTexture = 10001;

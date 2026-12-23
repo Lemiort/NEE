@@ -121,6 +121,13 @@ protected:
     float roughness_{0.5F};
 
 private:
+    // The maps every material starts with. Each material keeps them all alive,
+    // even the ones it replaced, so the next one need not read them again.
+    struct DefaultTextures;
+    [[nodiscard]] static std::shared_ptr<const DefaultTextures>
+    SharedDefaultTextures();
+    std::shared_ptr<const DefaultTextures> defaultTextures_;
+
     // The deferred pipeline hands its G-buffer to the light materials at
     // units 4 and up, unit 4 included: light shaders have no occlusion map,
     // so the position texture takes that unit.
