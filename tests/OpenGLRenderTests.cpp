@@ -2099,6 +2099,84 @@ TEST_F(OpenGLRender, ForwardAndDeferredLightASurfaceAlike) {
     }
 }
 
+TEST_F(OpenGLRender, NormalMapTiltsTowardTheTextureAxes) {
+    // OpenGL normal maps: red tilts the normal toward +U and green toward +V,
+    // also where the texture is mirrored, as on the right quad.
+    const auto model =
+        std::filesystem::path(NEE_TEST_ARTIFACT_ROOT) / "mirrored-quads.obj";
+    std::filesystem::create_directories(model.parent_path());
+    std::ofstream(model) << "v -1.2 -0.5 0\nv -0.2 -0.5 0\n"
+                            "v -0.2 0.5 0\nv -1.2 0.5 0\n"
+                            "v 0.2 -0.5 0\nv 1.2 -0.5 0\n"
+                            "v 1.2 0.5 0\nv 0.2 0.5 0\n"
+                            "vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n"
+                            "vn 0 0 1\n"
+                            "f 1/1/1 2/2/1 3/3/1 4/4/1\n"
+                            "f 5/2/1 6/1/1 7/4/1 8/3/1\n";
+    Pipelines pipelines = MakePipelines();
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    material->SetRoughness(1.0F);
+    const Mesh mesh(gsl_lite::not_null{material}, model.string());
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(mesh, Transform{.position = {0.0F, 0.0F, -3.0F}},
+                           material);
+
+    // The light at the center of each quad, left then right, in the deferred
+    // and then the forward pipeline.
+    const auto render = [&](const glm::vec3& towardLight) {
+        std::array<DirectionalLight, 1> sun{
+            DirectionalLight(-towardLight.x, -towardLight.y, -towardLight.z,
+                             1.0F, 1.0F, 1.0F, 3.0_lx)};
+        const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+        const SceneView view{
+            .camera = camera, .directionalLights = sun, .queue = queue};
+        std::array<float, 4> light{};
+        for (const bool forward : {false, true}) {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            if (forward)
+                pipelines.forward->Render(view, *pipelines.gBuffer,
+                                          *pipelines.postProcess);
+            else
+                pipelines.deferred->Render(view, *pipelines.forward);
+            const auto pixels = ReadFloatTexture(
+                pipelines.gBuffer->GetLightTexture(), kSize, kSize);
+            const std::size_t row = kSize / 2 * kSize;
+            light.at(forward ? 2 : 0) = pixels[(row + 38) * 4];
+            light.at(forward ? 3 : 1) = pixels[(row + 90) * 4];
+        }
+        return light;
+    };
+
+    struct Tilt {
+        const char* name;
+        std::array<std::uint8_t, 4> texel;
+        // Where the tilted normal points on the left and on the right quad.
+        glm::vec3 left;
+        glm::vec3 right;
+    };
+    for (const Tilt& tilt :
+         {Tilt{"green", {128, 218, 218, 255}, {0, 1, 1}, {0, 1, 1}},
+          Tilt{"red", {218, 128, 218, 255}, {1, 0, 1}, {-1, 0, 1}}}) {
+        material->SetNormalTexture(SolidTexture(tilt.texel));
+        const glm::vec3 away{-1.0F, -1.0F, 1.0F};
+        const auto leftFacing = render(tilt.left);
+        const auto leftAway = render(tilt.left * away);
+        const auto rightFacing = render(tilt.right);
+        const auto rightAway = render(tilt.right * away);
+        for (const std::size_t pipeline : {0U, 2U}) {
+            SCOPED_TRACE(std::string(tilt.name) +
+                         (pipeline == 0 ? ", deferred" : ", forward"));
+            EXPECT_GT(leftFacing.at(pipeline), 0.5F);
+            EXPECT_LT(leftAway.at(pipeline), 0.05F);
+            EXPECT_GT(rightFacing.at(pipeline + 1), 0.5F);
+            EXPECT_LT(rightAway.at(pipeline + 1), 0.05F);
+        }
+    }
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
 TEST_F(OpenGLRender, DirectionalShadowsDarkenWhatTheOccluderBlocks) {
     // The sun's depth map darkens exactly what the occluder blocks: with
     // shadows off the occluder leaves no trace, with them on the blocked

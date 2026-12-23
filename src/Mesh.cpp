@@ -156,7 +156,7 @@ void Mesh::Draw(const Transform& transform, const Material& material,
                          offsetof(ModelVertex, position));
         vao.SetAttribute(bindings.normal, 0, 3, offsetof(ModelVertex, normal));
         vao.SetAttribute(bindings.uv, 0, 2, offsetof(ModelVertex, uv));
-        vao.SetAttribute(bindings.tangent, 0, 3,
+        vao.SetAttribute(bindings.tangent, 0, 4,
                          offsetof(ModelVertex, tangent));
         if (instanceBuffer != 0) {
             for (GLint column = 0; column < 4; ++column) {

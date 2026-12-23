@@ -10,7 +10,9 @@ struct ModelVertex {
     std::array<float, 3> position{};
     std::array<float, 3> normal{};
     std::array<float, 2> uv{};
-    std::array<float, 3> tangent{};
+    // As in glTF: w is the sign of the bitangent, cross(normal, tangent) * w,
+    // which is -1 where the texture is mirrored.
+    std::array<float, 4> tangent{0.0F, 0.0F, 0.0F, 1.0F};
 };
 
 struct ModelData {
