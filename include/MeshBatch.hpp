@@ -5,14 +5,33 @@
 
 #include <cstddef>
 #include <functional>
+#include <glm/ext/matrix_float4x4.hpp>
 #include <gsl-lite/gsl-lite.hpp>
 #include <memory>
 #include <span>
+#include <vector>
 
 #include "Bounds.hpp"
 #include "Material.hpp"
 #include "Mesh.hpp"
 #include "Transform.hpp"
+
+// The CPU half of a MeshBatch, the way DecodedImage is a texture's.
+struct MeshBatchData {
+    // The layout Mesh::Draw reads instance data in.
+    struct Instance {
+        glm::mat4 world;
+        glm::mat4 normal;
+    };
+    std::vector<Instance> instances;
+    // The box around every instance, in world space.
+    Bounds bounds;
+};
+
+// Makes no GL calls, so it can run on a worker thread. `meshBounds` are
+// Mesh::GetBounds of the mesh the batch will draw.
+[[nodiscard]] MeshBatchData BuildMeshBatchData(
+    const Bounds& meshBounds, std::span<const Transform> transforms);
 
 // Many copies of one mesh in one material that never move, such as the
 // windows of a building: their instance data is computed and uploaded once,
@@ -24,6 +43,10 @@ public:
     MeshBatch(const Mesh& mesh,
               gsl_lite::not_null<std::shared_ptr<const Material>> material,
               std::span<const Transform> transforms);
+    // Uploads instance data built beforehand.
+    MeshBatch(const Mesh& mesh,
+              gsl_lite::not_null<std::shared_ptr<const Material>> material,
+              const MeshBatchData& data);
     ~MeshBatch();
     MeshBatch(const MeshBatch&) = delete;
     MeshBatch& operator=(const MeshBatch&) = delete;

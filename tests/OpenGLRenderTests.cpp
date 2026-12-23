@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "AsyncAssetLoader.hpp"
@@ -3155,6 +3156,45 @@ TEST_F(OpenGLRender, MeshBatchDrawsLikeTheSameInstancesOneByOne) {
     EXPECT_EQ(pipelines.deferred->GetStatistics().batchesDrawn, 1U);
     EXPECT_EQ(pipelines.deferred->GetStatistics().batchInstancesDrawn, 3U);
     EXPECT_EQ(pipelines.deferred->GetStatistics().drawCalls, 1U);
+}
+
+TEST_F(OpenGLRender, WorkerBuiltMeshBatchMatchesTheDirectOne) {
+    const Pipelines pipelines = MakePipelines();
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    const Mesh mesh(gsl_lite::not_null{material},
+                    Asset("models/cube2x2x2.obj").string());
+    const std::array transforms{
+        Transform{.position = {-0.8F, -0.2F, -3.0F},
+                  .rotationDegrees = {15.0F, 30.0F, 10.0F},
+                  .scale = {0.35F, 0.45F, 0.3F}},
+        Transform{.position = {0.8F, 0.3F, -4.0F}, .scale = glm::vec3(0.4F)}};
+    MeshBatchData data;
+    std::thread([&data, &transforms, bounds = mesh.GetBounds()] {
+        data = BuildMeshBatchData(bounds, transforms);
+    }).join();
+
+    const auto uploaded = [&](const auto& source) {
+        const MeshBatch batch(mesh, gsl_lite::not_null{material}, source);
+        EXPECT_EQ(batch.GetCount(), transforms.size());
+        GLint buffer = 0;
+        const auto bindings =
+            MeshShaderBindings::FromShader(*pipelines.meshShader);
+        EXPECT_TRUE(batch.Draw(bindings));
+        glGetVertexAttribiv(static_cast<GLuint>(bindings.instanceWorld),
+                            GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &buffer);
+        std::vector<float> contents(transforms.size() *
+                                    sizeof(MeshBatchData::Instance) /
+                                    sizeof(float));
+        glGetNamedBufferSubData(
+            static_cast<GLuint>(buffer), 0,
+            static_cast<GLsizeiptr>(contents.size() * sizeof(float)),
+            contents.data());
+        return std::tuple{contents, batch.GetBounds().min,
+                          batch.GetBounds().max};
+    };
+    EXPECT_EQ(uploaded(data), uploaded(transforms));
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
 }
 
 TEST_F(OpenGLRender, DeferredPipelineSkipsWhatTheCameraCannotSee) {

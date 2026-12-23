@@ -6,22 +6,34 @@
 #include <limits>
 #include <stdexcept>
 #include <utility>
-#include <vector>
 
-namespace {
-// The layout Mesh::Draw reads instance data in: world matrix, then normal
-// matrix.
-struct InstanceData {
-    glm::mat4 world;
-    glm::mat4 normal;
-};
-}  // namespace
+MeshBatchData BuildMeshBatchData(const Bounds& meshBounds,
+                                 std::span<const Transform> transforms) {
+    MeshBatchData data;
+    data.instances.reserve(transforms.size());
+    for (const Transform& transform : transforms) {
+        const glm::mat4 world = transform.ModelMatrix();
+        data.instances.push_back({world, transform.NormalMatrix()});
+        data.bounds.Grow(meshBounds.Transformed(world));
+    }
+    return data;
+}
 
 MeshBatch::MeshBatch(
     const Mesh& mesh,
     gsl_lite::not_null<std::shared_ptr<const Material>> material,
     std::span<const Transform> transforms)
-    : mesh_(mesh), material_(std::move(material)), count_(transforms.size()) {
+    : MeshBatch(mesh, std::move(material),
+                BuildMeshBatchData(mesh.GetBounds(), transforms)) {}
+
+MeshBatch::MeshBatch(
+    const Mesh& mesh,
+    gsl_lite::not_null<std::shared_ptr<const Material>> material,
+    const MeshBatchData& data)
+    : mesh_(mesh),
+      material_(std::move(material)),
+      count_(data.instances.size()),
+      bounds_(data.bounds) {
     if (count_ == 0) {
         return;
     }
@@ -29,15 +41,8 @@ MeshBatch::MeshBatch(
             static_cast<std::size_t>(std::numeric_limits<GLsizei>::max()) ||
         count_ >
             static_cast<std::size_t>(std::numeric_limits<GLsizeiptr>::max()) /
-                sizeof(InstanceData)) {
+                sizeof(MeshBatchData::Instance)) {
         throw std::length_error("Mesh batch exceeds GPU limits");
-    }
-    std::vector<InstanceData> instances;
-    instances.reserve(count_);
-    for (const Transform& transform : transforms) {
-        const glm::mat4 world = transform.ModelMatrix();
-        instances.push_back({world, transform.NormalMatrix()});
-        bounds_.Grow(mesh.GetBounds().Transformed(world));
     }
     glCreateBuffers(1, &buffer_);
     if (buffer_ == 0) {
@@ -45,8 +50,8 @@ MeshBatch::MeshBatch(
     }
     glNamedBufferStorage(
         buffer_,
-        static_cast<GLsizeiptr>(instances.size() * sizeof(InstanceData)),
-        instances.data(), 0);
+        static_cast<GLsizeiptr>(count_ * sizeof(MeshBatchData::Instance)),
+        data.instances.data(), 0);
 }
 
 MeshBatch::~MeshBatch() {
