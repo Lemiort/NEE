@@ -651,7 +651,7 @@ TEST_F(OpenGLRender, InstancedAndIndividualTransformsProduceMatchingImages) {
         MeshInstanceRenderer renderer;
         const RenderStatistics drawn =
             renderer.Render(queue.GetOpaqueMeshes(), bindings,
-                            Frustum::FromViewProjection(projection));
+                            Frustum::FromViewProjection(projection), LodSettings{});
         EXPECT_EQ(drawn.meshesDrawn, 2U);
         EXPECT_EQ(drawn.drawCalls, 1U);
         const Image instanced = target.Read();
@@ -779,7 +779,8 @@ TEST_F(OpenGLRender, PassShaderPreservesPerInstanceSurfaceMaterials) {
     MeshInstanceRenderer renderer;
     renderer.Render(queue.GetOpaqueMeshes(),
                     MeshShaderBindings::FromShader(*passShader),
-                    Frustum::FromViewProjection(projection), passShader.get());
+                    Frustum::FromViewProjection(projection), LodSettings{},
+                    passShader.get());
 
     const Image image = target.Read();
     const auto pixel = [&image](int x, int y, int channel) {
@@ -3992,7 +3993,7 @@ void FillGBufferForReflections(GBuffer& gBuffer, Shader& geometryShader,
     MeshInstanceRenderer renderer;
     renderer.Render(queue.GetOpaqueMeshes(),
                     MeshShaderBindings::FromShader(geometryShader),
-                    Frustum::FromViewProjection(viewProjection),
+                    Frustum::FromViewProjection(viewProjection), LodSettings{},
                     &geometryShader);
     glDisable(GL_FRAMEBUFFER_SRGB);
     glDepthMask(GL_FALSE);

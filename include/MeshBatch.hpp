@@ -26,6 +26,8 @@ struct MeshBatchData {
     std::vector<Instance> instances;
     // The box around every instance, in world space.
     Bounds bounds;
+    // The largest absolute scale component of the instances' transforms.
+    float largestScale{1.0F};
 };
 
 // Makes no GL calls, so it can run on a worker thread. `meshBounds` are
@@ -60,13 +62,17 @@ public:
     [[nodiscard]] std::size_t GetCount() const noexcept { return count_; }
     // The box around every instance, in world space.
     [[nodiscard]] const Bounds& GetBounds() const noexcept { return bounds_; }
+    [[nodiscard]] float GetLargestScale() const noexcept {
+        return largestScale_;
+    }
 
     // Draws every instance. A pass shader overrides the material's shader
     // while keeping its textures, as MeshInstanceRenderer does. Returns
     // false, drawing nothing, when the batch is empty or `bindings` lack the
     // instanceWorld, instanceRotation or instanced inputs.
     [[nodiscard]] bool Draw(const MeshShaderBindings& bindings,
-                            Shader* passShader = nullptr) const;
+                            Shader* passShader = nullptr,
+                            std::size_t lod = 0) const;
 
 private:
     std::reference_wrapper<const Mesh> mesh_;
@@ -74,6 +80,7 @@ private:
     GLuint buffer_{};
     std::size_t count_{};
     Bounds bounds_;
+    float largestScale_{};
 };
 
 #endif  // MESH_BATCH_HPP_INCLUDED

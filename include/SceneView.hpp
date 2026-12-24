@@ -19,6 +19,9 @@ struct SceneView {
     std::span<const SpotLight> spotLights;
     const SkyBox* skybox{};
     const RenderQueue& queue;
+    // How far a level may stray on screen, in pixels: 0 keeps the full mesh,
+    // larger values trade quality for speed.
+    float lodPixelError{1.0F};
 };
 
 #endif  // SCENE_VIEW_HPP_INCLUDED

@@ -75,8 +75,15 @@ public:
     ~Mesh() override;
     Mesh(Mesh&&) noexcept = default;
     Mesh& operator=(Mesh&&) noexcept = default;
-    [[nodiscard]] int GetNumFaces() const;
+    // The triangles of the mesh at `lod` — the whole mesh, or one of its
+    // parts when `part` is given; level 0 is the original.
+    [[nodiscard]] std::size_t GetNumFaces(
+        std::size_t lod = 0,
+        std::optional<std::size_t> part = std::nullopt) const;
     [[nodiscard]] int GetNumVerts() const;
+    [[nodiscard]] std::size_t GetNumLods() const noexcept {
+        return lods_.size();
+    }
     // The box around the model's vertices, in model space.
     [[nodiscard]] const Bounds& GetBounds() const noexcept { return bounds_; }
     // The same box after `jointMatrices` pose the mesh; GetBounds for a mesh

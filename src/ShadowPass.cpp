@@ -80,8 +80,11 @@ void ShadowPass::Render(const SceneView& scene) {
         directionalMatrices_[index] = matrices;
         for (std::size_t cascade = 0;
              cascade < kDirectionalShadowCascades; ++cascade) {
+            // The two nearest cascades draw what the camera sees; the
+            // farther two may draw one level simpler.
             RenderDepth(scene, matrices[cascade],
-                        *directionalMaps_[index][cascade]);
+                        *directionalMaps_[index][cascade],
+                        cascade < 2 ? 0U : 1U);
         }
     }
     for (std::size_t index = 0; index < scene.spotLights.size(); ++index) {
@@ -200,25 +203,28 @@ PointShadow ShadowPass::GetPointShadow(std::size_t index) const noexcept {
 
 void ShadowPass::RenderDepth(const SceneView& scene,
                              const glm::mat4& lightViewProjection,
-                             const ShadowMapFBO& map) {
+                             const ShadowMapFBO& map,
+                             std::size_t simplerBy) {
     map.BindForWriting();
     glViewport(0, 0, resolution_, resolution_);
-    RenderDepthScene(scene, lightViewProjection);
+    RenderDepthScene(scene, lightViewProjection, simplerBy);
 }
 
 void ShadowPass::RenderDepth(const SceneView& scene,
                              const glm::mat4& lightViewProjection,
                              const CubeShadowMapFBO& map,
-                             GLenum face) {
+                             GLenum face,
+                             std::size_t simplerBy) {
     map.BindForWriting(face);
     // The viewport follows the face's own resolution, not this pass's.
     const GLsizei faceResolution = map.GetResolution();
     glViewport(0, 0, faceResolution, faceResolution);
-    RenderDepthScene(scene, lightViewProjection);
+    RenderDepthScene(scene, lightViewProjection, simplerBy);
 }
 
 void ShadowPass::RenderDepthScene(const SceneView& scene,
-                                  const glm::mat4& lightViewProjection) {
+                                  const glm::mat4& lightViewProjection,
+                                  std::size_t simplerBy) {
     glDepthMask(GL_TRUE);
     glEnable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
@@ -237,10 +243,16 @@ void ShadowPass::RenderDepthScene(const SceneView& scene,
                        glm::value_ptr(lightViewProjection));
     // Cull against the light's own view volume.
     const Frustum frustum = Frustum::FromViewProjection(lightViewProjection);
-    instanceRenderer_.Render(scene.queue.GetDepthMeshes(), bindings_, frustum,
-                             shader_.get());
+    // The level follows the camera's view, not the light's: a shadow is seen
+    // where the object is on screen.
+    LodSettings lod =
+        LodSettings::FromCamera(scene.camera, scene.lodPixelError);
+    lod.simplerBy = simplerBy;
+    instanceRenderer_.Render(scene.queue.GetDepthMeshes(), bindings_,
+                             frustum, lod, shader_.get());
     MeshInstanceRenderer::RenderBatches(scene.queue.GetOpaqueBatches(),
-                                        bindings_, frustum, shader_.get());
+                                         bindings_, frustum, lod,
+                                         shader_.get());
 
     // Leave depth state off; the next pass sets up its own.
     glDepthMask(GL_FALSE);

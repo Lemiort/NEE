@@ -114,10 +114,12 @@ void ForwardPipeline::Render(const SceneView& scene, GBuffer& target,
     glEnable(GL_DEPTH_TEST);
     const Frustum frustum =
         Frustum::FromViewProjection(scene.camera.GetViewProjectionMatrix());
+    const LodSettings lod =
+        LodSettings::FromCamera(scene.camera, scene.lodPixelError);
     statistics_ = instanceRenderer_.Render(scene.queue.GetOpaqueMeshes(),
-                                           meshBindings_, frustum);
+                                           meshBindings_, frustum, lod);
     statistics_ += MeshInstanceRenderer::RenderBatches(
-        scene.queue.GetOpaqueBatches(), meshBindings_, frustum);
+        scene.queue.GetOpaqueBatches(), meshBindings_, frustum, lod);
     // The sky and the transparent objects draw over the meshes without
     // writing depth.
     glDepthMask(GL_FALSE);

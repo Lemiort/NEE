@@ -2,6 +2,8 @@
 
 #include <glad/gl.h>
 
+#include <algorithm>
+#include <cmath>
 #include <glm/ext/matrix_float4x4.hpp>
 #include <limits>
 #include <stdexcept>
@@ -11,11 +13,16 @@ MeshBatchData BuildMeshBatchData(const Bounds& meshBounds,
                                  std::span<const Transform> transforms) {
     MeshBatchData data;
     data.instances.reserve(transforms.size());
+    float largestScale = 0.0F;
     for (const Transform& transform : transforms) {
         const glm::mat4 world = transform.ModelMatrix();
         data.instances.push_back({world, transform.NormalMatrix()});
         data.bounds.Grow(meshBounds.Transformed(world));
+        largestScale = std::max(largestScale, std::max({
+            std::abs(transform.scale.x), std::abs(transform.scale.y),
+            std::abs(transform.scale.z)}));
     }
+    data.largestScale = largestScale;
     return data;
 }
 
@@ -33,7 +40,8 @@ MeshBatch::MeshBatch(
     : mesh_(mesh),
       material_(std::move(material)),
       count_(data.instances.size()),
-      bounds_(data.bounds) {
+      bounds_(data.bounds),
+      largestScale_(data.largestScale) {
     if (count_ == 0) {
         return;
     }
@@ -65,7 +73,8 @@ MeshBatch::MeshBatch(MeshBatch&& other) noexcept
       material_(other.material_),
       buffer_(std::exchange(other.buffer_, 0)),
       count_(std::exchange(other.count_, 0)),
-      bounds_(std::exchange(other.bounds_, Bounds{})) {}
+      bounds_(std::exchange(other.bounds_, Bounds{})),
+      largestScale_(std::exchange(other.largestScale_, 0.0F)) {}
 
 MeshBatch& MeshBatch::operator=(MeshBatch&& other) noexcept {
     if (this != &other) {
@@ -77,17 +86,19 @@ MeshBatch& MeshBatch::operator=(MeshBatch&& other) noexcept {
         buffer_ = std::exchange(other.buffer_, 0);
         count_ = std::exchange(other.count_, 0);
         bounds_ = std::exchange(other.bounds_, Bounds{});
+        largestScale_ = std::exchange(other.largestScale_, 0.0F);
     }
     return *this;
 }
 
 bool MeshBatch::Draw(const MeshShaderBindings& bindings,
-                     Shader* passShader) const {
+                     Shader* passShader, std::size_t lod) const {
     if (count_ == 0 || bindings.instanceWorld < 0 ||
         bindings.instanceRotation < 0 || bindings.instanced < 0) {
         return false;
     }
     mesh_.get().Draw(Transform{}, *material_, bindings, 1.0F, buffer_,
-                     static_cast<GLsizei>(count_), passShader);
+                     static_cast<GLsizei>(count_), passShader, std::nullopt,
+                     std::nullopt, lod);
     return true;
 }

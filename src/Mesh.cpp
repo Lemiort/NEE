@@ -364,6 +364,24 @@ std::size_t Mesh::SelectLod(float allowedError) const {
     return lod;
 }
 
-int Mesh::GetNumFaces() const { return faceCount_; }
+std::size_t Mesh::GetNumFaces(std::size_t lod,
+                              std::optional<std::size_t> part) const {
+    if (part) {
+        if (lod == 0) {
+            return parts_.at(*part).indexCount / kTriangleIndexCount;
+        }
+        return lods_.at(lod - 1).parts.at(*part).indexCount /
+               kTriangleIndexCount;
+    }
+    if (lod == 0) {
+        return static_cast<std::size_t>(faceCount_);
+    }
+    const ModelLod& level = lods_.at(lod - 1);
+    std::size_t indexCount = 0;
+    for (const IndexRange& range : level.parts) {
+        indexCount += range.indexCount;
+    }
+    return indexCount / kTriangleIndexCount;
+}
 
 int Mesh::GetNumVerts() const { return vertexCount_; }

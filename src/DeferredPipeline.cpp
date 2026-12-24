@@ -308,6 +308,8 @@ void DeferredPipeline::GeometryPass(const SceneView& scene) {
     const glm::vec3 eye = scene.camera.GetPos();
     // Only what the camera can see: per-frame meshes and static batches.
     const Frustum frustum = Frustum::FromViewProjection(viewProjection);
+    const LodSettings lod =
+        LodSettings::FromCamera(scene.camera, scene.lodPixelError);
     const auto meshes = scene.queue.GetOpaqueMeshes();
     const auto batches = scene.queue.GetOpaqueBatches();
 
@@ -372,10 +374,10 @@ void DeferredPipeline::GeometryPass(const SceneView& scene) {
             drawMeshes = shaderMeshes;
             drawBatches = shaderBatches;
         }
-        statistics_ +=
-            instanceRenderer_.Render(drawMeshes, bindings, frustum, &shader);
+        statistics_ += instanceRenderer_.Render(drawMeshes, bindings,
+                                                frustum, lod, &shader);
         statistics_ += MeshInstanceRenderer::RenderBatches(
-            drawBatches, bindings, frustum, &shader);
+            drawBatches, bindings, frustum, lod, &shader);
     }
     glDisable(GL_FRAMEBUFFER_SRGB);
     glDepthMask(GL_FALSE);
