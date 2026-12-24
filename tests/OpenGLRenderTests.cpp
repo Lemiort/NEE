@@ -18,6 +18,7 @@
 #include <glm/vector_relational.hpp>
 #include <limits>
 #include <memory>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -4762,12 +4763,14 @@ TEST_F(OpenGLRender, DISABLED_BenchmarkInstanceGroups) {
             std::sqrt(static_cast<float>(count) / kPeoplePerSquareMeter);
         const Transform groundTransform{.position = {0.0F, -0.5F, -side / 2.0F},
                                         .scale = {side, 0.5F, side}};
+        // SphereHash has too few distinct values to place this many apart.
+        std::mt19937 random(1);
+        std::uniform_real_distribution<float> along(-side, 0.0F);
         std::vector<GroupInstance> instances(count);
         for (std::size_t index = 0; index < count; ++index) {
             const std::size_t clip = index % animations.clips.size();
             instances[index] = {
-                .position = {side * (SphereHash(index, 1.3F) - 0.5F), 0.0F,
-                             -side * SphereHash(index, 3.1F)},
+                .position = {along(random) + side / 2.0F, 0.0F, along(random)},
                 .scale = 1.0F,
                 .rotation = GroupRotation(
                     glm::vec3(0.0F, 360.0F * SphereHash(index, 5.2F), 0.0F)),
