@@ -9,6 +9,7 @@
 #include <span>
 #include <vector>
 
+#include "SkinPalette.hpp"
 #include "Text2D.hpp"
 #include "Transform.hpp"
 
@@ -17,7 +18,6 @@ class Material;
 class Mesh;
 class MeshBatch;
 class ParticleSystem;
-class SkinPalette;
 
 enum class RenderLayer { Opaque, Transparent, Overlay };
 
@@ -30,8 +30,7 @@ struct MeshRenderCommand {
     std::shared_ptr<const Material> material;
     RenderLayer layer{RenderLayer::Opaque};
     float opacity{1.0F};
-    // Poses a mesh with a skeleton; null draws it as stored.
-    const SkinPalette* skin{nullptr};
+    SkinRef skin{};
     // Index into Mesh::GetParts; none draws the whole mesh.
     std::optional<std::size_t> part{};
 };
@@ -63,7 +62,7 @@ class RenderQueue {
 public:
     void SubmitOpaqueMesh(const Mesh& mesh, const Transform& transform,
                           std::shared_ptr<const Material> material,
-                          const SkinPalette* skin = nullptr);
+                          SkinRef skin = std::nullopt);
     // Each part of the mesh in its own material, in the order of
     // Mesh::GetParts; a null material leaves its part out. Every part is a
     // mesh of its own in RenderStatistics. Throws std::invalid_argument
@@ -71,11 +70,10 @@ public:
     void SubmitOpaqueMesh(
         const Mesh& mesh, const Transform& transform,
         std::span<const std::shared_ptr<const Material>> materials,
-        const SkinPalette* skin = nullptr);
+        SkinRef skin = std::nullopt);
     void SubmitTransparentMesh(const Mesh& mesh, const Transform& transform,
                                std::shared_ptr<const Material> material,
-                               float opacity,
-                               const SkinPalette* skin = nullptr);
+                               float opacity, SkinRef skin = std::nullopt);
     void SubmitBillboard(const Billboard& billboard, const glm::vec3& position);
     // A batch of static instances, drawn opaque. The queue borrows it.
     void SubmitOpaqueBatch(const MeshBatch& batch);

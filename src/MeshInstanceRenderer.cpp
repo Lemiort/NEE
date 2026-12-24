@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 
 #include "SkinPalette.hpp"
@@ -21,9 +22,8 @@ RenderStatistics MeshInstanceRenderer::Render(
     for (const auto& command : commands) {
         if (command.material == nullptr) continue;
         const glm::mat4 world = command.transform.ModelMatrix();
-        const Bounds& bounds = command.skin != nullptr
-                                   ? command.skin->GetBounds()
-                                   : command.mesh.get().GetBounds();
+        const Bounds& bounds = command.skin ? command.skin->get().GetBounds()
+                                            : command.mesh.get().GetBounds();
         if (!frustum.Intersects(bounds.Transformed(world))) {
             ++counts.meshesCulled;
             continue;
@@ -45,8 +45,8 @@ RenderStatistics MeshInstanceRenderer::Render(
         std::size_t end = begin + 1;
         const auto& first = *entries_[begin].command;
         // Each skinned mesh has a pose of its own, so they draw one by one.
-        while (first.skin == nullptr && end < entries_.size() &&
-               entries_[end].command->skin == nullptr &&
+        while (!first.skin && end < entries_.size() &&
+               !entries_[end].command->skin &&
                &entries_[end].command->mesh.get() == &first.mesh.get() &&
                entries_[end].command->material == first.material &&
                entries_[end].command->part == first.part)
@@ -87,10 +87,10 @@ RenderStatistics MeshInstanceRenderer::Render(
                               static_cast<GLsizeiptr>(instances_.size() *
                                                       sizeof(InstanceData)),
                               instances_.data(), GL_STREAM_DRAW);
-            first.mesh.get().Draw(
-                first.transform, material, bindings, 1.0F, buffer_,
-                static_cast<GLsizei>(instances_.size()), passShader, nullptr,
-                first.part);
+            first.mesh.get().Draw(first.transform, material, bindings, 1.0F,
+                                  buffer_,
+                                  static_cast<GLsizei>(instances_.size()),
+                                  passShader, std::nullopt, first.part);
             ++counts.drawCalls;
         }
         begin = end;

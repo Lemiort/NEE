@@ -8,7 +8,7 @@
 
 void RenderQueue::SubmitOpaqueMesh(const Mesh& mesh, const Transform& transform,
                                    std::shared_ptr<const Material> material,
-                                   const SkinPalette* skin) {
+                                   SkinRef skin) {
     opaqueMeshes_.push_back({.mesh = mesh,
                              .transform = transform,
                              .material = std::move(material),
@@ -17,8 +17,7 @@ void RenderQueue::SubmitOpaqueMesh(const Mesh& mesh, const Transform& transform,
 
 void RenderQueue::SubmitOpaqueMesh(
     const Mesh& mesh, const Transform& transform,
-    std::span<const std::shared_ptr<const Material>> materials,
-    const SkinPalette* skin) {
+    std::span<const std::shared_ptr<const Material>> materials, SkinRef skin) {
     if (materials.size() != mesh.GetParts().size()) {
         throw std::invalid_argument("A mesh takes one material per part");
     }
@@ -33,8 +32,7 @@ void RenderQueue::SubmitOpaqueMesh(
 
 void RenderQueue::SubmitTransparentMesh(
     const Mesh& mesh, const Transform& transform,
-    std::shared_ptr<const Material> material, float opacity,
-    const SkinPalette* skin) {
+    std::shared_ptr<const Material> material, float opacity, SkinRef skin) {
     transparentMeshes_.push_back({.mesh = mesh,
                                   .transform = transform,
                                   .material = std::move(material),

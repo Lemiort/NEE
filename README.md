@@ -117,7 +117,7 @@ animator.Play(animations->FindClip("Dance_Loop").value());
 animator.Advance(seconds);
 palette.Update(mesh, ComputeJointMatrices(animations->skeleton,
                                           animator.GetPose()));
-queue.SubmitOpaqueMesh(mesh, transform, material, &palette);
+queue.SubmitOpaqueMesh(mesh, transform, material, palette);
 ```
 
 - Clips from another file find their bones by name and are not retargeted:

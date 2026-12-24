@@ -3343,8 +3343,7 @@ TEST_F(OpenGLRender, SkinnedMeshLightsAndCastsShadowsLikeItsBakedPose) {
     const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
     const std::array<DirectionalLight, 1> suns{
         DirectionalLight(-0.6F, -0.2F, -1.0F, 1.0F, 1.0F, 1.0F, 4.0_lx)};
-    const auto render = [&](const Mesh* mesh, const SkinPalette* skin,
-                            bool forward) {
+    const auto render = [&](const Mesh* mesh, SkinRef skin, bool forward) {
         RenderQueue queue;
         queue.SubmitOpaqueMesh(wall,
                                Transform{.position = {0.0F, 0.0F, -5.5F},
@@ -3373,15 +3372,13 @@ TEST_F(OpenGLRender, SkinnedMeshLightsAndCastsShadowsLikeItsBakedPose) {
     };
     for (const bool forward : {false, true}) {
         SCOPED_TRACE(forward ? "forward" : "deferred");
-        const auto baked = render(&bakedMesh, nullptr, forward);
-        const auto skinned = render(&skinnedMesh, &palette, forward);
+        const auto baked = render(&bakedMesh, {}, forward);
+        const auto skinned = render(&skinnedMesh, palette, forward);
         // The mannequin and its shadow cover a good part of the frame, and the
         // pose changes a good part of that.
-        EXPECT_GT(differingPixels(baked, render(nullptr, nullptr, forward)),
-                  1000U);
-        EXPECT_GT(
-            differingPixels(baked, render(&skinnedMesh, nullptr, forward)),
-            300U);
+        EXPECT_GT(differingPixels(baked, render(nullptr, {}, forward)), 1000U);
+        EXPECT_GT(differingPixels(baked, render(&skinnedMesh, {}, forward)),
+                  300U);
         // Rounding may move a few pixels on the outlines.
         EXPECT_LE(differingPixels(baked, skinned), 20U);
     }
@@ -3404,13 +3401,13 @@ TEST_F(OpenGLRender, SkinnedMeshesAreCulledWhereTheirPoseIs) {
 
     RenderQueue queue;
     queue.SubmitOpaqueMesh(mesh, Transform{.position = {0.0F, 0.0F, -5.0F}},
-                           material, &away);
+                           material, away);
     EXPECT_EQ(RenderAndRead(pipelines, queue, kSize / 2, kSize / 2)[1], 0);
     EXPECT_EQ(pipelines.deferred->GetStatistics().meshesCulled, 1U);
 
     queue.Clear();
     queue.SubmitOpaqueMesh(mesh, Transform{.position = {50.0F, 0.0F, -5.0F}},
-                           material, &back);
+                           material, back);
     EXPECT_GT(RenderAndRead(pipelines, queue, kSize / 2, kSize / 2)[1], 0);
     EXPECT_EQ(pipelines.deferred->GetStatistics().meshesDrawn, 1U);
 }
@@ -3429,8 +3426,8 @@ TEST_F(OpenGLRender, CharactersSharingAMeshKeepTheirOwnPoses) {
                                                  glm::vec3(3.0F, 0.0F, 0.0F))});
     RenderQueue queue;
     const Transform transform{.position = {0.0F, 0.0F, -8.0F}};
-    queue.SubmitOpaqueMesh(mesh, transform, material, &left);
-    queue.SubmitOpaqueMesh(mesh, transform, material, &right);
+    queue.SubmitOpaqueMesh(mesh, transform, material, left);
+    queue.SubmitOpaqueMesh(mesh, transform, material, right);
     // x = 3 m, 8 m away under a 60 degree view, is 42 pixels off the center.
     EXPECT_GT(RenderAndRead(pipelines, queue, kSize / 2 - 42, kSize / 2)[1], 0);
     EXPECT_GT(RenderAndRead(pipelines, queue, kSize / 2 + 42, kSize / 2)[1], 0);
@@ -3489,7 +3486,7 @@ TEST_F(OpenGLRender, EachPartOfAMeshDrawsInItsOwnMaterial) {
     for (const bool isSkinned : {false, true}) {
         SCOPED_TRACE(isSkinned ? "skinned" : "static");
         const Mesh& mesh = isSkinned ? skinnedMesh : stillMesh;
-        const SkinPalette* skin = isSkinned ? &palette : nullptr;
+        const SkinRef skin = isSkinned ? SkinRef{palette} : std::nullopt;
         RenderQueue queue;
         queue.SubmitOpaqueMesh(mesh, transform, Materials{red, green}, skin);
         // A second one, so that static parts are drawn instanced.

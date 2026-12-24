@@ -525,7 +525,7 @@ void Application::SubmitMannequin() {
         *mannequin_.mesh,
         ComputeJointMatrices(mannequin_.animations->skeleton, pose));
     renderQueue.SubmitOpaqueMesh(*mannequin_.mesh, kMannequinTransform,
-                                 mannequin_.materials, &mannequin_.palette);
+                                 mannequin_.materials, mannequin_.palette);
 }
 
 void Application::RenderScene() {
