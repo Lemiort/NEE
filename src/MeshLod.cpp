@@ -34,9 +34,9 @@ void BuildLods(ModelData& model) {
     constexpr std::array kNormalWeights{0.5F, 0.5F, 0.5F};
     // Permissive lets hard edges and texture seams go; without it most models
     // barely shrink.
-    constexpr unsigned int kOptions =
-        meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute |
-        meshopt_SimplifyPermissive;
+    constexpr unsigned int kOptions = meshopt_SimplifySparse |
+                                      meshopt_SimplifyErrorAbsolute |
+                                      meshopt_SimplifyPermissive;
     const std::size_t vertexCount = model.vertices.size();
     const float size =
         meshopt_simplifyScale(positions, vertexCount, sizeof(ModelVertex));
@@ -51,7 +51,8 @@ void BuildLods(ModelData& model) {
             // The target must be whole triangles.
             const std::size_t target =
                 static_cast<std::size_t>(
-                    static_cast<float>(part.indexCount / 3) * ratio) * 3;
+                    static_cast<float>(part.indexCount / 3) * ratio) *
+                3;
             float error = 0.0F;
             simplified.resize(meshopt_simplifyWithAttributes(
                 simplified.data(), model.indices.data() + part.firstIndex,

@@ -263,8 +263,7 @@ void Mesh::Draw(const Transform& transform, const Material& material,
 void Mesh::DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
                         const MeshShaderBindings& bindings,
                         GLuint instanceBuffer, GLsizei instanceCount,
-                        SkinRef skin,
-                        std::optional<std::size_t> part,
+                        SkinRef skin, std::optional<std::size_t> part,
                         std::size_t lod) const {
     glUniform1i(bindings.instanced, instanceBuffer != 0);
     const bool skinned = skin && !jointBounds_.empty();

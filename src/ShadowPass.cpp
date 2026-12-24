@@ -203,8 +203,7 @@ PointShadow ShadowPass::GetPointShadow(std::size_t index) const noexcept {
 
 void ShadowPass::RenderDepth(const SceneView& scene,
                              const glm::mat4& lightViewProjection,
-                             const ShadowMapFBO& map,
-                             std::size_t simplerBy) {
+                             const ShadowMapFBO& map, std::size_t simplerBy) {
     map.BindForWriting();
     glViewport(0, 0, resolution_, resolution_);
     RenderDepthScene(scene, lightViewProjection, simplerBy);
@@ -212,8 +211,7 @@ void ShadowPass::RenderDepth(const SceneView& scene,
 
 void ShadowPass::RenderDepth(const SceneView& scene,
                              const glm::mat4& lightViewProjection,
-                             const CubeShadowMapFBO& map,
-                             GLenum face,
+                             const CubeShadowMapFBO& map, GLenum face,
                              std::size_t simplerBy) {
     map.BindForWriting(face);
     // The viewport follows the face's own resolution, not this pass's.
@@ -248,11 +246,10 @@ void ShadowPass::RenderDepthScene(const SceneView& scene,
     LodSettings lod =
         LodSettings::FromCamera(scene.camera, scene.lodPixelError);
     lod.simplerBy = simplerBy;
-    instanceRenderer_.Render(scene.queue.GetDepthMeshes(), bindings_,
-                             frustum, lod, shader_.get());
+    instanceRenderer_.Render(scene.queue.GetDepthMeshes(), bindings_, frustum,
+                             lod, shader_.get());
     MeshInstanceRenderer::RenderBatches(scene.queue.GetOpaqueBatches(),
-                                         bindings_, frustum, lod,
-                                         shader_.get());
+                                        bindings_, frustum, lod, shader_.get());
 
     // Leave depth state off; the next pass sets up its own.
     glDepthMask(GL_FALSE);

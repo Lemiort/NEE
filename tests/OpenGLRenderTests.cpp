@@ -650,9 +650,9 @@ TEST_F(OpenGLRender, InstancedAndIndividualTransformsProduceMatchingImages) {
         const Image individual = target.Read();
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         MeshInstanceRenderer renderer;
-        const RenderStatistics drawn =
-            renderer.Render(queue.GetOpaqueMeshes(), bindings,
-                            Frustum::FromViewProjection(projection), LodSettings{});
+        const RenderStatistics drawn = renderer.Render(
+            queue.GetOpaqueMeshes(), bindings,
+            Frustum::FromViewProjection(projection), LodSettings{});
         EXPECT_EQ(drawn.meshesDrawn, 2U);
         EXPECT_EQ(drawn.drawCalls, 1U);
         const Image instanced = target.Read();
@@ -3584,8 +3584,8 @@ TEST_F(OpenGLRender, AFarMeshDrawsFewerTrianglesThanANearOne) {
     ModelData data = LodTestModel();
     ASSERT_FALSE(data.lods.empty());
     Pipelines pipelines = MakePipelines();
-    const auto material = std::make_shared<Material>(
-        gsl_lite::not_null{pipelines.meshShader});
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
     const Mesh mesh(gsl_lite::not_null{material}, std::move(data));
     const std::size_t full = mesh.GetNumFaces();
     ASSERT_LT(mesh.GetNumFaces(1), full);
@@ -3601,10 +3601,9 @@ TEST_F(OpenGLRender, AFarMeshDrawsFewerTrianglesThanANearOne) {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
         glClear(GL_COLOR_BUFFER_BIT);
-        pipelines.deferred->Render({.camera = camera,
-                                    .queue = queue,
-                                    .lodPixelError = lodPixelError},
-                                   *pipelines.forward);
+        pipelines.deferred->Render(
+            {.camera = camera, .queue = queue, .lodPixelError = lodPixelError},
+            *pipelines.forward);
         EXPECT_EQ(glGetError(), GL_NO_ERROR);
         return pipelines.deferred->GetStatistics().trianglesDrawn;
     };
@@ -3620,8 +3619,8 @@ TEST_F(OpenGLRender, MeshesAtDifferentLevelsAreNotMerged) {
     ModelData data = LodTestModel();
     ASSERT_FALSE(data.lods.empty());
     Pipelines pipelines = MakePipelines();
-    const auto material = std::make_shared<Material>(
-        gsl_lite::not_null{pipelines.meshShader});
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
     const Mesh mesh(gsl_lite::not_null{material}, std::move(data));
     const Bounds bounds = mesh.GetBounds();
     RenderQueue queue;

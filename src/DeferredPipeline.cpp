@@ -374,8 +374,8 @@ void DeferredPipeline::GeometryPass(const SceneView& scene) {
             drawMeshes = shaderMeshes;
             drawBatches = shaderBatches;
         }
-        statistics_ += instanceRenderer_.Render(drawMeshes, bindings,
-                                                frustum, lod, &shader);
+        statistics_ += instanceRenderer_.Render(drawMeshes, bindings, frustum,
+                                                lod, &shader);
         statistics_ += MeshInstanceRenderer::RenderBatches(
             drawBatches, bindings, frustum, lod, &shader);
     }

@@ -18,9 +18,10 @@ MeshBatchData BuildMeshBatchData(const Bounds& meshBounds,
         const glm::mat4 world = transform.ModelMatrix();
         data.instances.push_back({world, transform.NormalMatrix()});
         data.bounds.Grow(meshBounds.Transformed(world));
-        largestScale = std::max(largestScale, std::max({
-            std::abs(transform.scale.x), std::abs(transform.scale.y),
-            std::abs(transform.scale.z)}));
+        largestScale = std::max(
+            largestScale,
+            std::max({std::abs(transform.scale.x), std::abs(transform.scale.y),
+                      std::abs(transform.scale.z)}));
     }
     data.largestScale = largestScale;
     return data;
@@ -91,8 +92,8 @@ MeshBatch& MeshBatch::operator=(MeshBatch&& other) noexcept {
     return *this;
 }
 
-bool MeshBatch::Draw(const MeshShaderBindings& bindings,
-                     Shader* passShader, std::size_t lod) const {
+bool MeshBatch::Draw(const MeshShaderBindings& bindings, Shader* passShader,
+                     std::size_t lod) const {
     if (count_ == 0 || bindings.instanceWorld < 0 ||
         bindings.instanceRotation < 0 || bindings.instanced < 0) {
         return false;

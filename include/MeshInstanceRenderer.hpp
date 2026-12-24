@@ -18,8 +18,7 @@ struct LodSettings {
     [[nodiscard]] static LodSettings FromCamera(const Camera& camera,
                                                 float lodPixelError) {
         const float pixelsPerUnit =
-            0.5F * camera.GetHeight() *
-            camera.GetProjectionMatrix()[1][1];
+            0.5F * camera.GetHeight() * camera.GetProjectionMatrix()[1][1];
         return {.cameraPosition = camera.GetPos(),
                 .errorPerUnit = lodPixelError / pixelsPerUnit};
     }

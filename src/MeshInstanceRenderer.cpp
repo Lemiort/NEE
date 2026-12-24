@@ -60,9 +60,8 @@ RenderStatistics MeshInstanceRenderer::Render(
             continue;
         }
         visible_.push_back(
-            {&command,
-             PickLod(command.mesh.get(), command.worldBounds,
-                     LargestScale(command.transform), lodSettings)});
+            {&command, PickLod(command.mesh.get(), command.worldBounds,
+                               LargestScale(command.transform), lodSettings)});
     }
     counts.meshesDrawn = visible_.size();
     std::ranges::stable_sort(visible_, [](const auto& a, const auto& b) {
@@ -106,9 +105,8 @@ RenderStatistics MeshInstanceRenderer::Render(
                     single.world, single.normal, bindings, 0, 1, single.skin,
                     command.part, visible_[index].lod);
                 ++counts.drawCalls;
-                counts.trianglesDrawn +=
-                    command.mesh.get().GetNumFaces(visible_[index].lod,
-                                                   command.part);
+                counts.trianglesDrawn += command.mesh.get().GetNumFaces(
+                    visible_[index].lod, command.part);
             }
         } else {
             instances_.clear();
