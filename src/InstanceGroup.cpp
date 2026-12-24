@@ -8,11 +8,13 @@
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include "BakedClips.hpp"
 #include "Bounds.hpp"
 #include "Material.hpp"
 #include "Mesh.hpp"
+#include "Texture.hpp"
 
 namespace {
 // The glDrawElementsIndirect command: count, instanceCount, firstIndex,
@@ -20,6 +22,19 @@ namespace {
 // group's; the GPU copies the level's visible count into it after each
 // culling.
 constexpr std::size_t kIndirectCommandWords = 5;
+
+// Mirrors shaders/dotMaterials.glsl, as std430 lays it out.
+struct alignas(16) DotMaterial {
+    glm::vec3 color;
+    float occlusion;
+    glm::vec3 emission;
+    float metallic;
+    float roughness;
+    // The dots whose hash falls under this and not under the entry's before
+    // it take this material.
+    float shareEnd;
+};
+static_assert(sizeof(DotMaterial) == 48);
 }  // namespace
 
 InstanceGroup::InstanceGroup(
@@ -64,38 +79,22 @@ InstanceGroup::InstanceGroup(
     boundsHeight_ = bounds.max.y - bounds.min.y;
     zeroCounts_.assign(levelCount_ + 1, 0);
 
-    // The average colour the dots draw with: each part's base colour times
-    // the smallest mip level of its texture, weighted by the part's area —
-    // its share of the mesh's triangles.
-    float areaTotal = 0.0F;
-    glm::vec3 colorSum{};
-    for (std::size_t part = 0; part < partCount_; ++part) {
-        const Material& material = *materials_[part];
-        const float area = static_cast<float>(mesh_.get().GetNumFaces(0, part));
-        glm::vec3 partColor(material.GetBaseColor());
-        if (const std::shared_ptr<Texture2D> texture =
-                material.GetBaseColorTexture()) {
-            if (const std::optional<glm::vec3> average =
-                    texture->AverageColor())
-                partColor *= *average;
-        }
-        colorSum += partColor * area;
-        areaTotal += area;
-    }
-    averageColor_ = areaTotal > 0.0F ? colorSum / areaTotal : glm::vec3(1.0F);
-
     glCreateBuffers(1, &instanceBuffer_);
     glCreateBuffers(1, &visibleBuffer_);
     glCreateBuffers(1, &indirectBuffer_);
-    if (instanceBuffer_ == 0 || visibleBuffer_ == 0 || indirectBuffer_ == 0) {
+    glCreateBuffers(1, &dotMaterialBuffer_);
+    if (instanceBuffer_ == 0 || visibleBuffer_ == 0 || indirectBuffer_ == 0 ||
+        dotMaterialBuffer_ == 0) {
         throw std::runtime_error("Cannot create instance group buffers");
     }
+    FillDotMaterials();
 }
 
 InstanceGroup::~InstanceGroup() {
     if (instanceBuffer_ != 0) glDeleteBuffers(1, &instanceBuffer_);
     if (visibleBuffer_ != 0) glDeleteBuffers(1, &visibleBuffer_);
     if (indirectBuffer_ != 0) glDeleteBuffers(1, &indirectBuffer_);
+    if (dotMaterialBuffer_ != 0) glDeleteBuffers(1, &dotMaterialBuffer_);
 }
 
 InstanceGroup::InstanceGroup(InstanceGroup&& other) noexcept
@@ -108,12 +107,12 @@ InstanceGroup::InstanceGroup(InstanceGroup&& other) noexcept
       sphereCenter_(other.sphereCenter_),
       sphereRadius_(std::exchange(other.sphereRadius_, 0.0F)),
       boundsHeight_(std::exchange(other.boundsHeight_, 0.0F)),
-      averageColor_(other.averageColor_),
       lodErrors_(std::move(other.lodErrors_)),
       zeroCounts_(std::move(other.zeroCounts_)),
       instanceBuffer_(std::exchange(other.instanceBuffer_, 0)),
       visibleBuffer_(std::exchange(other.visibleBuffer_, 0)),
       indirectBuffer_(std::exchange(other.indirectBuffer_, 0)),
+      dotMaterialBuffer_(std::exchange(other.dotMaterialBuffer_, 0)),
       visibleCapacity_(std::exchange(other.visibleCapacity_, 0)) {}
 
 InstanceGroup& InstanceGroup::operator=(InstanceGroup&& other) noexcept {
@@ -121,6 +120,7 @@ InstanceGroup& InstanceGroup::operator=(InstanceGroup&& other) noexcept {
         if (instanceBuffer_ != 0) glDeleteBuffers(1, &instanceBuffer_);
         if (visibleBuffer_ != 0) glDeleteBuffers(1, &visibleBuffer_);
         if (indirectBuffer_ != 0) glDeleteBuffers(1, &indirectBuffer_);
+        if (dotMaterialBuffer_ != 0) glDeleteBuffers(1, &dotMaterialBuffer_);
         mesh_ = other.mesh_;
         materials_ = std::move(other.materials_);
         clips_ = std::exchange(other.clips_, std::nullopt);
@@ -130,12 +130,12 @@ InstanceGroup& InstanceGroup::operator=(InstanceGroup&& other) noexcept {
         sphereCenter_ = other.sphereCenter_;
         sphereRadius_ = std::exchange(other.sphereRadius_, 0.0F);
         boundsHeight_ = std::exchange(other.boundsHeight_, 0.0F);
-        averageColor_ = other.averageColor_;
         lodErrors_ = std::move(other.lodErrors_);
         zeroCounts_ = std::move(other.zeroCounts_);
         instanceBuffer_ = std::exchange(other.instanceBuffer_, 0);
         visibleBuffer_ = std::exchange(other.visibleBuffer_, 0);
         indirectBuffer_ = std::exchange(other.indirectBuffer_, 0);
+        dotMaterialBuffer_ = std::exchange(other.dotMaterialBuffer_, 0);
         visibleCapacity_ = std::exchange(other.visibleCapacity_, 0);
     }
     return *this;
@@ -214,12 +214,44 @@ void InstanceGroup::FillIndirectCommands() const {
         commands.data(), GL_DYNAMIC_DRAW);
 }
 
+void InstanceGroup::FillDotMaterials() const {
+    const auto average = [](const std::shared_ptr<Texture2D>& texture) {
+        return texture->AverageColor().value_or(glm::vec3(1.0F));
+    };
+    std::vector<DotMaterial> dots;
+    float area = 0.0F;
+    for (std::size_t part = 0; part < partCount_; ++part) {
+        const Material& material = *materials_[part];
+        // glTF layout: roughness in green, metallic in blue.
+        const glm::vec3 metalRough =
+            average(material.GetMetallicRoughnessTexture());
+        area += mesh_.get().GetPartArea(part);
+        dots.push_back({.color = glm::vec3(material.GetBaseColor()) *
+                                 average(material.GetBaseColorTexture()),
+                        .occlusion = average(material.GetOcclusionTexture()).r,
+                        .emission = material.GetEmissiveColor() *
+                                    average(material.GetEmissiveTexture()),
+                        .metallic = metalRough.b * material.GetMetallic(),
+                        .roughness = metalRough.g * material.GetRoughness(),
+                        .shareEnd = area});
+    }
+    for (DotMaterial& dot : dots) {
+        dot.shareEnd = area > 0.0F ? dot.shareEnd / area : 1.0F;
+    }
+    glNamedBufferStorage(
+        dotMaterialBuffer_,
+        static_cast<GLsizeiptr>(dots.size() * sizeof(DotMaterial)), dots.data(),
+        0);
+}
+
 void InstanceGroup::Bind() const {
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kInstanceBinding,
                      instanceBuffer_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kVisibleBinding, visibleBuffer_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kIndirectBinding,
                      indirectBuffer_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kDotMaterialBinding,
+                     dotMaterialBuffer_);
     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, indirectBuffer_);
 }
 

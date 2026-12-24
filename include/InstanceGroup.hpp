@@ -31,10 +31,12 @@ struct GroupInstance {
 static_assert(sizeof(GroupInstance) == 32);
 
 // The shader storage bindings the group's buffers ride: the instances, the
-// visible lists and counts, and the indirect draw commands.
+// visible lists and counts, the indirect draw commands, and the materials of
+// the dots.
 inline constexpr GLuint kInstanceBinding = 3;
 inline constexpr GLuint kVisibleBinding = 4;
 inline constexpr GLuint kIndirectBinding = 5;
+inline constexpr GLuint kDotMaterialBinding = 6;
 
 // The culling shader carries the levels' errors and the clips' data as
 // uniforms; a group may not go past these.
@@ -99,11 +101,6 @@ public:
     [[nodiscard]] std::span<const float> GetLodErrors() const noexcept {
         return lodErrors_;
     }
-    // The colour the group's dots draw with: each part's base colour times
-    // the smallest mip level of its texture, weighted by the part's area.
-    [[nodiscard]] glm::vec3 GetAverageColor() const noexcept {
-        return averageColor_;
-    }
 
     // Binds the group's buffers to their bindings; the indirect commands
     // buffer also serves as the draw's command buffer.
@@ -122,6 +119,10 @@ private:
     // (Re)fills the indirect commands with everything but the counts, which
     // the GPU copies in after each culling.
     void FillIndirectCommands() const;
+    // Fills the dots' materials: each part's, its textures averaged. A dot
+    // takes one of them, as often as the part's share of the surface, so
+    // metal and glowing parts are not averaged away.
+    void FillDotMaterials() const;
 
     std::reference_wrapper<const Mesh> mesh_;
     std::vector<std::shared_ptr<const Material>> materials_;
@@ -132,12 +133,12 @@ private:
     glm::vec3 sphereCenter_{};
     float sphereRadius_{};
     float boundsHeight_{};
-    glm::vec3 averageColor_{};
     std::vector<float> lodErrors_;
     std::vector<std::uint32_t> zeroCounts_;
     GLuint instanceBuffer_{};
     GLuint visibleBuffer_{};
     GLuint indirectBuffer_{};
+    GLuint dotMaterialBuffer_{};
     std::size_t visibleCapacity_{};
 };
 

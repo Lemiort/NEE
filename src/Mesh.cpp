@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <glm/ext/matrix_float4x4.hpp>
+#include <glm/geometric.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <limits>
 #include <memory>
@@ -64,6 +65,22 @@ bool AreValid(const std::vector<IndexRange>& ranges, std::size_t indexCount) {
                range.indexCount <= indexCount - range.firstIndex &&
                range.indexCount % kTriangleIndexCount == 0;
     });
+}
+
+float SurfaceArea(const ModelData& model, const ModelPart& part) {
+    const auto position = [&model](std::size_t index) {
+        const auto& p = model.vertices[model.indices[index]].position;
+        return glm::vec3(p[0], p[1], p[2]);
+    };
+    float area = 0.0F;
+    const std::size_t end = part.firstIndex + part.indexCount;
+    for (std::size_t index = part.firstIndex; index < end;
+         index += kTriangleIndexCount) {
+        const glm::vec3 corner = position(index);
+        area += 0.5F * glm::length(glm::cross(position(index + 1) - corner,
+                                              position(index + 2) - corner));
+    }
+    return area;
 }
 
 // For each joint, the box around the vertices it moves.
@@ -196,6 +213,9 @@ void Mesh::InitFromModelData(ModelData&& modelData,
     if (parts_.empty()) {
         parts_.push_back(
             {.indexCount = static_cast<std::uint32_t>(originalIndexCount)});
+    }
+    for (const ModelPart& part : parts_) {
+        partAreas_.push_back(SurfaceArea(modelData, part));
     }
     lods_ = std::move(modelData.lods);
 

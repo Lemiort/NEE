@@ -1,8 +1,8 @@
 #version 460 core
 
 // Dots as the last LOD: an instance too small to draw as a mesh draws as a
-// single point at the centre the culling shader put it, as wide as the mesh
-// it replaces.
+// single point in the material of one of its parts, as wide as the mesh it
+// replaces.
 
 uniform mat4 gVC;
 // The group's bounds sphere in model space, the camera, and the view's
@@ -16,22 +16,35 @@ uniform float boundsHeight;
 // How many pixels wide a dot is, per pixel of the instance's height.
 uniform float dotWidthFactor;
 
+#include "dotMaterials.glsl"
 #include "hash.glsl"
 #include "instancing.glsl"
 
 out vec4 Position;  // position in world coordinates
 flat out vec3 dotNormal;
+flat out uint dotMaterial;
 
-// The normal of a random visible point on a ball, so dots are on average lit
-// like the bodies they stand for. Each instance keeps its own.
-vec3 NormalFacing(vec3 toCamera, uint index) {
+// The normal of a random point on the side of a ball that faces `forward`, so
+// dots are on average lit like the bodies they stand for. Each instance keeps
+// its own.
+vec3 NormalFacing(vec3 forward, uint index) {
     const float r = sqrt(IntegerHash(2u * index + 1u));
     const float angle = 6.2831853 * IntegerHash(~index);
-    const vec3 side = normalize(abs(toCamera.y) < 0.9
-                                    ? cross(toCamera, vec3(0.0, 1.0, 0.0))
-                                    : cross(toCamera, vec3(1.0, 0.0, 0.0)));
-    return r * cos(angle) * side + r * sin(angle) * cross(side, toCamera) +
-           sqrt(1.0 - r * r) * toCamera;
+    const vec3 side = normalize(abs(forward.y) < 0.9
+                                    ? cross(forward, vec3(0.0, 1.0, 0.0))
+                                    : cross(forward, vec3(1.0, 0.0, 0.0)));
+    return r * cos(angle) * side + r * sin(angle) * cross(side, forward) +
+           sqrt(1.0 - r * r) * forward;
+}
+
+// The part whose material the instance's dot takes, which it keeps.
+uint PickMaterial(uint index) {
+    const float share = IntegerHash(index ^ 0x5bd1e995u);
+    uint part = 0u;
+    while (part + 1u < dotMaterials.length() &&
+           share >= dotMaterials[part].shareEnd)
+        ++part;
+    return part;
 }
 
 void main() {
@@ -59,6 +72,9 @@ void main() {
     gl_PointSize = width;
     gl_Position = gVC * vec4(center, 1.0);
     Position = vec4(center, 1.0);
-    dotNormal = NormalFacing(normalize(cameraPosition - center),
-                             visibleInstances[gl_BaseInstance + gl_InstanceID]);
+    const uint index = visibleInstances[gl_BaseInstance + gl_InstanceID];
+    // Halfway up from the camera: in a crowd mostly heads and shoulders show.
+    const vec3 toCamera = normalize(cameraPosition - center);
+    dotNormal = NormalFacing(normalize(toCamera + vec3(0.0, 1.0, 0.0)), index);
+    dotMaterial = PickMaterial(index);
 }

@@ -53,6 +53,7 @@ struct DrawSimplestMesh {};
 struct DrawNothing {};
 struct DrawDots {
     glm::mat4 viewProjection;
+    float exposureScale;  // of the light they give off
 };
 using SmallInstances = std::variant<DrawSimplestMesh, DrawNothing, DrawDots>;
 

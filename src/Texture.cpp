@@ -411,56 +411,24 @@ std::optional<glm::vec3> Texture2D::AverageColor() const {
     GLint internalFormat = 0;
     glGetTextureLevelParameteriv(texBufferID, level, GL_TEXTURE_INTERNAL_FORMAT,
                                  &internalFormat);
-    GLenum format;
-    GLint channels;
-    bool srgb;
-    switch (internalFormat) {
-        case GL_SRGB8_ALPHA8:
-            format = GL_RGBA;
-            channels = 4;
-            srgb = true;
-            break;
-        case GL_RGBA8:
-            format = GL_RGBA;
-            channels = 4;
-            srgb = false;
-            break;
-        case GL_RGB8:
-            format = GL_RGB;
-            channels = 3;
-            srgb = false;
-            break;
-        case GL_RG8:
-            format = GL_RG;
-            channels = 2;
-            srgb = false;
-            break;
-        case GL_R8:
-            format = GL_RED;
-            channels = 1;
-            srgb = false;
-            break;
-        default:
-            return std::nullopt;
+    // Four channels whatever the texture has, so that rows need no padding.
+    std::vector<std::array<std::uint8_t, 4>> texels(
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
+    glGetTextureSubImage(texBufferID, level, 0, 0, 0, width, height, 1, GL_RGBA,
+                         GL_UNSIGNED_BYTE,
+                         static_cast<GLsizei>(texels.size() * 4),
+                         texels.data());
+    glm::vec3 average{};
+    for (const auto& texel : texels) {
+        average += glm::vec3(texel[0], texel[1], texel[2]);
     }
-    const std::size_t pixels =
-        static_cast<std::size_t>(width) * height * channels;
-    std::vector<std::uint8_t> data(pixels);
-    glGetTextureSubImage(texBufferID, level, 0, 0, 0, width, height, 1, format,
-                         GL_UNSIGNED_BYTE, static_cast<GLsizei>(pixels),
-                         data.data());
+    average /= 255.0F * static_cast<float>(texels.size());
     // The retrieval hands back the stored bytes; an sRGB texture stores
     // them encoded, so they decode to linear light like a sample would.
-    const std::size_t texels = pixels / static_cast<std::size_t>(channels);
-    std::array<double, 4> sums{0.0, 0.0, 0.0, 0.0};
-    for (std::size_t index = 0; index < pixels; ++index) {
-        sums[index % static_cast<std::size_t>(channels)] += data[index];
-    }
-    glm::vec3 average{};
-    for (int channel = 0; channel < 3 && channel < channels; ++channel) {
-        const float value = static_cast<float>(
-            sums[channel] / static_cast<double>(texels) / 255.0);
-        average[channel] = srgb ? SrgbToLinear(value) : value;
+    if (internalFormat == GL_SRGB8_ALPHA8 || internalFormat == GL_SRGB8) {
+        for (int channel = 0; channel < 3; ++channel) {
+            average[channel] = SrgbToLinear(average[channel]);
+        }
     }
     return average;
 }

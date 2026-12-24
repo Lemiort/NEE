@@ -4369,7 +4369,7 @@ TEST_F(OpenGLRender, EmptyGroupsAndGroupsWithMoreThan256InstancesWork) {
 }
 
 // Reads the geometry pass's base colour target back: the meshes write their
-// texture's colour and the dots the group's average, both sRGB-encoded on
+// texture's colour and the dots its average, both sRGB-encoded on
 // the way in, so they compare directly.
 std::vector<std::uint8_t> ReadBaseColour(Pipelines& pipelines) {
     std::vector<std::uint8_t> pixels(kSize * kSize * 4);
@@ -4506,6 +4506,79 @@ TEST_F(OpenGLRender, FarGroupsCoverAboutAsManyPixelsAsTheirSimplestMesh) {
             meshes.colourSum[channel] / static_cast<double>(meshes.pixels),
             12.0);
     }
+}
+
+TEST_F(OpenGLRender, DotsTakeTheMaterialsOfTheMeshsParts) {
+    // A cube, half of it metal and half glowing: each dot is one or the
+    // other, never a mix, and about as many are of each kind.
+    Pipelines pipelines = MakePipelines();
+    ModelData data = LoadModelData(Asset("models/cube2x2x2.obj").string());
+    const auto half = static_cast<std::uint32_t>(data.indices.size() / 2);
+    data.parts = {{.firstIndex = 0, .indexCount = half},
+                  {.firstIndex = half, .indexCount = half}};
+    auto metal =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    metal->SetMetallic(1.0F);
+    auto glowing =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    glowing->SetEmissiveColor({0.0F, 2.0F, 0.0F});
+    const Mesh mesh(gsl_lite::not_null{metal}, std::move(data));
+    const std::vector<std::shared_ptr<const Material>> materials{metal,
+                                                                 glowing};
+    InstanceGroup group(mesh, materials);
+
+    // Far enough to be dots, near enough for none to be left out.
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 2000.0F);
+    const float pixelsPerUnit =
+        0.5F * camera.GetHeight() * camera.GetProjectionMatrix()[1][1];
+    const float depth = DepthForHeight(
+        group.GetSphereRadius(), group.GetBoundsHeight(), pixelsPerUnit, 3.0F);
+    ASSERT_LT(kDotWidthFactor * 3.0F, 1.0F);
+    std::vector<GroupInstance> instances;
+    std::size_t expected = 0;
+    for (int row = 0; row < 16; ++row) {
+        for (int column = 0; column < 16; ++column) {
+            expected += DotKept(instances.size(), kDotWidthFactor * 3.0F);
+            instances.push_back({.position = {(column - 7.5F) * 3.0F,
+                                              (row - 7.5F) * 3.0F, -depth},
+                                 .scale = 1.0F,
+                                 .rotation = {0, 0, 0, 32767}});
+        }
+    }
+    group.Update(instances);
+    RenderQueue queue;
+    queue.SubmitInstances(group, 0.0F);
+    pipelines.deferred->Render({.camera = camera, .queue = queue},
+                               *pipelines.forward);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+
+    const auto read = [&pipelines](GBuffer::GBUFFER_TEXTURE_TYPE type) {
+        std::vector<glm::vec4> pixels(kSize * kSize);
+        glGetTextureImage(
+            pipelines.gBuffer->GetTexture(type), 0, GL_RGBA, GL_FLOAT,
+            static_cast<GLsizei>(pixels.size() * sizeof(glm::vec4)),
+            pixels.data());
+        return pixels;
+    };
+    const auto metalness =
+        read(GBuffer::GBUFFER_TEXTURE_TYPE_METALLIC_ROUGHNESS);
+    const auto emission = read(GBuffer::GBUFFER_TEXTURE_TYPE_EMISSIVE);
+    std::size_t metals = 0;
+    std::size_t glows = 0;
+    for (std::size_t pixel = 0; pixel < metalness.size(); ++pixel) {
+        const bool isMetal = metalness[pixel].r > 0.0F;
+        const bool isGlowing = emission[pixel].g > 0.0F;
+        EXPECT_FALSE(isMetal && isGlowing);
+        metals += isMetal;
+        glows += isGlowing;
+        if (isMetal) EXPECT_FLOAT_EQ(metalness[pixel].r, 1.0F);
+        if (isGlowing) EXPECT_FLOAT_EQ(emission[pixel].g, 2.0F);
+    }
+    std::printf("%zu metal and %zu glowing dots of %zu\n", metals, glows,
+                expected);
+    EXPECT_GT(expected, 0U);
+    EXPECT_GT(metals, expected / 4);
+    EXPECT_GT(glows, expected / 4);
 }
 
 TEST_F(OpenGLRender, GroupInstancesDrawEitherAsMeshOrAsDot) {

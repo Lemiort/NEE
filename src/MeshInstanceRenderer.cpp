@@ -407,8 +407,7 @@ void MeshInstanceRenderer::DrawGroup(const InstanceGroup& group, float seconds,
         glUniform1f(location("pixelsPerUnit"), lodSettings.pixelsPerUnit);
         glUniform1f(location("boundsHeight"), group.GetBoundsHeight());
         glUniform1f(location("dotWidthFactor"), kDotWidthFactor);
-        const glm::vec3 color = group.GetAverageColor();
-        glUniform3f(location("dotColor"), color.x, color.y, color.z);
+        glUniform1f(location("exposureScale"), dots->exposureScale);
         // The dot's width comes from the shader, for this draw only.
         glEnable(GL_PROGRAM_POINT_SIZE);
         // The dots' command sits after the mesh commands in the same

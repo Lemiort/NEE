@@ -107,6 +107,11 @@ public:
     [[nodiscard]] std::span<const ModelPart> GetParts() const noexcept {
         return parts_;
     }
+    // The surface area of `part` in the original, before posing. Throws
+    // std::out_of_range past the last part.
+    [[nodiscard]] float GetPartArea(std::size_t part) const {
+        return partAreas_.at(part);
+    }
     void SetMaterial(std::shared_ptr<Material> material) override;
     void Render(const Camera& cam) override;
     // Without `skin` a mesh with a skeleton draws as stored in its file;
@@ -152,6 +157,7 @@ private:
     // For each joint, the box around the vertices it moves, before posing.
     std::vector<Bounds> jointBounds_;
     std::vector<ModelPart> parts_;
+    std::vector<float> partAreas_;
     // Simpler levels, as BuildLods appended them to the indices; level 0,
     // the original, is not among them.
     std::vector<ModelLod> lods_;

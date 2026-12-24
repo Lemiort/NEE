@@ -42,10 +42,17 @@ public:
     // glTF layout: roughness in the green channel, metallic in the blue one.
     void SetMetallicRoughnessTexture(
         std::shared_ptr<Texture2D> _metallicRoughnessMap);
+    [[nodiscard]] std::shared_ptr<Texture2D> GetMetallicRoughnessTexture()
+        const {
+        return metallicRoughnessMap;
+    }
     void SetMetallic(float metallic);
     void SetRoughness(float roughness);
     // Ambient occlusion in the red channel; it dims sky light, not lamps.
     void SetOcclusionTexture(std::shared_ptr<Texture2D> _occlusionMap);
+    [[nodiscard]] std::shared_ptr<Texture2D> GetOcclusionTexture() const {
+        return occlusionMap;
+    }
     void SetNormalTexture(std::shared_ptr<Texture2D> _normalMap);
     void SetShadowTexture(std::shared_ptr<Texture2D> _shadowMap);
     [[nodiscard]] const glm::vec4& GetBaseColor() const noexcept {
@@ -69,6 +76,9 @@ public:
         return emissiveColor_;
     }
     void SetEmissiveTexture(std::shared_ptr<Texture2D> _emissiveMap);
+    [[nodiscard]] std::shared_ptr<Texture2D> GetEmissiveTexture() const {
+        return emissiveMap;
+    }
     // The emissive texture takes the last texture unit, so custom units
     // (SetTexture) run from kFirstCustomTextureUnit up to, but not
     // including, this one.
