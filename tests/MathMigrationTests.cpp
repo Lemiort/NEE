@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <glm/ext/matrix_float4x4.hpp>
+#include <glm/ext/matrix_transform.hpp>
 #include <glm/ext/vector_float3.hpp>
 #include <glm/geometric.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -107,6 +108,51 @@ TEST(ObjectTransform, NormalMatrixUsesFiniteRotationFallbackForCollapsedScale) {
             EXPECT_TRUE(std::isfinite(normalMatrix[column][row]));
             EXPECT_NEAR(normalMatrix[column][row], rotationMatrix[column][row],
                         kTolerance);
+        }
+    }
+}
+
+TEST(ObjectTransform, MatricesMatchTheGlmRotateProduct) {
+    constexpr float kMatrixTolerance = 1e-5F;
+    for (const glm::vec3 angles : {glm::vec3(0.0F),
+                                   glm::vec3(30.0F, 45.0F, 60.0F),
+                                   glm::vec3(-15.0F, 120.0F, -200.0F),
+                                   glm::vec3(180.0F, -90.0F, 45.0F)}) {
+        for (const glm::vec3 scale : {glm::vec3(1.0F),
+                                      glm::vec3(2.0F, 3.0F, 4.0F),
+                                      glm::vec3(-1.0F, 2.5F, 0.5F),
+                                      glm::vec3(-0.25F, -0.25F, -0.25F)}) {
+            SCOPED_TRACE(::testing::Message() << "angles: " << angles.x << ", "
+                                              << angles.y << ", " << angles.z
+                                              << "; scale: " << scale.x << ", "
+                                              << scale.y << ", " << scale.z);
+            const Transform transform{.rotationDegrees = angles,
+                                      .scale = scale};
+            const glm::mat4 rotation =
+                glm::rotate(glm::mat4(1.0F), glm::radians(angles.z),
+                            glm::vec3(0.0F, 0.0F, 1.0F)) *
+                glm::rotate(glm::mat4(1.0F), glm::radians(angles.y),
+                            glm::vec3(0.0F, 1.0F, 0.0F)) *
+                glm::rotate(glm::mat4(1.0F), glm::radians(angles.x),
+                            glm::vec3(1.0F, 0.0F, 0.0F));
+            const glm::mat4 model =
+                glm::translate(glm::mat4(1.0F), transform.position) * rotation *
+                glm::scale(glm::mat4(1.0F), scale);
+            const glm::mat4 normal =
+                rotation *
+                glm::scale(glm::mat4(1.0F),
+                           glm::vec3(1.0F / scale.x, 1.0F / scale.y,
+                                     1.0F / scale.z));
+            for (glm::length_t column = 0; column < 4; ++column) {
+                for (glm::length_t row = 0; row < 4; ++row) {
+                    EXPECT_NEAR(transform.RotationMatrix()[column][row],
+                                rotation[column][row], kMatrixTolerance);
+                    EXPECT_NEAR(transform.ModelMatrix()[column][row],
+                                model[column][row], kMatrixTolerance);
+                    EXPECT_NEAR(transform.NormalMatrix()[column][row],
+                                normal[column][row], kMatrixTolerance);
+                }
+            }
         }
     }
 }

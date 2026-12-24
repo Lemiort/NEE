@@ -3537,6 +3537,139 @@ TEST_F(OpenGLRender, EachPartOfAMeshDrawsInItsOwnMaterial) {
     EXPECT_THROW(Mesh(gsl_lite::not_null{red}, broken), std::invalid_argument);
 }
 
+TEST_F(OpenGLRender, DepthCommandsFollowTheSubmittedParts) {
+    const auto shader = LoadShader("shaders/vertexShader.vsh",
+                                   "shaders/fragmentShader.fsh");
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{shader});
+    const Mesh mesh(gsl_lite::not_null{material}, TwoPartModel());
+    const Transform transform{.position = {0.0F, 0.0F, -4.0F}};
+    using Materials = std::array<std::shared_ptr<const Material>, 2>;
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(mesh, transform, Materials{material, material});
+    // Every part has a material: the whole mesh casts shadows in one
+    // command, and the command carries no material of its own.
+    ASSERT_EQ(queue.GetOpaqueMeshes().size(), 2U);
+    ASSERT_EQ(queue.GetDepthMeshes().size(), 1U);
+    EXPECT_EQ(queue.GetDepthMeshes()[0].material, nullptr);
+    EXPECT_EQ(queue.GetDepthMeshes()[0].part, std::nullopt);
+
+    queue.Clear();
+    queue.SubmitOpaqueMesh(mesh, transform, Materials{nullptr, material});
+    // Only the part with a material remains, in both lists.
+    EXPECT_EQ(queue.GetOpaqueMeshes().size(), 1U);
+    EXPECT_EQ(queue.GetDepthMeshes().size(), 1U);
+    EXPECT_EQ(queue.GetDepthMeshes()[0].part, 1U);
+    EXPECT_EQ(queue.GetDepthMeshes()[0].material, nullptr);
+}
+
+// A small low-poly sphere around the origin, for the benchmark.
+ModelData SmallSphere() {
+    constexpr float kPi = 3.14159265F;
+    constexpr int kSegments = 8;
+    constexpr int kRings = 6;
+    ModelData model;
+    for (int ring = 0; ring <= kRings; ++ring) {
+        const float phi = kPi * ring / kRings;
+        for (int segment = 0; segment <= kSegments; ++segment) {
+            const float theta = 2.0F * kPi * segment / kSegments;
+            ModelVertex vertex;
+            vertex.position = {std::sin(phi) * std::cos(theta), std::cos(phi),
+                               std::sin(phi) * std::sin(theta)};
+            vertex.normal = vertex.position;
+            model.vertices.push_back(vertex);
+        }
+    }
+    for (int ring = 0; ring < kRings; ++ring) {
+        for (int segment = 0; segment < kSegments; ++segment) {
+            const auto first =
+                static_cast<std::uint32_t>(ring * (kSegments + 1) + segment);
+            const auto next = static_cast<std::uint32_t>(first + kSegments + 1);
+            model.indices.insert(
+                model.indices.end(),
+                {first, first + 1, next, first + 1, next + 1, next});
+        }
+    }
+    return model;
+}
+
+// A deterministic value in [0, 1) per sphere, so every run places them alike.
+float SphereHash(std::size_t index, float salt) {
+    const float value =
+        std::sin(static_cast<float>(index) * 12.9898F + salt) * 43758.5453F;
+    return value - std::floor(value);
+}
+
+TEST_F(OpenGLRender, DISABLED_BenchmarkStaticMeshes) {
+    // Submits and renders small spheres in nine materials, with and without
+    // sun shadows, and prints the median CPU time over 30 frames. Submitting
+    // is included; the GPU idles before every timed frame, so the time is
+    // the CPU's own work. Run with --gtest_also_run_disabled_tests.
+    Pipelines pipelines = MakePipelines();
+    std::vector<std::shared_ptr<Material>> materials;
+    for (int index = 0; index < 9; ++index) {
+        auto material = std::make_shared<Material>(
+            gsl_lite::not_null{pipelines.meshShader});
+        material->SetBaseColor(glm::vec4(0.2F + 0.25F * (index % 3),
+                                         0.2F + 0.25F * ((index / 3) % 3),
+                                         0.2F + 0.25F * (index / 9), 1.0F));
+        materials.push_back(std::move(material));
+    }
+    const Mesh sphere(gsl_lite::not_null{materials.front()}, SmallSphere());
+    // Every sphere lies inside the camera's view volume, so culling keeps
+    // the same share whatever the drawing costs.
+    std::vector<Transform> transforms;
+    const auto fillTransforms = [&](std::size_t count) {
+        transforms.resize(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            transforms[index] = Transform{
+                .position = {-15.0F + 30.0F * SphereHash(index, 1.3F),
+                             -15.0F + 30.0F * SphereHash(index, 7.9F),
+                             -50.0F + 20.0F * SphereHash(index, 3.1F)},
+                .rotationDegrees = {360.0F * SphereHash(index, 5.2F),
+                                    360.0F * SphereHash(index, 2.7F),
+                                    360.0F * SphereHash(index, 8.4F)},
+                .scale = glm::vec3(0.1F + 0.15F * SphereHash(index, 4.6F))};
+        }
+    };
+    DirectionalLight sun(1.0F, 0.0F, -1.0F, 1.0F, 1.0F, 1.0F, 4.0_lx);
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    RenderQueue queue;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    constexpr int kFrames = 30;
+    for (const std::size_t count : {1000U, 10000U, 100000U}) {
+        fillTransforms(count);
+        for (const bool shadows : {false, true}) {
+            sun.SetShadowsEnabled(shadows);
+            const std::array<DirectionalLight, 1> directionals{sun};
+            const SceneView view{.camera = camera,
+                                 .directionalLights = directionals,
+                                 .queue = queue};
+            std::vector<double> milliseconds;
+            milliseconds.reserve(kFrames);
+            for (int frame = 0; frame < kFrames; ++frame) {
+                glFinish();
+                const auto start = std::chrono::steady_clock::now();
+                queue.Clear();
+                for (std::size_t index = 0; index < count; ++index) {
+                    queue.SubmitOpaqueMesh(sphere, transforms[index],
+                                           materials[index % 9]);
+                }
+                pipelines.deferred->Render(view, *pipelines.forward);
+                const auto stop = std::chrono::steady_clock::now();
+                milliseconds.push_back(
+                    std::chrono::duration<double, std::milli>(stop - start)
+                        .count());
+            }
+            glFinish();
+            std::ranges::sort(milliseconds);
+            std::printf("%7u spheres with shadows %d: median %.2f ms over %d frames\n",
+                        static_cast<unsigned>(count), shadows ? 1 : 0,
+                        milliseconds[kFrames / 2], kFrames);
+        }
+    }
+}
+
 TEST_F(OpenGLRender, SkinsThatDoNotFitTheirMeshAreRejected) {
     const auto shader =
         LoadShader("shaders/DSGeometryPass.vsh", "shaders/DSGeometryPass.fsh");
