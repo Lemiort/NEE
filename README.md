@@ -75,6 +75,21 @@ paths of its glTF metallic-roughness material; textures stored inside the file
 are not supported. `RenderQueue::SubmitOpaqueMesh` takes one `Material` per part,
 or a single one for the whole mesh.
 
+## Sharing textures
+
+`TextureCache` (`include/TextureCache.hpp`) loads an image once per color space
+and gives the same `Texture2D` to everything that asks for it, so materials and
+models can share textures by path.
+
+- `Load` returns the texture, loading it if needed.
+- `LoadAsync` decodes on an `AsyncAssetLoader` worker; `Find` returns the texture
+  once it has arrived.
+- `ReleaseUnused` deletes the textures nothing else holds, for example after a
+  scene change.
+
+To share a whole material, submit several meshes with the same
+`std::shared_ptr<Material>`.
+
 ## Skeletal animation
 
 `LoadSkinnedModelData` (`include/Mesh.hpp`) imports a model with its skeleton

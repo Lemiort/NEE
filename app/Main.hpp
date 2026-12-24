@@ -34,6 +34,7 @@
 #include "SnapshotBuffer.hpp"
 #include "Text2D.hpp"
 #include "TextRenderer.hpp"
+#include "TextureCache.hpp"
 
 constexpr int WINDOW_WIDTH = 1366;
 constexpr int WINDOW_HEIGHT = 768;
@@ -160,12 +161,11 @@ private:
     double lastParticleTime_ = 0.0;
     RenderMode renderMode = RenderMode::DeferredShading;
 
-    // Assets the boot loop loaded, keyed by path: models as plain data,
-    // textures uploaded when their delivery landed. AssembleScene consumes
+    TextureCache textures_;
+    // Other assets the boot loop loaded, as plain data. AssembleScene consumes
     // them.
     struct BootAssets {
         std::map<std::string, ModelData> models;
-        std::map<std::string, std::shared_ptr<Texture2D>> textures;
         std::optional<DecodedImage> billboard;
         std::optional<SkinnedModelData> mannequin;
     };

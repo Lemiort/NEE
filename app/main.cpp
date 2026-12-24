@@ -36,6 +36,7 @@
 #include "Screenshot.hpp"
 #include "Shader.hpp"
 #include "Texture.hpp"
+#include "TextureCache.hpp"
 #include "Util.hpp"
 #include "Version.hpp"
 #include "imgui.h"
@@ -658,15 +659,6 @@ bool Application::PreInitScene() {
 }
 
 namespace {
-// A boot-loaded texture by path, or nullptr when the asset failed and the
-// material keeps its default in that slot.
-std::shared_ptr<Texture2D> FindBootTexture(
-    const std::map<std::string, std::shared_ptr<Texture2D>>& textures,
-    const std::string& path) {
-    const auto found = textures.find(path);
-    return found != textures.end() ? found->second : nullptr;
-}
-
 // A plain glTF metallic-roughness material: a white base color and a flat
 // normal map, so the factors alone decide the look.
 std::shared_ptr<Material> MakePlainMaterial(
@@ -691,18 +683,18 @@ std::shared_ptr<Material> MakePlainMaterial(
 // failed to load leaves the material's default in its place.
 std::shared_ptr<Material> MakeTexturedMaterial(
     const std::shared_ptr<Shader>& shader, const DemoTextureSet& set,
-    const std::map<std::string, std::shared_ptr<Texture2D>>& textures) {
+    const TextureCache& textures) {
     auto material = std::make_shared<Material>(gsl_lite::not_null{shader});
     if (const auto diffuse =
-            FindBootTexture(textures, TextureSetMapPath(set, "diff"))) {
+            textures.Find(TextureSetMapPath(set, "diff"), ColorSpace::Srgb)) {
         material->SetBaseColorTexture(diffuse);
     }
-    if (const auto normals =
-            FindBootTexture(textures, TextureSetMapPath(set, "nor_gl"))) {
+    if (const auto normals = textures.Find(TextureSetMapPath(set, "nor_gl"),
+                                           ColorSpace::Linear)) {
         material->SetNormalTexture(normals);
     }
     if (const auto arm =
-            FindBootTexture(textures, TextureSetMapPath(set, "arm"))) {
+            textures.Find(TextureSetMapPath(set, "arm"), ColorSpace::Linear)) {
         material->SetMetallicRoughnessTexture(arm);
         material->SetOcclusionTexture(arm);
     }
@@ -715,23 +707,27 @@ std::shared_ptr<Material> MakeTexturedMaterial(
 // The material a model file describes, from its boot-loaded textures.
 std::shared_ptr<Material> MakeModelMaterial(
     const std::shared_ptr<Shader>& shader, const ModelMaterial& source,
-    const std::map<std::string, std::shared_ptr<Texture2D>>& textures) {
+    const TextureCache& textures) {
     const auto textureOr = [&textures](const std::string& path,
-                                       const char* fallback) {
-        return FindBootTexture(textures, path.empty() ? fallback : path);
+                                       const char* fallback,
+                                       ColorSpace colorSpace) {
+        return textures.Find(path.empty() ? fallback : path, colorSpace);
     };
     auto material = MakePlainMaterial(
-        shader, textureOr(source.baseColorTexture, kWhiteTexture),
-        textureOr(source.normalTexture, kFlatNormalTexture), source.baseColor,
-        source.metallic, source.roughness);
-    if (const auto map =
-            FindBootTexture(textures, source.metallicRoughnessTexture)) {
+        shader,
+        textureOr(source.baseColorTexture, kWhiteTexture, ColorSpace::Srgb),
+        textureOr(source.normalTexture, kFlatNormalTexture, ColorSpace::Linear),
+        source.baseColor, source.metallic, source.roughness);
+    if (const auto map = textures.Find(source.metallicRoughnessTexture,
+                                       ColorSpace::Linear)) {
         material->SetMetallicRoughnessTexture(map);
     }
-    if (const auto map = FindBootTexture(textures, source.occlusionTexture)) {
+    if (const auto map =
+            textures.Find(source.occlusionTexture, ColorSpace::Linear)) {
         material->SetOcclusionTexture(map);
     }
-    if (const auto map = FindBootTexture(textures, source.emissiveTexture)) {
+    if (const auto map =
+            textures.Find(source.emissiveTexture, ColorSpace::Srgb)) {
         material->SetEmissiveTexture(map);
     }
     material->SetEmissiveColor(source.emissive);
@@ -748,19 +744,6 @@ struct BootGlStep {
 }  // namespace
 
 void Application::EnqueueBootAssets(AsyncAssetLoader& loader) {
-    // A texture task: decode on a worker, throwing when the file cannot be
-    // decoded so the failure reaches onDone like any other. DecodeImage has
-    // already logged why.
-    auto textureTask = [](const std::string& path, ColorSpace colorSpace) {
-        return [path, colorSpace] {
-            auto image = DecodeImage(path, colorSpace);
-            if (!image) {
-                throw std::runtime_error{"Unable to decode '" + path + "'"};
-            }
-            return *std::move(image);
-        };
-    };
-
     // The required models: the scene cannot be built without them.
     for (const char* model : kRequiredModels) {
         const std::string path{model};
@@ -777,7 +760,14 @@ void Application::EnqueueBootAssets(AsyncAssetLoader& loader) {
 
     // The required billboard color map.
     loader.Enqueue(
-        kBillboardTexture, textureTask(kBillboardTexture, ColorSpace::Srgb),
+        kBillboardTexture,
+        [] {
+            auto image = DecodeImage(kBillboardTexture, ColorSpace::Srgb);
+            if (!image) {
+                throw std::runtime_error{"Unable to decode the image"};
+            }
+            return *std::move(image);
+        },
         [this](std::expected<DecodedImage, std::exception_ptr> result) {
             if (result) {
                 bootAssets_.billboard = std::move(*result);
@@ -786,56 +776,23 @@ void Application::EnqueueBootAssets(AsyncAssetLoader& loader) {
             }
         });
 
-    // An optional texture: on failure the material keeps its default in
-    // that slot, so the boot carries on without it.
-    auto enqueueOptionalTexture = [&loader, this, textureTask](
-                                      const std::string& path,
-                                      ColorSpace colorSpace) {
-        // The empty slot keeps a texture from loading twice.
-        if (path.empty() || !bootAssets_.textures.try_emplace(path).second) {
-            return;
-        }
-        loader.Enqueue(
-            path, textureTask(path, colorSpace),
-            [this,
-             path](std::expected<DecodedImage, std::exception_ptr> result) {
-                if (result) {
-                    bootAssets_.textures[path] =
-                        std::make_shared<Texture2D>(std::move(*result));
-                } else {
-                    try {
-                        std::rethrow_exception(result.error());
-                    } catch (const std::exception& error) {
-                        spdlog::warn(
-                            "Optional asset '{}' failed ({}); "
-                            "degrading",
-                            path, error.what());
-                    } catch (...) {
-                        spdlog::warn(
-                            "Optional asset '{}' failed; "
-                            "degrading",
-                            path);
-                    }
-                }
-            });
-    };
-
-    // The optional texture sets and the plain reference textures.
+    // The optional texture sets and the plain reference textures: a material
+    // keeps its default in the slot of one that fails.
     std::vector<const DemoTextureSet*> sets{&kGroundSet};
     for (const auto& set : kSphereSets) {
         sets.push_back(&set);
     }
     for (const DemoTextureSet* set : sets) {
-        enqueueOptionalTexture(TextureSetMapPath(*set, "diff"),
-                               ColorSpace::Srgb);
-        enqueueOptionalTexture(TextureSetMapPath(*set, "nor_gl"),
-                               ColorSpace::Linear);
-        enqueueOptionalTexture(TextureSetMapPath(*set, "arm"),
-                               ColorSpace::Linear);
+        textures_.LoadAsync(loader, TextureSetMapPath(*set, "diff"),
+                            ColorSpace::Srgb);
+        textures_.LoadAsync(loader, TextureSetMapPath(*set, "nor_gl"),
+                            ColorSpace::Linear);
+        textures_.LoadAsync(loader, TextureSetMapPath(*set, "arm"),
+                            ColorSpace::Linear);
     }
-    enqueueOptionalTexture(kWhiteTexture, ColorSpace::Srgb);
-    enqueueOptionalTexture(kFlatNormalTexture, ColorSpace::Linear);
-    enqueueOptionalTexture(kCheckerTexture, ColorSpace::Srgb);
+    textures_.LoadAsync(loader, kWhiteTexture, ColorSpace::Srgb);
+    textures_.LoadAsync(loader, kFlatNormalTexture, ColorSpace::Linear);
+    textures_.LoadAsync(loader, kCheckerTexture, ColorSpace::Srgb);
 
     // The mannequin, then the textures its materials name.
     loader.Enqueue(
@@ -846,22 +803,22 @@ void Application::EnqueueBootAssets(AsyncAssetLoader& loader) {
                 kMannequinClips, model.animations.skeleton);
             return model;
         },
-        [this, enqueueOptionalTexture](
-            std::expected<SkinnedModelData, std::exception_ptr> result) {
+        [this,
+         &loader](std::expected<SkinnedModelData, std::exception_ptr> result) {
             if (!result) {
                 NoteBootFailure(kMannequinModel, result.error());
                 return;
             }
             for (const ModelPart& part : result->mesh.parts) {
                 const ModelMaterial& material = part.material;
-                enqueueOptionalTexture(material.baseColorTexture,
-                                       ColorSpace::Srgb);
-                enqueueOptionalTexture(material.emissiveTexture,
-                                       ColorSpace::Srgb);
+                textures_.LoadAsync(loader, material.baseColorTexture,
+                                    ColorSpace::Srgb);
+                textures_.LoadAsync(loader, material.emissiveTexture,
+                                    ColorSpace::Srgb);
                 for (const std::string& path :
                      {material.normalTexture, material.metallicRoughnessTexture,
                       material.occlusionTexture}) {
-                    enqueueOptionalTexture(path, ColorSpace::Linear);
+                    textures_.LoadAsync(loader, path, ColorSpace::Linear);
                 }
             }
             bootAssets_.mannequin = std::move(*result);
@@ -1219,7 +1176,7 @@ void Application::AssembleScene() {
         // The ground is Poly Haven's forest ground, tiled ten times: one tile
         // covers 3 m of the 30 m plane.
         const auto groundMaterial =
-            MakeTexturedMaterial(meshShader, kGroundSet, bootAssets_.textures);
+            MakeTexturedMaterial(meshShader, kGroundSet, textures_);
         scene.AddMeshInstance(
             plane,
             Transform{.position = glm::vec3(0.0F, -3.0F, 0.0F),
@@ -1230,14 +1187,14 @@ void Application::AssembleScene() {
         // metals as references: polished gold and brushed copper (base
         // colors are linear glTF values). A map that failed to load leaves
         // the material's default in its place.
-        const auto white = FindBootTexture(bootAssets_.textures, kWhiteTexture);
+        const auto white = textures_.Find(kWhiteTexture, ColorSpace::Srgb);
         const auto flat =
-            FindBootTexture(bootAssets_.textures, kFlatNormalTexture);
+            textures_.Find(kFlatNormalTexture, ColorSpace::Linear);
         std::vector<std::shared_ptr<Material>> sphereMaterials;
         sphereMaterials.reserve(kSphereSets.size() + 2);
         for (const auto& set : kSphereSets) {
             sphereMaterials.push_back(
-                MakeTexturedMaterial(meshShader, set, bootAssets_.textures));
+                MakeTexturedMaterial(meshShader, set, textures_));
         }
         sphereMaterials.push_back(MakePlainMaterial(
             meshShader, white, flat, {1.0F, 0.766F, 0.336F, 1.0F}, 1.0F,
@@ -1251,7 +1208,7 @@ void Application::AssembleScene() {
         auto glowMaterial =
             std::make_shared<Material>(gsl_lite::not_null{meshShader});
         if (const auto checker =
-                FindBootTexture(bootAssets_.textures, kCheckerTexture)) {
+                textures_.Find(kCheckerTexture, ColorSpace::Srgb)) {
             glowMaterial->SetEmissiveTexture(checker);
         }
         // A plain checker: the flat normal map keeps the default one's
@@ -1330,7 +1287,7 @@ void Application::AssembleScene() {
     SkinnedModelData& mannequin = *bootAssets_.mannequin;
     for (const ModelPart& part : mannequin.mesh.parts) {
         mannequin_.materials.push_back(
-            MakeModelMaterial(meshShader, part.material, bootAssets_.textures));
+            MakeModelMaterial(meshShader, part.material, textures_));
     }
     mannequin_.mesh = std::make_unique<Mesh>(gsl_lite::not_null{mainMaterial},
                                              std::move(mannequin.mesh));
@@ -1338,6 +1295,7 @@ void Application::AssembleScene() {
         std::make_shared<const AnimationSet>(std::move(mannequin.animations));
     mannequin_.clip =
         mannequin_.animations->FindClip(kMannequinFirstClip).value_or(0);
+    textures_.ReleaseUnused();
 
     glFlush();
 

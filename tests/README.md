@@ -50,6 +50,9 @@ Context creation failures fail the tests rather than silently skipping them.
   apart from other characters sharing the mesh.
 - `model_loader_tests` checks the parts and materials read from the mannequin's
   glTF file.
+- `material_texture_ownership_tests` checks that `TextureCache` shares a texture
+  per path and color space, loads it once in the background, also after a
+  cancelled load, and deletes only unused ones.
 - `skeletal_animation_tests` checks the import of skeletons and clips against
   `tests/assets/bending_bar.gltf`, whose poses are known by hand, of clips from
   a file of their own (`bar_clips.gltf`), and the `Animator`'s looping and
