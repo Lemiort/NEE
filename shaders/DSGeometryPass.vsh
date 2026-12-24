@@ -1,11 +1,6 @@
 #version 460 core
 
-uniform mat4 gWorld;
 uniform mat4 gVC;
-uniform mat4 mRotate;
-in mat4 instanceWorld;
-in mat4 instanceRotation;
-uniform bool instanced;
 // Material texture tiling: number of UV repeats per unit of the model.
 // A vec4 because material vectors load as vec4; only .xy is used.
 uniform vec4 uvScale = vec4(1.0);
@@ -16,6 +11,7 @@ in vec4 s_vNormal;
 in vec2 s_vUV;
 in vec4 s_vTangent; // w: sign of the bitangent
 
+#include "instancing.glsl"
 #include "skinning.glsl"
 
  out vec3 Tangent;
@@ -26,8 +22,8 @@ in vec4 s_vTangent; // w: sign of the bitangent
  
 void main()                                                                   
 {                                                                             
-	mat4 world = instanced ? instanceWorld : gWorld;
-	mat4 normalMatrix = instanced ? instanceRotation : mRotate;
+	mat4 world = WorldMatrix();
+	mat4 normalMatrix = NormalMatrix();
 	vec3 position = SkinPosition(s_vPosition);
 	vec3 normal = s_vNormal.xyz;
 	vec3 tangent = s_vTangent.xyz;

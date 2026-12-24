@@ -2,18 +2,15 @@
 
 // Depth pass for the shadow map: only the light-space vertex position is
 // written - colour and normals are not needed.
-uniform mat4 gWorld;
 uniform mat4 gVC; // light view-projection
-in mat4 instanceWorld;
-in mat4 instanceRotation;
-uniform bool instanced;
 
 in vec3 s_vPosition;
 
+#include "instancing.glsl"
 #include "skinning.glsl"
 
 void main() {
-	mat4 world = instanced ? instanceWorld : gWorld;
+	mat4 world = WorldMatrix();
 	gl_Position = gVC * world * vec4(SkinPosition(s_vPosition), 1.0);
 	// instanceRotation is unused for depth, but an attribute the linker
 	// drops would disable instanced draws entirely. The branch below keeps

@@ -13,10 +13,12 @@
 #include <fstream>
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/ext/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/vector_relational.hpp>
 #include <limits>
 #include <memory>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -25,6 +27,7 @@
 
 #include "Animation.hpp"
 #include "AsyncAssetLoader.hpp"
+#include "BakedClips.hpp"
 #include "Billboard.hpp"
 #include "BloomPass.hpp"
 #include "ColorSpace.hpp"
@@ -35,12 +38,14 @@
 #include "ForwardPipeline.hpp"
 #include "GBuffer.hpp"
 #include "ImGuiOverlay.hpp"
+#include "InstanceGroup.hpp"
 #include "Light.hpp"
 #include "LightShadowMatrices.hpp"
 #include "Material.hpp"
 #include "Mesh.hpp"
 #include "MeshBatch.hpp"
 #include "MeshInstanceRenderer.hpp"
+#include "MeshLod.hpp"
 #include "ModelLoader.hpp"
 #include "ParticleSystem.hpp"
 #include "Pbr.hpp"
@@ -59,6 +64,8 @@
 #include "imgui.h"
 #include "stb_image.h"
 
+// TEMPORARY DIAGNOSTIC (defined in DeferredPipeline.cpp, removed before
+// commit).
 namespace {
 constexpr int kSize = 128;
 using Image = std::vector<std::uint8_t>;
@@ -649,9 +656,9 @@ TEST_F(OpenGLRender, InstancedAndIndividualTransformsProduceMatchingImages) {
         const Image individual = target.Read();
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         MeshInstanceRenderer renderer;
-        const RenderStatistics drawn =
-            renderer.Render(queue.GetOpaqueMeshes(), bindings,
-                            Frustum::FromViewProjection(projection));
+        const RenderStatistics drawn = renderer.Render(
+            queue.GetOpaqueMeshes(), bindings,
+            Frustum::FromViewProjection(projection), LodSettings{});
         EXPECT_EQ(drawn.meshesDrawn, 2U);
         EXPECT_EQ(drawn.drawCalls, 1U);
         const Image instanced = target.Read();
@@ -779,7 +786,8 @@ TEST_F(OpenGLRender, PassShaderPreservesPerInstanceSurfaceMaterials) {
     MeshInstanceRenderer renderer;
     renderer.Render(queue.GetOpaqueMeshes(),
                     MeshShaderBindings::FromShader(*passShader),
-                    Frustum::FromViewProjection(projection), passShader.get());
+                    Frustum::FromViewProjection(projection), LodSettings{},
+                    passShader.get());
 
     const Image image = target.Read();
     const auto pixel = [&image](int x, int y, int channel) {
@@ -3563,6 +3571,80 @@ TEST_F(OpenGLRender, DepthCommandsFollowTheSubmittedParts) {
     EXPECT_EQ(queue.GetDepthMeshes()[0].material, nullptr);
 }
 
+// The mannequin with its levels built; it simplifies well at every ratio.
+ModelData LodTestModel() {
+    ModelData data = LoadModelData(Asset("models/Mannequin.glb").string());
+    BuildLods(data);
+    return data;
+}
+
+// Puts the mesh's centre on the view axis, its nearest corner `gap` metres
+// from the camera at the origin.
+Transform FacingCamera(const Bounds& bounds, float gap) {
+    const glm::vec3 center = (bounds.min + bounds.max) * 0.5F;
+    const float halfDepth = (bounds.max.z - bounds.min.z) * 0.5F;
+    return {.position = {-center.x, -center.y, -gap - halfDepth - center.z}};
+}
+
+TEST_F(OpenGLRender, AFarMeshDrawsFewerTrianglesThanANearOne) {
+    ModelData data = LodTestModel();
+    ASSERT_FALSE(data.lods.empty());
+    Pipelines pipelines = MakePipelines();
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(data));
+    const std::size_t full = mesh.GetNumFaces();
+    ASSERT_LT(mesh.GetNumFaces(1), full);
+    const Bounds bounds = mesh.GetBounds();
+    // Just past the near plane, where even the first level would show.
+    const Transform nearTransform = FacingCamera(bounds, 0.12F);
+    const Transform farTransform = FacingCamera(bounds, 10.0F);
+
+    const auto trianglesDrawn = [&](const Transform& transform,
+                                    float lodPixelError) {
+        RenderQueue queue;
+        queue.SubmitOpaqueMesh(mesh, transform, material);
+        const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+        glClear(GL_COLOR_BUFFER_BIT);
+        pipelines.deferred->Render(
+            {.camera = camera, .queue = queue, .lodPixelError = lodPixelError},
+            *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return pipelines.deferred->GetStatistics().trianglesDrawn;
+    };
+
+    EXPECT_EQ(trianglesDrawn(nearTransform, 1.0F), full);
+    EXPECT_LT(trianglesDrawn(farTransform, 1.0F), full);
+    // Switched off, both draw the full mesh.
+    EXPECT_EQ(trianglesDrawn(nearTransform, 0.0F), full);
+    EXPECT_EQ(trianglesDrawn(farTransform, 0.0F), full);
+}
+
+TEST_F(OpenGLRender, MeshesAtDifferentLevelsAreNotMerged) {
+    ModelData data = LodTestModel();
+    ASSERT_FALSE(data.lods.empty());
+    Pipelines pipelines = MakePipelines();
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(data));
+    const Bounds bounds = mesh.GetBounds();
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(mesh, FacingCamera(bounds, 0.5F), material);
+    queue.SubmitOpaqueMesh(mesh, FacingCamera(bounds, 10.0F), material);
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+    glClear(GL_COLOR_BUFFER_BIT);
+    pipelines.deferred->Render({.camera = camera, .queue = queue},
+                               *pipelines.forward);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    // The near one keeps the full mesh, the far one a simpler level, so the
+    // two do not share a draw.
+    EXPECT_EQ(pipelines.deferred->GetStatistics().drawCalls, 2U);
+}
+
 // A small low-poly sphere around the origin, for the benchmark.
 ModelData SmallSphere() {
     constexpr float kPi = 3.14159265F;
@@ -3669,6 +3751,1161 @@ TEST_F(OpenGLRender, DISABLED_BenchmarkStaticMeshes) {
                 milliseconds[kFrames / 2], kFrames);
         }
     }
+}
+
+// The mannequin with the demo's clips, as the baked tests and benchmark
+// load it.
+SkinnedModelData BakedTestMannequin() {
+    SkinnedModelData mannequin =
+        LoadSkinnedModelData(Asset("models/Mannequin.glb").string());
+    AnimationSet& animations = mannequin.animations;
+    animations.clips = LoadAnimationClipData(
+        Asset("models/MannequinClips.glb").string(), animations.skeleton);
+    EXPECT_FALSE(animations.clips.empty());
+    return mannequin;
+}
+
+// The time of frame `frame` of `clip`, as BakeAnimationSet samples it.
+float FrameSeconds(const AnimationClip& clip, std::size_t frame) {
+    const std::size_t frames = std::max<std::size_t>(
+        1, static_cast<std::size_t>(std::ceil(clip.durationSeconds * 30.0F)));
+    return static_cast<float>(frame % frames) * clip.durationSeconds /
+           static_cast<float>(frames);
+}
+
+TEST_F(OpenGLRender, BakedClipsMatchTheClipSamplesAndWrapAround) {
+    SkinnedModelData mannequin = BakedTestMannequin();
+    const AnimationSet& animations = mannequin.animations;
+    const Skeleton& skeleton = animations.skeleton;
+    const std::size_t jointCount = skeleton.joints.size();
+    ASSERT_GT(jointCount, 0U);
+
+    std::vector<BakedClip> baked;
+    const std::vector<glm::mat4> matrices = BakeAnimationSet(animations, baked);
+    ASSERT_EQ(baked.size(), animations.clips.size());
+
+    std::size_t framesSoFar = 0;
+    for (std::size_t clip = 0; clip < baked.size(); ++clip) {
+        SCOPED_TRACE(animations.clips[clip].name);
+        const AnimationClip& source = animations.clips[clip];
+        const BakedClip& info = baked[clip];
+        EXPECT_EQ(info.firstFrame, framesSoFar);
+        EXPECT_EQ(
+            info.frameCount,
+            std::max<std::size_t>(1, static_cast<std::size_t>(std::ceil(
+                                         source.durationSeconds * 30.0F))));
+        EXPECT_EQ(info.durationSeconds, source.durationSeconds);
+        framesSoFar += info.frameCount;
+        for (const std::size_t frame :
+             {std::size_t{0}, info.frameCount / 2, info.frameCount - 1}) {
+            const std::vector<glm::mat4> expected = ComputeJointMatrices(
+                skeleton,
+                SampleClip(skeleton, source, FrameSeconds(source, frame)));
+            const std::size_t first = (info.firstFrame + frame) * jointCount;
+            ASSERT_LE(first + expected.size(), matrices.size());
+            for (std::size_t joint = 0; joint < expected.size(); ++joint)
+                EXPECT_EQ(matrices[first + joint], expected[joint]);
+        }
+    }
+    EXPECT_EQ(matrices.size(), framesSoFar * jointCount);
+
+    // Time wraps around at the end of a clip, and the last frame blends
+    // into the first. The times sit mid-frame, far from a frame's edge, so
+    // the frame the time falls in cannot shift on rounding.
+    const auto shader =
+        LoadShader("shaders/vertexShader.vsh", "shaders/fragmentShader.fsh");
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{shader});
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(mannequin.mesh));
+    const BakedClips clips(animations, mesh);
+    ASSERT_EQ(clips.GetClipCount(), baked.size());
+    const std::size_t last = baked.size() - 1;
+    ASSERT_GT(baked[last].durationSeconds, 0.0F);
+    const std::size_t middle = baked[last].frameCount / 2;
+    const float midSeconds = FrameSeconds(animations.clips[last], middle) +
+                             0.5F * baked[last].durationSeconds /
+                                 static_cast<float>(baked[last].frameCount);
+    const InstancePose start = clips.SamplePose(last, midSeconds);
+    EXPECT_EQ(start.firstJoint, (baked[last].firstFrame + middle) * jointCount);
+    EXPECT_NEAR(start.blend, 0.5F, 1e-4F);
+    const InstancePose wrapped =
+        clips.SamplePose(last, baked[last].durationSeconds + midSeconds);
+    EXPECT_EQ(wrapped.firstJoint, start.firstJoint);
+    EXPECT_EQ(wrapped.secondJoint, start.secondJoint);
+    EXPECT_NEAR(wrapped.blend, start.blend, 1e-4F);
+    const InstancePose twice =
+        clips.SamplePose(last, 2.0F * baked[last].durationSeconds + midSeconds);
+    EXPECT_EQ(twice.firstJoint, start.firstJoint);
+    const float endOfClip =
+        (static_cast<float>(baked[last].frameCount) - 0.5F) *
+        baked[last].durationSeconds /
+        static_cast<float>(baked[last].frameCount);
+    const InstancePose nearEnd = clips.SamplePose(last, endOfClip);
+    EXPECT_EQ(nearEnd.secondJoint, baked[last].firstFrame * jointCount);
+    EXPECT_NEAR(nearEnd.blend, 0.5F, 1e-4F);
+}
+
+TEST_F(OpenGLRender, BakedCharactersDrawLikeTheSameSkinPalettes) {
+    Pipelines pipelines = MakePipelines();
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    SkinnedModelData mannequin = BakedTestMannequin();
+    const AnimationSet& animations = mannequin.animations;
+    ASSERT_GE(animations.clips.size(), 2U);
+    const Skeleton& skeleton = animations.skeleton;
+
+    // Exact frame times, so a baked pose is the clip's sample at that time.
+    const float leftSeconds = FrameSeconds(animations.clips[0], 3);
+    const float rightSeconds = FrameSeconds(animations.clips[1], 5);
+
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(mannequin.mesh));
+    const BakedClips clips(animations, mesh);
+    const auto jointsAt = [&](std::size_t clip, float seconds) {
+        return ComputeJointMatrices(
+            skeleton, SampleClip(skeleton, animations.clips[clip], seconds));
+    };
+    SkinPalette left;
+    left.Update(mesh, jointsAt(0, leftSeconds));
+    SkinPalette right;
+    right.Update(mesh, jointsAt(1, rightSeconds));
+
+    const Transform leftTransform{.position = {-0.6F, -1.1F, -2.5F},
+                                  .rotationDegrees = {0.0F, 60.0F, 0.0F}};
+    const Transform rightTransform{.position = {0.6F, -1.1F, -2.5F},
+                                   .rotationDegrees = {0.0F, -60.0F, 0.0F}};
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    const std::array<DirectionalLight, 1> suns{
+        DirectionalLight(-0.6F, -0.2F, -1.0F, 1.0F, 1.0F, 1.0F, 4.0_lx)};
+    const auto render = [&](const RenderQueue& queue, bool forward) {
+        const SceneView view{
+            .camera = camera, .directionalLights = suns, .queue = queue};
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (forward)
+            pipelines.forward->Render(view, *pipelines.gBuffer,
+                                      *pipelines.postProcess);
+        else
+            pipelines.deferred->Render(view, *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize,
+                                kSize);
+    };
+
+    RenderQueue bakedQueue;
+    bakedQueue.SubmitOpaqueMesh(mesh, leftTransform, material,
+                                BakedPose{clips, 0, leftSeconds});
+    bakedQueue.SubmitOpaqueMesh(mesh, rightTransform, material,
+                                BakedPose{clips, 1, rightSeconds});
+    RenderQueue paletteQueue;
+    paletteQueue.SubmitOpaqueMesh(mesh, leftTransform, material, left);
+    paletteQueue.SubmitOpaqueMesh(mesh, rightTransform, material, right);
+
+    for (const bool forward : {false, true}) {
+        SCOPED_TRACE(forward ? "forward" : "deferred");
+        const auto bakedImage = render(bakedQueue, forward);
+        const std::size_t bakedCalls =
+            forward ? pipelines.forward->GetStatistics().drawCalls
+                    : pipelines.deferred->GetStatistics().drawCalls;
+        const auto paletteImage = render(paletteQueue, forward);
+        const std::size_t paletteCalls =
+            forward ? pipelines.forward->GetStatistics().drawCalls
+                    : pipelines.deferred->GetStatistics().drawCalls;
+        // The two characters share one draw with baked clips, whatever
+        // clips they play, and draw one by one with palettes.
+        EXPECT_EQ(bakedCalls, 1U);
+        EXPECT_EQ(paletteCalls, 2U);
+        // Rounding may move a few pixels on the outlines.
+        std::size_t differing = 0;
+        for (std::size_t pixel = 0; pixel < bakedImage.size(); pixel += 4)
+            differing +=
+                std::abs(bakedImage[pixel] - paletteImage[pixel]) > 0.02F ? 1
+                                                                          : 0;
+        EXPECT_LE(differing, 20U);
+    }
+}
+
+TEST_F(OpenGLRender, ATousandMannequinsInOneMaterialDrawOneCallPerLevel) {
+    Pipelines pipelines = MakePipelines();
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetEmissiveColor({0.3F, 0.7F, 0.9F});
+    SkinnedModelData mannequin = BakedTestMannequin();
+    const AnimationSet& animations = mannequin.animations;
+    ModelData model = std::move(mannequin.mesh);
+    BuildLods(model);
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(model));
+    ASSERT_GT(mesh.GetNumLods(), 0U);
+    const BakedClips clips(animations, mesh);
+
+    const auto render = [&](const RenderQueue& queue) {
+        const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+        glClear(GL_COLOR_BUFFER_BIT);
+        pipelines.deferred->Render({.camera = camera, .queue = queue},
+                                   *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    };
+    const auto fill = [&](RenderQueue& queue, const Transform& transform,
+                          std::size_t count) {
+        for (std::size_t index = 0; index < count; ++index) {
+            const std::size_t clip = index % animations.clips.size();
+            queue.SubmitOpaqueMesh(
+                mesh, transform, material,
+                BakedPose{clips, clip,
+                          animations.clips[clip].durationSeconds *
+                              SphereHash(index, 6.3F)});
+        }
+    };
+
+    // One thousand characters in one material and in all the clips: one
+    // draw call at their level, and the mannequin shows.
+    const Bounds bounds = mesh.GetBounds();
+    // Close enough that every clip's bounds call for the full mesh.
+    const Transform nearTransform = FacingCamera(bounds, 0.12F);
+    RenderQueue near;
+    fill(near, nearTransform, 1000);
+    render(near);
+    EXPECT_EQ(pipelines.deferred->GetStatistics().drawCalls, 1U);
+    EXPECT_GT(RenderAndRead(pipelines, near, kSize / 2, kSize / 2)[1], 0);
+
+    // The far characters draw a simpler level, so near and far take one
+    // draw call each.
+    RenderQueue mixed;
+    fill(mixed, nearTransform, 500);
+    fill(mixed, FacingCamera(bounds, 10.0F), 500);
+    render(mixed);
+    EXPECT_EQ(pipelines.deferred->GetStatistics().drawCalls, 2U);
+}
+
+TEST_F(OpenGLRender, DISABLED_BenchmarkSkinnedMeshes) {
+    // Submits and renders mannequins in all the clips with different times,
+    // with and without sun shadows, and prints the median CPU time over 30
+    // frames. Submitting is included; the GPU idles before every timed
+    // frame, so the time is the CPU's own work. Run with
+    // --gtest_also_run_disabled_tests.
+    Pipelines pipelines = MakePipelines();
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    SkinnedModelData mannequin = BakedTestMannequin();
+    const AnimationSet& animations = mannequin.animations;
+    ModelData model = std::move(mannequin.mesh);
+    BuildLods(model);
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(model));
+    const BakedClips clips(animations, mesh);
+
+    // Every mannequin lies inside the camera's view volume, so culling
+    // keeps the same share whatever the drawing costs.
+    std::vector<Transform> transforms;
+    const auto fillTransforms = [&](std::size_t count) {
+        transforms.resize(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            transforms[index] = Transform{
+                .position = {-15.0F + 30.0F * SphereHash(index, 1.3F),
+                             -15.0F + 30.0F * SphereHash(index, 7.9F),
+                             -50.0F + 20.0F * SphereHash(index, 3.1F)},
+                .rotationDegrees = {0.0F, 360.0F * SphereHash(index, 5.2F),
+                                    0.0F}};
+        }
+    };
+    DirectionalLight sun(1.0F, 0.0F, -1.0F, 1.0F, 1.0F, 1.0F, 4.0_lx);
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    RenderQueue queue;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    constexpr int kFrames = 30;
+    for (const std::size_t count : {1000U, 10000U}) {
+        fillTransforms(count);
+        for (const bool shadows : {false, true}) {
+            sun.SetShadowsEnabled(shadows);
+            const std::array<DirectionalLight, 1> directionals{sun};
+            const SceneView view{.camera = camera,
+                                 .directionalLights = directionals,
+                                 .queue = queue};
+            std::vector<double> milliseconds;
+            milliseconds.reserve(kFrames);
+            for (int frame = 0; frame < kFrames; ++frame) {
+                glFinish();
+                const auto start = std::chrono::steady_clock::now();
+                queue.Clear();
+                for (std::size_t index = 0; index < count; ++index) {
+                    const std::size_t clip = index % animations.clips.size();
+                    queue.SubmitOpaqueMesh(
+                        mesh, transforms[index], material,
+                        BakedPose{clips, clip,
+                                  animations.clips[clip].durationSeconds *
+                                      SphereHash(index, 6.3F)});
+                }
+                pipelines.deferred->Render(view, *pipelines.forward);
+                const auto stop = std::chrono::steady_clock::now();
+                milliseconds.push_back(
+                    std::chrono::duration<double, std::milli>(stop - start)
+                        .count());
+            }
+            glFinish();
+            std::ranges::sort(milliseconds);
+            std::printf(
+                "%7u mannequins with shadows %d: median %.2f ms over %d "
+                "frames\n",
+                static_cast<unsigned>(count), shadows ? 1 : 0,
+                milliseconds[kFrames / 2], kFrames);
+        }
+    }
+}
+
+// The group instance rotation for Transform's Z * Y * X Euler angles: the
+// quaternion product of the three axis rotations, quantised as the group
+// stores it.
+std::array<std::int16_t, 4> GroupRotation(const glm::vec3& rotationDegrees) {
+    const glm::quat q = glm::angleAxis(glm::radians(rotationDegrees.z),
+                                       glm::vec3(0.0F, 0.0F, 1.0F)) *
+                        glm::angleAxis(glm::radians(rotationDegrees.y),
+                                       glm::vec3(0.0F, 1.0F, 0.0F)) *
+                        glm::angleAxis(glm::radians(rotationDegrees.x),
+                                       glm::vec3(1.0F, 0.0F, 0.0F));
+    const auto quantise = [](float component) {
+        return static_cast<std::int16_t>(std::lround(component * 32767.0F));
+    };
+    return {quantise(q.x), quantise(q.y), quantise(q.z), quantise(q.w)};
+}
+
+// Half a frame of `clip`, so a time lands between two frames.
+float HalfFrame(const AnimationClip& clip) {
+    const std::size_t frames = std::max<std::size_t>(
+        1, static_cast<std::size_t>(std::ceil(clip.durationSeconds * 30.0F)));
+    return 0.5F * clip.durationSeconds / static_cast<float>(frames);
+}
+
+TEST_F(OpenGLRender, GroupsDrawLikeTheirInstancesSubmittedOneByOne) {
+    // Cubes and mannequins as instance groups must draw the same image as
+    // the same instances submitted one by one, in both pipelines and in
+    // the shadows. The meshes have no levels, so the group's sphere and
+    // the CPU's box culling cannot land on different levels. The group's
+    // rotations are quantised to int16, so a few outline pixels may move.
+    Pipelines pipelines = MakePipelines();
+    auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    const std::shared_ptr<const Material> constMaterial = material;
+    const Mesh cube(gsl_lite::not_null{material},
+                    Asset("models/cube2x2x2.obj").string());
+    const Mesh wall(gsl_lite::not_null{material},
+                    Asset("models/cube2x2x2.obj").string());
+    SkinnedModelData mannequin = BakedTestMannequin();
+    const AnimationSet& animations = mannequin.animations;
+    ASSERT_GE(animations.clips.size(), 2U);
+    const Mesh skinned(gsl_lite::not_null{material}, std::move(mannequin.mesh));
+    const BakedClips clips(animations, skinned);
+    // One material per part, however many the meshes have.
+    const std::vector<std::shared_ptr<const Material>> cubeMaterials(
+        cube.GetParts().size(), constMaterial);
+    const std::vector<std::shared_ptr<const Material>> mannequinMaterials(
+        skinned.GetParts().size(), constMaterial);
+
+    const std::array<Transform, 3> cubeTransforms{
+        Transform{.position = {-0.9F, -0.2F, -3.0F},
+                  .rotationDegrees = {15.0F, 30.0F, 10.0F},
+                  .scale = glm::vec3(0.35F)},
+        Transform{.position = {0.8F, 0.3F, -4.0F},
+                  .rotationDegrees = {-10.0F, -20.0F, 15.0F},
+                  .scale = glm::vec3(0.4F)},
+        Transform{.position = {0.0F, -0.6F, -3.5F}, .scale = glm::vec3(0.25F)}};
+    std::vector<GroupInstance> cubeInstances;
+    for (const Transform& transform : cubeTransforms) {
+        cubeInstances.push_back(
+            {.position = transform.position,
+             .scale = transform.scale.x,
+             .rotation = GroupRotation(transform.rotationDegrees),
+             .clip = 0,
+             .startSeconds = 0.0F});
+    }
+
+    // One character blends between frames, one sits on a frame; the group
+    // plays them with the frame's time worked into its seconds.
+    const float groupSeconds = 1.25F;
+    const float leftSeconds =
+        FrameSeconds(animations.clips[0], 3) + HalfFrame(animations.clips[0]);
+    const float rightSeconds = FrameSeconds(animations.clips[1], 5);
+    const Transform leftTransform{.position = {-0.6F, -1.1F, -2.5F},
+                                  .rotationDegrees = {0.0F, 60.0F, 0.0F}};
+    const Transform rightTransform{.position = {0.6F, -1.1F, -2.5F},
+                                   .rotationDegrees = {0.0F, -60.0F, 0.0F}};
+    const std::vector<GroupInstance> mannequinInstances{
+        GroupInstance{.position = leftTransform.position,
+                      .scale = 1.0F,
+                      .rotation = GroupRotation(leftTransform.rotationDegrees),
+                      .clip = 0,
+                      .startSeconds = leftSeconds - groupSeconds},
+        GroupInstance{.position = rightTransform.position,
+                      .scale = 1.0F,
+                      .rotation = GroupRotation(rightTransform.rotationDegrees),
+                      .clip = 1,
+                      .startSeconds = rightSeconds - groupSeconds}};
+
+    InstanceGroup cubeGroup(cube, cubeMaterials);
+    cubeGroup.Update(cubeInstances);
+    InstanceGroup mannequinGroup(skinned, mannequinMaterials, clips);
+    mannequinGroup.Update(mannequinInstances);
+
+    const Transform wallTransform{.position = {0.0F, 0.0F, -5.5F},
+                                  .scale = {10.0F, 10.0F, 0.5F}};
+    RenderQueue individual;
+    individual.SubmitOpaqueMesh(wall, wallTransform, material);
+    for (const Transform& transform : cubeTransforms) {
+        individual.SubmitOpaqueMesh(cube, transform, material);
+    }
+    individual.SubmitOpaqueMesh(skinned, leftTransform, material,
+                                BakedPose{clips, 0, leftSeconds});
+    individual.SubmitOpaqueMesh(skinned, rightTransform, material,
+                                BakedPose{clips, 1, rightSeconds});
+    RenderQueue grouped;
+    grouped.SubmitOpaqueMesh(wall, wallTransform, material);
+    grouped.SubmitInstances(cubeGroup, 0.0F);
+    grouped.SubmitInstances(mannequinGroup, groupSeconds);
+    RenderQueue empty;
+    empty.SubmitOpaqueMesh(wall, wallTransform, material);
+
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    const std::array<DirectionalLight, 1> suns{
+        DirectionalLight(-0.6F, -0.2F, -1.0F, 1.0F, 1.0F, 1.0F, 4.0_lx)};
+    const auto render = [&](const RenderQueue& queue, bool forward) {
+        const SceneView view{
+            .camera = camera, .directionalLights = suns, .queue = queue};
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (forward)
+            pipelines.forward->Render(view, *pipelines.gBuffer,
+                                      *pipelines.postProcess);
+        else
+            pipelines.deferred->Render(view, *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize,
+                                kSize);
+    };
+    const auto differing = [](const std::vector<float>& left,
+                              const std::vector<float>& right) {
+        std::size_t count = 0;
+        for (std::size_t pixel = 0; pixel < left.size(); pixel += 4)
+            count += std::abs(left[pixel] - right[pixel]) > 0.02F ? 1 : 0;
+        return count;
+    };
+    for (const bool forward : {false, true}) {
+        SCOPED_TRACE(forward ? "forward" : "deferred");
+        const auto groupImage = render(grouped, forward);
+        const auto individualImage = render(individual, forward);
+        EXPECT_LE(differing(groupImage, individualImage), 30U);
+        // The groups show: without them the frame changes a good deal.
+        EXPECT_GT(differing(groupImage, render(empty, forward)), 500U);
+    }
+}
+
+TEST_F(OpenGLRender, GroupCullingCountsEachVisibleInstanceOnce) {
+    // The mannequin with its levels, so instances land on different
+    // levels. The test reads the counts back, which a frame may not: the
+    // three behind the camera are not counted, and the five in front are,
+    // each at exactly one level.
+    ModelData data = LodTestModel();
+    Pipelines pipelines = MakePipelines();
+    auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetEmissiveColor({0.3F, 0.7F, 0.9F});
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(data));
+    ASSERT_GT(mesh.GetNumLods(), 0U);
+    const std::vector<std::shared_ptr<const Material>> groupMaterials(
+        mesh.GetParts().size(), std::shared_ptr<const Material>(material));
+    InstanceGroup group(mesh, groupMaterials);
+
+    const Bounds bounds = mesh.GetBounds();
+    const float centerY = (bounds.min.y + bounds.max.y) * 0.5F;
+    const std::array<glm::vec3, 8> positions{
+        glm::vec3{-1.2F, centerY, -4.0F}, glm::vec3{-0.4F, centerY, -4.0F},
+        glm::vec3{0.4F, centerY, -4.0F},  glm::vec3{1.2F, centerY, -4.0F},
+        glm::vec3{0.0F, centerY, -25.0F}, glm::vec3{-1.0F, centerY, 5.0F},
+        glm::vec3{0.0F, centerY, 5.0F},   glm::vec3{1.0F, centerY, 5.0F}};
+    std::vector<GroupInstance> instances;
+    for (const glm::vec3& position : positions) {
+        instances.push_back({.position = position,
+                             .scale = 0.5F,
+                             .rotation = {0, 0, 0, 32767},
+                             .clip = 0,
+                             .startSeconds = 0.0F});
+    }
+    group.Update(instances);
+
+    RenderQueue queue;
+    queue.SubmitInstances(group, 0.0F);
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+    glClear(GL_COLOR_BUFFER_BIT);
+    pipelines.deferred->Render({.camera = camera, .queue = queue},
+                               *pipelines.forward);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+
+    const std::size_t levelCount = group.GetLevelCount();
+    const std::size_t count = instances.size();
+    std::vector<std::uint32_t> visible((levelCount + 1) * (count + 1));
+    glGetNamedBufferSubData(
+        group.GetVisibleBuffer(), 0,
+        static_cast<GLsizeiptr>(visible.size() * sizeof(std::uint32_t)),
+        visible.data());
+
+    std::size_t total = 0;
+    std::vector<bool> seen(count, false);
+    std::size_t duplicates = 0, behind = 0, invalid = 0;
+    for (std::size_t level = 0; level < levelCount; ++level) {
+        const std::uint32_t listed = visible[level];
+        EXPECT_LE(listed, static_cast<std::uint32_t>(count));
+        total += listed;
+        for (std::size_t slot = 0; slot < std::min<std::size_t>(listed, count);
+             ++slot) {
+            const std::uint32_t index =
+                visible[levelCount + 1 + level * count + slot];
+            if (index >= count) {
+                ++invalid;
+                continue;
+            }
+            if (seen[index]) ++duplicates;
+            seen[index] = true;
+            if (index >= 5) ++behind;
+        }
+    }
+    EXPECT_EQ(invalid, 0U);
+    EXPECT_EQ(duplicates, 0U);
+    EXPECT_EQ(behind, 0U);
+    EXPECT_EQ(total, 5U);
+    // None of them is small enough to draw as a dot.
+    EXPECT_EQ(visible[levelCount], 0U);
+    for (std::size_t index = 0; index < 5; ++index) {
+        EXPECT_TRUE(seen[index]);
+    }
+}
+
+TEST_F(OpenGLRender, EmptyGroupsAndGroupsWithMoreThan256InstancesWork) {
+    // An empty group draws and counts nothing; a group with more
+    // instances than the culling shader's 256-thread workgroup holds
+    // counts every instance it puts in front of the camera.
+    Pipelines pipelines = MakePipelines();
+    auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetEmissiveColor({0.3F, 0.7F, 0.9F});
+    const std::shared_ptr<const Material> constMaterial = material;
+    const Mesh cube(gsl_lite::not_null{material},
+                    Asset("models/cube2x2x2.obj").string());
+    const std::vector<std::shared_ptr<const Material>> groupMaterials(
+        cube.GetParts().size(), constMaterial);
+    InstanceGroup group(cube, groupMaterials);
+
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    const auto render = [&](const RenderQueue& queue) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+        glClear(GL_COLOR_BUFFER_BIT);
+        pipelines.deferred->Render({.camera = camera, .queue = queue},
+                                   *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    };
+    const auto readCounts = [&group]() {
+        std::vector<std::uint32_t> visible((group.GetLevelCount() + 1) *
+                                           (group.GetInstanceCount() + 1));
+        glGetNamedBufferSubData(
+            group.GetVisibleBuffer(), 0,
+            static_cast<GLsizeiptr>(visible.size() * sizeof(std::uint32_t)),
+            visible.data());
+        return visible;
+    };
+
+    RenderQueue queue;
+    group.Update({});
+    queue.SubmitInstances(group, 0.0F);
+    render(queue);
+    for (const std::uint32_t count : readCounts()) {
+        EXPECT_EQ(count, 0U);
+    }
+
+    constexpr std::size_t kCount = 1000;
+    std::vector<GroupInstance> instances(kCount);
+    for (std::size_t index = 0; index < kCount; ++index) {
+        // In front of the camera, clear of the view volume's edges at
+        // their depth, however the sphere straddles them, and high enough
+        // to stay above the dots' threshold, so every one is counted.
+        const float depth = -2.0F - 16.0F * SphereHash(index, 3.1F);
+        const float spread = 0.4F * -depth;
+        instances[index] = {
+            .position = {spread * (2.0F * SphereHash(index, 1.3F) - 1.0F),
+                         spread * (2.0F * SphereHash(index, 7.9F) - 1.0F),
+                         depth},
+            .scale = 0.5F,
+            .rotation = {0, 0, 0, 32767},
+            .clip = 0,
+            .startSeconds = 0.0F};
+    }
+    group.Update(instances);
+    queue.Clear();
+    queue.SubmitInstances(group, 0.0F);
+    render(queue);
+
+    const std::vector<std::uint32_t> visible = readCounts();
+    const std::size_t levelCount = group.GetLevelCount();
+    std::size_t total = 0;
+    std::vector<bool> seen(kCount, false);
+    std::size_t duplicates = 0, invalid = 0;
+    for (std::size_t level = 0; level < levelCount; ++level) {
+        const std::uint32_t listed =
+            std::min(visible[level], static_cast<std::uint32_t>(kCount));
+        total += visible[level];
+        for (std::size_t slot = 0; slot < listed; ++slot) {
+            const std::uint32_t index =
+                visible[levelCount + 1 + level * kCount + slot];
+            if (index >= kCount) {
+                ++invalid;
+                continue;
+            }
+            if (seen[index]) ++duplicates;
+            seen[index] = true;
+        }
+    }
+    EXPECT_EQ(invalid, 0U);
+    EXPECT_EQ(duplicates, 0U);
+    EXPECT_EQ(total, kCount);
+}
+
+// Reads the geometry pass's base colour target back: the meshes write their
+// texture's colour and the dots its average, both sRGB-encoded on
+// the way in, so they compare directly.
+std::vector<std::uint8_t> ReadBaseColour(Pipelines& pipelines) {
+    std::vector<std::uint8_t> pixels(kSize * kSize * 4);
+    glGetTextureImage(
+        pipelines.gBuffer->GetTexture(GBuffer::GBUFFER_TEXTURE_TYPE_BASECOLOR),
+        0, GL_RGBA, GL_UNSIGNED_BYTE, static_cast<GLsizei>(pixels.size()),
+        pixels.data());
+    return pixels;
+}
+
+// The pixels the geometry pass covered with something, and the sum of their
+// encoded base colours.
+struct BaseColourCoverage {
+    std::size_t pixels{};
+    std::array<double, 3> colourSum{0.0, 0.0, 0.0};
+};
+
+BaseColourCoverage MeasureBaseColour(const std::vector<std::uint8_t>& pixels) {
+    BaseColourCoverage coverage;
+    for (std::size_t pixel = 0; pixel < pixels.size(); pixel += 4) {
+        if (pixels[pixel] + pixels[pixel + 1] + pixels[pixel + 2] > 24) {
+            ++coverage.pixels;
+            for (int channel = 0; channel < 3; ++channel)
+                coverage.colourSum[channel] += pixels[pixel + channel];
+        }
+    }
+    return coverage;
+}
+
+// The distance at which the group's bounds cover `height` pixels: the
+// culling shader measures an instance's height the same way, the bounds'
+// vertical extent scaled and divided by the distance to the sphere's
+// nearest point.
+float DepthForHeight(float radius, float boundsHeight, float pixelsPerUnit,
+                     float height) {
+    return radius + boundsHeight * pixelsPerUnit / height;
+}
+
+// The culling shader's keep share: below one pixel wide, a dot is kept
+// when its hash lands under the share that fits. Mirrors IntegerHash and
+// the keep test in shaders/cullInstances.csh.
+bool DotKept(std::size_t index, float width) {
+    if (width >= 1.0F) return true;
+    std::uint32_t state =
+        static_cast<std::uint32_t>(index) * 747796405u + 2891336453u;
+    std::uint32_t word =
+        ((state >> ((state >> 28u) + 4u)) ^ state) * 277802213u;
+    word = (word >> 22u) ^ word;
+    return static_cast<double>(word) / 4294967296.0 <
+           static_cast<double>(width) * static_cast<double>(width);
+}
+
+TEST_F(OpenGLRender, FarGroupsCoverAboutAsManyPixelsAsTheirSimplestMesh) {
+    // A group far away draws its instances as dots; the same instances
+    // submitted one by one draw their simplest mesh at that distance. The
+    // dots must cover about as many pixels, in about the same colour, or
+    // the edge between meshes and dots shows.
+    ModelData data = LodTestModel();
+    ASSERT_FALSE(data.lods.empty());
+    Pipelines pipelines = MakePipelines();
+    auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({200, 120, 80, 255}));
+    const std::shared_ptr<const Material> constMaterial = material;
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(data));
+    const std::vector<std::shared_ptr<const Material>> groupMaterials(
+        mesh.GetParts().size(), constMaterial);
+    InstanceGroup group(mesh, groupMaterials);
+
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 200.0F);
+    const float pixelsPerUnit =
+        0.5F * camera.GetHeight() * camera.GetProjectionMatrix()[1][1];
+    // Three pixels high: in the dots' region.
+    const float radius = group.GetSphereRadius();
+    const float boundsHeight = group.GetBoundsHeight();
+    const float depth =
+        DepthForHeight(radius, boundsHeight, pixelsPerUnit, 3.0F);
+    const float height = boundsHeight * pixelsPerUnit / (depth - radius);
+    ASSERT_LT(height, 4.0F);
+
+    // An 8x8 grid, spaced so nothing overlaps on screen.
+    std::vector<GroupInstance> instances;
+    std::vector<Transform> transforms;
+    for (int row = 0; row < 8; ++row) {
+        for (int column = 0; column < 8; ++column) {
+            const Transform transform{
+                .position = {(column - 3.5F) * 2.0F - group.GetSphereCenter().x,
+                             (row - 3.5F) * 2.0F - group.GetSphereCenter().y,
+                             -depth - group.GetSphereCenter().z},
+                .scale = glm::vec3(1.0F)};
+            transforms.push_back(transform);
+            instances.push_back({.position = transform.position,
+                                 .scale = 1.0F,
+                                 .rotation = {0, 0, 0, 32767},
+                                 .clip = 0,
+                                 .startSeconds = 0.0F});
+        }
+    }
+    group.Update(instances);
+
+    RenderQueue grouped;
+    grouped.SubmitInstances(group, 0.0F);
+    RenderQueue individual;
+    for (const Transform& transform : transforms) {
+        individual.SubmitOpaqueMesh(mesh, transform, constMaterial);
+    }
+    const auto render = [&](const RenderQueue& queue) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+        pipelines.deferred->Render({.camera = camera, .queue = queue},
+                                   *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return MeasureBaseColour(ReadBaseColour(pipelines));
+    };
+    const BaseColourCoverage dots = render(grouped);
+    const BaseColourCoverage meshes = render(individual);
+
+    const double ratio =
+        static_cast<double>(dots.pixels) / static_cast<double>(meshes.pixels);
+    std::printf("dots cover %zu px, simplest meshes %zu px (ratio %.2f)\n",
+                dots.pixels, meshes.pixels, ratio);
+    // Loose bounds: the dots are sub-pixel here and rasterising them is
+    // coarse, but their coverage should stay on the order of the meshes'
+    // silhouettes.
+    EXPECT_GT(dots.pixels, 0U);
+    EXPECT_GT(meshes.pixels, 0U);
+    EXPECT_GE(ratio, 0.25);
+    EXPECT_LE(ratio, 4.0);
+    // The dots' colour is the texture's colour, which is what the meshes
+    // show.
+    for (int channel = 0; channel < 3; ++channel) {
+        EXPECT_NEAR(
+            dots.colourSum[channel] / static_cast<double>(dots.pixels),
+            meshes.colourSum[channel] / static_cast<double>(meshes.pixels),
+            12.0);
+    }
+}
+
+TEST_F(OpenGLRender, DotsTakeTheMaterialsOfTheMeshsParts) {
+    // A cube, half of it metal and half glowing: each dot is one or the
+    // other, never a mix, and about as many are of each kind.
+    Pipelines pipelines = MakePipelines();
+    ModelData data = LoadModelData(Asset("models/cube2x2x2.obj").string());
+    const auto half = static_cast<std::uint32_t>(data.indices.size() / 2);
+    data.parts = {{.firstIndex = 0, .indexCount = half},
+                  {.firstIndex = half, .indexCount = half}};
+    auto metal =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    metal->SetMetallic(1.0F);
+    auto glowing =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    glowing->SetEmissiveColor({0.0F, 2.0F, 0.0F});
+    const Mesh mesh(gsl_lite::not_null{metal}, std::move(data));
+    const std::vector<std::shared_ptr<const Material>> materials{metal,
+                                                                 glowing};
+    InstanceGroup group(mesh, materials);
+
+    // Far enough to be dots, near enough for none to be left out.
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 2000.0F);
+    const float pixelsPerUnit =
+        0.5F * camera.GetHeight() * camera.GetProjectionMatrix()[1][1];
+    const float depth = DepthForHeight(
+        group.GetSphereRadius(), group.GetBoundsHeight(), pixelsPerUnit, 3.0F);
+    ASSERT_LT(kDotWidthFactor * 3.0F, 1.0F);
+    std::vector<GroupInstance> instances;
+    std::size_t expected = 0;
+    for (int row = 0; row < 16; ++row) {
+        for (int column = 0; column < 16; ++column) {
+            expected += DotKept(instances.size(), kDotWidthFactor * 3.0F);
+            instances.push_back({.position = {(column - 7.5F) * 3.0F,
+                                              (row - 7.5F) * 3.0F, -depth},
+                                 .scale = 1.0F,
+                                 .rotation = {0, 0, 0, 32767}});
+        }
+    }
+    group.Update(instances);
+    RenderQueue queue;
+    queue.SubmitInstances(group, 0.0F);
+    pipelines.deferred->Render({.camera = camera, .queue = queue},
+                               *pipelines.forward);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+
+    const auto read = [&pipelines](GBuffer::GBUFFER_TEXTURE_TYPE type) {
+        std::vector<glm::vec4> pixels(kSize * kSize);
+        glGetTextureImage(
+            pipelines.gBuffer->GetTexture(type), 0, GL_RGBA, GL_FLOAT,
+            static_cast<GLsizei>(pixels.size() * sizeof(glm::vec4)),
+            pixels.data());
+        return pixels;
+    };
+    const auto metalness =
+        read(GBuffer::GBUFFER_TEXTURE_TYPE_METALLIC_ROUGHNESS);
+    const auto emission = read(GBuffer::GBUFFER_TEXTURE_TYPE_EMISSIVE);
+    std::size_t metals = 0;
+    std::size_t glows = 0;
+    for (std::size_t pixel = 0; pixel < metalness.size(); ++pixel) {
+        const bool isMetal = metalness[pixel].r > 0.0F;
+        const bool isGlowing = emission[pixel].g > 0.0F;
+        EXPECT_FALSE(isMetal && isGlowing);
+        metals += isMetal;
+        glows += isGlowing;
+        if (isMetal) EXPECT_FLOAT_EQ(metalness[pixel].r, 1.0F);
+        if (isGlowing) EXPECT_FLOAT_EQ(emission[pixel].g, 2.0F);
+    }
+    std::printf("%zu metal and %zu glowing dots of %zu\n", metals, glows,
+                expected);
+    EXPECT_GT(expected, 0U);
+    EXPECT_GT(metals, expected / 4);
+    EXPECT_GT(glows, expected / 4);
+}
+
+TEST_F(OpenGLRender, GroupInstancesDrawEitherAsMeshOrAsDot) {
+    // Instances too small for a mesh go to the dots' list and no mesh
+    // level; instances large enough go to a mesh level and not to the
+    // dots. A still camera keeps the same image from frame to frame, so
+    // nothing flickers at the threshold.
+    ModelData data = LodTestModel();
+    ASSERT_FALSE(data.lods.empty());
+    Pipelines pipelines = MakePipelines();
+    auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(data));
+    const std::vector<std::shared_ptr<const Material>> groupMaterials(
+        mesh.GetParts().size(), std::shared_ptr<const Material>(material));
+    InstanceGroup group(mesh, groupMaterials);
+
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 200.0F);
+    const float pixelsPerUnit =
+        0.5F * camera.GetHeight() * camera.GetProjectionMatrix()[1][1];
+    const float radius = group.GetSphereRadius();
+    const float boundsHeight = group.GetBoundsHeight();
+    // Two far instances three and a half pixels high — dots, kept or
+    // dropped by the keep share; two near ones forty, meshes.
+    constexpr float kFarHeight = 3.5F;
+    const float farDepth =
+        DepthForHeight(radius, boundsHeight, pixelsPerUnit, kFarHeight);
+    const float nearDepth =
+        DepthForHeight(radius, boundsHeight, pixelsPerUnit, 40.0F);
+    const std::array<glm::vec3, 4> positions{
+        glm::vec3{-1.5F, 0.0F, -nearDepth}, glm::vec3{1.5F, 0.0F, -nearDepth},
+        glm::vec3{-3.0F, 0.0F, -farDepth}, glm::vec3{3.0F, 0.0F, -farDepth}};
+    std::vector<GroupInstance> instances;
+    for (const glm::vec3& position : positions) {
+        instances.push_back({.position = position - group.GetSphereCenter(),
+                             .scale = 1.0F,
+                             .rotation = {0, 0, 0, 32767},
+                             .clip = 0,
+                             .startSeconds = 0.0F});
+    }
+    group.Update(instances);
+
+    RenderQueue queue;
+    queue.SubmitInstances(group, 0.0F);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+    // The geometry pass inherits the culling state: a fresh context starts
+    // with it off and the pipeline turns it on, so the first frame draws
+    // back faces too. A warm-up frame puts the comparison below in the
+    // steady state.
+    pipelines.deferred->Render({.camera = camera, .queue = queue},
+                               *pipelines.forward);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+
+    // Which list each instance went to: -1 for none, a level for a mesh,
+    // levelCount for the dots.
+    const std::size_t levelCount = group.GetLevelCount();
+    const std::size_t count = instances.size();
+    std::vector<std::uint32_t> visible((levelCount + 1) * (count + 1));
+    glGetNamedBufferSubData(
+        group.GetVisibleBuffer(), 0,
+        static_cast<GLsizeiptr>(visible.size() * sizeof(std::uint32_t)),
+        visible.data());
+    std::vector<int> where(count, -1);
+    std::size_t duplicates = 0, invalid = 0;
+    for (std::size_t list = 0; list <= levelCount; ++list) {
+        const std::uint32_t listed =
+            std::min(visible[list], static_cast<std::uint32_t>(count));
+        for (std::size_t slot = 0; slot < listed; ++slot) {
+            const std::uint32_t index =
+                visible[(levelCount + 1) + list * count + slot];
+            if (index >= count) {
+                ++invalid;
+                continue;
+            }
+            if (where[index] >= 0) ++duplicates;
+            where[index] = static_cast<int>(list);
+        }
+    }
+    EXPECT_EQ(invalid, 0U);
+    EXPECT_EQ(duplicates, 0U);
+    // The two near ones draw as meshes; the two far ones are dots when the
+    // keep share keeps them, and drawn as nothing at all when it does not.
+    for (std::size_t index = 0; index < 2; ++index) {
+        EXPECT_GE(where[index], 0);
+        EXPECT_LT(where[index], static_cast<int>(levelCount));
+    }
+    const auto heightAt = [&](const glm::vec3& position) {
+        const float distance =
+            std::max(0.0F, glm::length(position - camera.GetPos()) - radius);
+        return boundsHeight * pixelsPerUnit / distance;
+    };
+    for (std::size_t index = 2; index < 4; ++index) {
+        const float width = kDotWidthFactor * heightAt(positions[index]);
+        if (DotKept(index, width)) {
+            EXPECT_EQ(where[index], static_cast<int>(levelCount));
+        } else {
+            EXPECT_EQ(where[index], -1);
+        }
+    }
+
+    // A still camera: the same frame twice, byte for byte.
+    const auto render = [&]() {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+        pipelines.deferred->Render({.camera = camera, .queue = queue},
+                                   *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return ReadBaseColour(pipelines);
+    };
+    const std::vector<std::uint8_t> first = render();
+    const std::vector<std::uint8_t> second = render();
+    std::size_t differing = 0;
+    for (std::size_t index = 0; index < first.size(); ++index)
+        differing += first[index] != second[index] ? 1 : 0;
+    EXPECT_EQ(differing, 0U);
+}
+
+TEST_F(OpenGLRender, DotScreenshotsShowTheMeshDotEdge) {
+    // Saves the frames a human checks for a visible line where the dots
+    // begin: a crowd above the threshold (meshes), one below (dots), and
+    // one crossing it. It also prints the coverage per instance across the
+    // threshold, where a mis-sized dot would show as a step; the numbers
+    // are for reading, not asserting, as rasterising small points is
+    // coarse.
+    ModelData data = LodTestModel();
+    ASSERT_FALSE(data.lods.empty());
+    Pipelines pipelines = MakePipelines();
+    auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({200, 120, 80, 255}));
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(data));
+    const std::vector<std::shared_ptr<const Material>> groupMaterials(
+        mesh.GetParts().size(), std::shared_ptr<const Material>(material));
+    InstanceGroup group(mesh, groupMaterials);
+
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 200.0F);
+    const float pixelsPerUnit =
+        0.5F * camera.GetHeight() * camera.GetProjectionMatrix()[1][1];
+    const float radius = group.GetSphereRadius();
+    const float boundsHeight = group.GetBoundsHeight();
+    const glm::vec3 centre = group.GetSphereCenter();
+    const std::array<DirectionalLight, 1> suns{
+        DirectionalLight(0.4F, -1.0F, -0.3F, 1.0F, 1.0F, 1.0F, 4.0_lx)};
+
+    // A crowd of `rows` x `columns` instances, one row per height in
+    // `heights`, rendered and measured.
+    const auto renderRows = [&](const std::vector<float>& heights,
+                                int columns) {
+        std::vector<GroupInstance> instances;
+        for (std::size_t row = 0; row < heights.size(); ++row) {
+            const float depth = DepthForHeight(radius, boundsHeight,
+                                               pixelsPerUnit, heights[row]);
+            for (int column = 0; column < columns; ++column) {
+                instances.push_back(
+                    {.position =
+                         {(column - (columns - 1) * 0.5F) * 2.5F - centre.x,
+                          (static_cast<float>(row) -
+                           (static_cast<float>(heights.size()) - 1.0F) * 0.5F) *
+                                  2.5F -
+                              centre.y,
+                          -depth - centre.z},
+                     .scale = 1.0F,
+                     .rotation = {0, 0, 0, 32767},
+                     .clip = 0,
+                     .startSeconds = 0.0F});
+            }
+        }
+        group.Update(instances);
+        RenderQueue queue;
+        queue.SubmitInstances(group, 0.0F);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+        pipelines.deferred->Render(
+            {.camera = camera, .directionalLights = suns, .queue = queue},
+            *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return MeasureBaseColour(ReadBaseColour(pipelines));
+    };
+
+    // The coverage per instance across the threshold, where a mis-sized
+    // dot would show as a step.
+    for (const float height : {8.0F, 6.0F, 5.0F, 4.5F, 4.2F, 3.9F, 3.6F, 3.2F,
+                               2.8F, 2.4F, 2.0F, 1.7F}) {
+        const std::vector<float> heights(6, height);
+        const BaseColourCoverage coverage = renderRows(heights, 6);
+        std::printf(
+            "%.1f px: %.2f px covered per instance\n", height,
+            static_cast<double>(coverage.pixels) / (heights.size() * 6));
+    }
+
+    // The screenshots: save the window after each render.
+    const std::filesystem::path directory =
+        std::filesystem::path(NEE_TEST_ARTIFACT_ROOT) / "dots";
+    std::filesystem::create_directories(directory);
+    glReadBuffer(GL_BACK);
+    const auto save = [&](const std::string& name) {
+        const auto path = directory / (name + ".png");
+        EXPECT_TRUE(SaveScreenshot(path, kSize, kSize));
+        EXPECT_GT(std::filesystem::file_size(path), 0U);
+    };
+    const std::vector<float> above(6, 8.0F);
+    renderRows(above, 6);
+    save("meshes");
+    const std::vector<float> below(6, 2.4F);
+    renderRows(below, 6);
+    save("dots");
+    renderRows({6.0F, 5.0F, 4.2F, 3.8F, 3.0F, 2.2F, 1.7F}, 6);
+    save("threshold");
+}
+
+TEST_F(OpenGLRender, DISABLED_BenchmarkInstanceGroups) {
+    // Submits 100,000, 1,000,000 and 10,000,000 mannequins as one instance
+    // group in one material and renders them at 1080p from the ground and
+    // from above, with sun shadows, timing the GPU with GL_TIMESTAMP
+    // queries: the median GPU time per frame over 30 frames and the FPS it
+    // means. The ten million are seen from above only, from high enough
+    // for the instances to be dots — the view the dots carry. Shadows off
+    // gives the frame without the shadow pass, whose difference is the
+    // pass's own. Run with --gtest_also_run_disabled_tests.
+    Pipelines pipelines = MakePipelines();
+    ASSERT_TRUE(pipelines.gBuffer->Resize(1920, 1080));
+    auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    const std::shared_ptr<const Material> constMaterial = material;
+    SkinnedModelData mannequin = BakedTestMannequin();
+    const AnimationSet& animations = mannequin.animations;
+    ModelData model = std::move(mannequin.mesh);
+    BuildLods(model);
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(model));
+    const Mesh ground(gsl_lite::not_null{material},
+                      Asset("models/cube2x2x2.obj").string());
+    const BakedClips clips(animations, mesh);
+    const std::vector<std::shared_ptr<const Material>> groupMaterials(
+        mesh.GetParts().size(), constMaterial);
+    InstanceGroup group(mesh, groupMaterials, clips);
+
+    constexpr int kWidth = 1920;
+    constexpr int kHeight = 1080;
+    glViewport(0, 0, kWidth, kHeight);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    DirectionalLight sun(0.4F, -1.0F, -0.3F, 1.0F, 1.0F, 1.0F, 4.0_lx);
+    RenderQueue queue;
+    GLuint queries[2]{};
+    glGenQueries(2, queries);
+    ASSERT_NE(queries[0], 0U);
+    ASSERT_NE(queries[1], 0U);
+
+    constexpr int kFrames = 30;
+    for (const std::size_t count : {100000U, 1000000U, 10000000U}) {
+        // A square packed as tightly as a real crowd gets, each playing a
+        // clip at a different time.
+        constexpr float kPeoplePerSquareMeter = 5.0F;
+        const float side =
+            std::sqrt(static_cast<float>(count) / kPeoplePerSquareMeter);
+        const Transform groundTransform{.position = {0.0F, -0.5F, -side / 2.0F},
+                                        .scale = {side, 0.5F, side}};
+        // SphereHash has too few distinct values to place this many apart.
+        std::mt19937 random(1);
+        std::uniform_real_distribution<float> along(-side, 0.0F);
+        std::vector<GroupInstance> instances(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            const std::size_t clip = index % animations.clips.size();
+            instances[index] = {
+                .position = {along(random) + side / 2.0F, 0.0F, along(random)},
+                .scale = 1.0F,
+                .rotation = GroupRotation(
+                    glm::vec3(0.0F, 360.0F * SphereHash(index, 5.2F), 0.0F)),
+                .clip = static_cast<std::uint32_t>(clip),
+                .startSeconds = animations.clips[clip].durationSeconds *
+                                SphereHash(index, 6.3F)};
+        }
+        try {
+            group.Update(instances);
+        } catch (const std::length_error& error) {
+            // The group's buffers would not fit the shader storage limits.
+            std::printf("%7u instances exceed the shader storage limits: %s\n",
+                        static_cast<unsigned>(count), error.what());
+            continue;
+        }
+        for (const bool fromAbove : {false, true}) {
+            // The ten million are seen from above only.
+            if (count >= 10000000U && !fromAbove) continue;
+            const Camera camera(kWidth, kHeight, 60.0F, 0.1F, 2.0F * side,
+                                fromAbove ? glm::vec3(0.0F, side, -side / 2.0F)
+                                          : glm::vec3(0.0F, 1.7F, 2.0F),
+                                fromAbove ? glm::vec3(0.0F, -1.0F, 0.0F)
+                                          : glm::vec3(0.0F, 0.0F, -1.0F),
+                                fromAbove ? glm::vec3(0.0F, 0.0F, -1.0F)
+                                          : glm::vec3(0.0F, 1.0F, 0.0F));
+            for (const bool shadows : {true, false}) {
+                sun.SetShadowsEnabled(shadows);
+                const std::array<DirectionalLight, 1> directionals{sun};
+                const SceneView view{.camera = camera,
+                                     .directionalLights = directionals,
+                                     .queue = queue};
+                std::vector<double> milliseconds;
+                milliseconds.reserve(kFrames);
+                for (int frame = 0; frame < kFrames; ++frame) {
+                    glFinish();
+                    glQueryCounter(queries[0], GL_TIMESTAMP);
+                    queue.Clear();
+                    queue.SubmitOpaqueMesh(ground, groundTransform, material);
+                    queue.SubmitInstances(group, 0.0F);
+                    pipelines.deferred->Render(view, *pipelines.forward);
+                    glQueryCounter(queries[1], GL_TIMESTAMP);
+                    glFinish();
+                    std::uint64_t start = 0;
+                    std::uint64_t end = 0;
+                    glGetQueryObjectui64v(queries[0], GL_QUERY_RESULT, &start);
+                    glGetQueryObjectui64v(queries[1], GL_QUERY_RESULT, &end);
+                    // Timestamps are in nanoseconds.
+                    milliseconds.push_back(static_cast<double>(end - start) /
+                                           1.0e6);
+                }
+                std::ranges::sort(milliseconds);
+                const double median = milliseconds[kFrames / 2];
+                std::printf(
+                    "%7u mannequins seen %s with shadows %d: median GPU "
+                    "%.2f ms over %d frames (%.1f FPS)\n",
+                    static_cast<unsigned>(count),
+                    fromAbove ? "above" : "ground", shadows ? 1 : 0, median,
+                    kFrames, 1000.0 / median);
+            }
+        }
+    }
+    glDeleteQueries(2, queries);
 }
 
 TEST_F(OpenGLRender, SkinsThatDoNotFitTheirMeshAreRejected) {
@@ -3992,7 +5229,7 @@ void FillGBufferForReflections(GBuffer& gBuffer, Shader& geometryShader,
     MeshInstanceRenderer renderer;
     renderer.Render(queue.GetOpaqueMeshes(),
                     MeshShaderBindings::FromShader(geometryShader),
-                    Frustum::FromViewProjection(viewProjection),
+                    Frustum::FromViewProjection(viewProjection), LodSettings{},
                     &geometryShader);
     glDisable(GL_FRAMEBUFFER_SRGB);
     glDepthMask(GL_FALSE);

@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "ForwardPipeline.hpp"
+#include "InstanceGroup.hpp"
 #include "Light.hpp"
 #include "LightShadowMatrices.hpp"
 #include "Mesh.hpp"
@@ -308,6 +309,8 @@ void DeferredPipeline::GeometryPass(const SceneView& scene) {
     const glm::vec3 eye = scene.camera.GetPos();
     // Only what the camera can see: per-frame meshes and static batches.
     const Frustum frustum = Frustum::FromViewProjection(viewProjection);
+    const LodSettings lod =
+        LodSettings::FromCamera(scene.camera, scene.lodPixelError);
     const auto meshes = scene.queue.GetOpaqueMeshes();
     const auto batches = scene.queue.GetOpaqueBatches();
 
@@ -325,6 +328,13 @@ void DeferredPipeline::GeometryPass(const SceneView& scene) {
     }
     for (const MeshBatch& batch : batches) {
         addShaderOf(&batch.GetMaterial());
+    }
+    const auto instances = scene.queue.GetInstances();
+    for (const InstanceGroupCommand& command : instances) {
+        for (std::size_t part = 0; part < command.group.get().GetPartCount();
+             ++part) {
+            addShaderOf(&command.group.get().GetPartMaterial(part));
+        }
     }
 
     statistics_ = {};
@@ -372,10 +382,16 @@ void DeferredPipeline::GeometryPass(const SceneView& scene) {
             drawMeshes = shaderMeshes;
             drawBatches = shaderBatches;
         }
-        statistics_ +=
-            instanceRenderer_.Render(drawMeshes, bindings, frustum, &shader);
+        statistics_ += instanceRenderer_.Render(drawMeshes, bindings, frustum,
+                                                lod, &shader);
         statistics_ += MeshInstanceRenderer::RenderBatches(
-            drawBatches, bindings, frustum, &shader);
+            drawBatches, bindings, frustum, lod, &shader);
+        statistics_ += instanceRenderer_.RenderGroups(
+            instances, bindings, frustum, lod, &shader,
+            [materialShader](const Material& material) {
+                return GeometryPassShaderOf(&material) == materialShader;
+            },
+            DrawDots{viewProjection, ExposureScale(scene.camera)});
     }
     glDisable(GL_FRAMEBUFFER_SRGB);
     glDepthMask(GL_FALSE);

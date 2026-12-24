@@ -37,6 +37,9 @@ public:
 
 private:
     GLuint buffer_{};
+    // One pose of zeros, bound with the joint matrices so that palette draws
+    // and baked draws share one shader path.
+    GLuint zeroPoses_{};
     Bounds bounds_;
 };
 

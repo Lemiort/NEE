@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -22,7 +23,9 @@
 #include <initializer_list>
 #include <map>
 #include <memory>
+#include <numbers>
 #include <optional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -33,6 +36,7 @@
 #include "AsyncAssetLoader.hpp"
 #include "Camera.hpp"
 #include "Light.hpp"
+#include "MeshLod.hpp"
 #include "Screenshot.hpp"
 #include "Shader.hpp"
 #include "Texture.hpp"
@@ -80,6 +84,17 @@ constexpr const char* kMannequinFirstClip = "Dance_Loop";
 const Transform kMannequinTransform{.position = {1.0F, -3.0F, -5.4F},
                                     .rotationDegrees = {0.0F, 180.0F, 0.0F}};
 constexpr float kClipFadeSeconds = 0.4F;
+
+constexpr float kGroundHeight = -3.0F;
+constexpr float kGroundSize = 30.0F;
+// About as tight as a real crowd gets.
+constexpr float kCrowdPerSquareMeter = 5.0F;
+// Where the --crowd option's square starts, on -Z's side of the ground.
+constexpr float kCrowdFrontZ = -kGroundSize / 2.0F;
+
+float CrowdSide(std::size_t count) {
+    return std::sqrt(static_cast<float>(count) / kCrowdPerSquareMeter);
+}
 
 // A Poly Haven texture set (CC0) in textures/: its <name>_diff_<res>.jpg,
 // <name>_nor_gl_<res>.jpg and <name>_arm_<res>.jpg, whose occlusion .r,
@@ -538,7 +553,13 @@ void Application::RenderScene() {
     scene.SetAnimatedYaw(SampleAnimatedYaw());
     scene.Submit(renderQueue);
     SubmitMannequin();
-    const SceneView sceneView = scene.CreateView(pGameCamera, renderQueue);
+    if (crowd_) {
+        renderQueue.SubmitInstances(
+            *crowd_,
+            static_cast<float>(simulation_->GetTiming().estimatedSeconds));
+    }
+    SceneView sceneView = scene.CreateView(pGameCamera, renderQueue);
+    sceneView.lodPixelError = lodPixelError_;
     switch (renderMode) {
         case RenderMode::ForwardRendering:
             forwardPipeline->Render(sceneView, *gBuffer1, *postProcess);
@@ -748,7 +769,12 @@ void Application::EnqueueBootAssets(AsyncAssetLoader& loader) {
     for (const char* model : kRequiredModels) {
         const std::string path{model};
         loader.Enqueue(
-            path, [path] { return LoadModelData(path); },
+            path,
+            [path] {
+                ModelData data = LoadModelData(path);
+                BuildLods(data);
+                return data;
+            },
             [this, path](std::expected<ModelData, std::exception_ptr> result) {
                 if (result) {
                     bootAssets_.models.emplace(path, std::move(*result));
@@ -801,6 +827,7 @@ void Application::EnqueueBootAssets(AsyncAssetLoader& loader) {
             SkinnedModelData model = LoadSkinnedModelData(kMannequinModel);
             model.animations.clips = LoadAnimationClipData(
                 kMannequinClips, model.animations.skeleton);
+            BuildLods(model.mesh);
             return model;
         },
         [this,
@@ -1179,10 +1206,25 @@ void Application::AssembleScene() {
             MakeTexturedMaterial(meshShader, kGroundSet, textures_);
         scene.AddMeshInstance(
             plane,
-            Transform{.position = glm::vec3(0.0F, -3.0F, 0.0F),
+            Transform{.position = glm::vec3(0.0F, kGroundHeight, 0.0F),
                       .rotationDegrees = glm::vec3(0.0F),
-                      .scale = glm::vec3(30.0F)},
+                      .scale = glm::vec3(kGroundSize)},
             groundMaterial);
+        const int crowdTiles =
+            static_cast<int>(std::ceil(CrowdSide(crowdSize_) / kGroundSize));
+        for (int row = 0; row < crowdTiles; ++row) {
+            for (int column = 0; column < crowdTiles; ++column) {
+                const float x = static_cast<float>(column) -
+                                static_cast<float>(crowdTiles - 1) / 2.0F;
+                scene.AddMeshInstance(
+                    plane,
+                    Transform{.position = {x * kGroundSize, kGroundHeight,
+                                           -kGroundSize *
+                                               static_cast<float>(row + 1)},
+                              .scale = glm::vec3(kGroundSize)},
+                    groundMaterial);
+            }
+        }
         // The spheres mix scanned materials (Poly Haven, CC0) with two plain
         // metals as references: polished gold and brushed copper (base
         // colors are linear glTF values). A map that failed to load leaves
@@ -1295,12 +1337,67 @@ void Application::AssembleScene() {
         std::make_shared<const AnimationSet>(std::move(mannequin.animations));
     mannequin_.clip =
         mannequin_.animations->FindClip(kMannequinFirstClip).value_or(0);
+    if (crowdSize_ > 0) {
+        AddCrowd();
+    }
     textures_.ReleaseUnused();
 
     glFlush();
 
     // The capture tooling counts frames from the first rendered scene frame.
     autoCaptureFrameCount_ = 0;
+}
+
+void Application::AddCrowd() {
+    const std::vector<AnimationClip>& clips = mannequin_.animations->clips;
+    const float side = CrowdSide(crowdSize_);
+    const auto columns = static_cast<std::size_t>(
+        std::ceil(std::sqrt(static_cast<double>(crowdSize_))));
+    const float spacing = side / static_cast<float>(columns);
+    std::mt19937 random(1);
+    std::uniform_real_distribution<float> unit(0.0F, 1.0F);
+    std::vector<GroupInstance> people(crowdSize_);
+    for (std::size_t index = 0; index < people.size(); ++index) {
+        // One person at a random spot of each cell, so few overlap.
+        const float x =
+            (static_cast<float>(index % columns) + unit(random)) * spacing;
+        const float z =
+            (static_cast<float>(index / columns) + unit(random)) * spacing;
+        const float halfYaw = std::numbers::pi_v<float> * unit(random);
+        const std::size_t clip = index % clips.size();
+        people[index] = {
+            .position = {x - side / 2.0F, kGroundHeight, kCrowdFrontZ - z},
+            .scale = 1.0F,
+            .rotation =
+                {0, static_cast<std::int16_t>(std::sin(halfYaw) * 32767.0F), 0,
+                 static_cast<std::int16_t>(std::cos(halfYaw) * 32767.0F)},
+            .clip = static_cast<std::uint32_t>(clip),
+            .startSeconds = clips[clip].durationSeconds * unit(random)};
+    }
+
+    crowdClips_ =
+        std::make_unique<BakedClips>(*mannequin_.animations, *mannequin_.mesh);
+    crowd_ = std::make_unique<InstanceGroup>(
+        *mannequin_.mesh, mannequin_.materials, *crowdClips_);
+    try {
+        crowd_->Update(people);
+    } catch (const std::length_error& error) {
+        spdlog::error("No crowd of {}: {}", crowdSize_, error.what());
+        crowd_.reset();
+        return;
+    }
+
+    // Far enough for all of them to be dots.
+    const float distance = 800.0F + side;
+    pGameCamera.SetZFar(2.0F * distance);
+    pGameCamera.SetMoveSpeed(30.0F);
+    if (!hasInitialCameraPose_) {
+        // From the sun's side, so the lit sides show.
+        const float offset = distance * std::numbers::sqrt2_v<float> / 2.0F;
+        SetInitialCameraPose(
+            {0.0F, kGroundHeight + offset, kCrowdFrontZ - side / 2.0F - offset},
+            180.0F, -45.0F);
+    }
 }
 
 void Application::DrawDebugUi() {
@@ -1404,6 +1501,8 @@ void Application::DrawRenderStatistics() {
                 statistics.batchesDrawn, statistics.batchInstancesDrawn,
                 statistics.batchesCulled);
     ImGui::Text("Draw calls: %zu", statistics.drawCalls);
+    ImGui::Text("Triangles: %zu", statistics.trianglesDrawn);
+    ImGui::SliderFloat("LOD pixel error", &lodPixelError_, 0.0F, 4.0F, "%.1f");
 }
 
 void Application::DrawToneMappingControls() {
@@ -1613,12 +1712,14 @@ int main(int argc, char* argv[]) {
     // that pose; --shot [path] saves a screenshot a few frames after the scene
     // is up, then exits. The path may be given as "--shot path" or
     // "--shot=path"; a bare "--shot" captures to screenshots/autocapture.jpg.
+    // --crowd count adds that many animated mannequins.
     bool hasCameraPose = false;
     glm::vec3 cameraPosePos{0.0F};
     float cameraPoseYaw = 0.0F;
     float cameraPosePitch = 0.0F;
     bool hasAutoCapture = false;
     std::string autoCapturePath;
+    std::size_t crowdSize = 0;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg.rfind("--cam=", 0) == 0) {
@@ -1647,6 +1748,14 @@ int main(int argc, char* argv[]) {
                 autoCapturePath = "screenshots/autocapture.jpg";
             }
             hasAutoCapture = true;
+        } else if (arg == "--crowd" && i + 1 < argc) {
+            const std::string value = argv[++i];
+            const auto [end, error] = std::from_chars(
+                value.data(), value.data() + value.size(), crowdSize);
+            if (error != std::errc{} || end != value.data() + value.size()) {
+                spdlog::warn("Ignoring --crowd {}: expected a count", value);
+                crowdSize = 0;
+            }
         }
     }
     glfwSetErrorCallback(&Application::ErrorCallback);
@@ -1719,6 +1828,7 @@ int main(int argc, char* argv[]) {
         if (hasAutoCapture) {
             app.EnableAutoCapture(autoCapturePath);
         }
+        app.SetCrowdSize(crowdSize);
         result = app.Run(*window);
     }  // Destroy GL resources while the window's context still exists.
     glfwDestroyWindow(window);

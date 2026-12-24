@@ -66,7 +66,8 @@ std::string_view GlString(GLenum name) {
 
 std::uint64_t ShaderFingerprint(std::string_view vertex,
                                 std::string_view geometry,
-                                std::string_view fragment) {
+                                std::string_view fragment,
+                                std::string_view compute) {
     std::uint64_t hash = kFnvOffset;
     HashBytes(hash, "vertex\0");
     HashBytes(hash, vertex);
@@ -74,6 +75,8 @@ std::uint64_t ShaderFingerprint(std::string_view vertex,
     HashBytes(hash, geometry);
     HashBytes(hash, "fragment\0");
     HashBytes(hash, fragment);
+    HashBytes(hash, "compute\0");
+    HashBytes(hash, compute);
     HashBytes(hash, GlString(GL_VENDOR));
     HashBytes(hash, GlString(GL_RENDERER));
     HashBytes(hash, GlString(GL_VERSION));
@@ -364,6 +367,9 @@ void Shader::AddShader(const std::string& source, ShaderType type) {
         case ShaderType::Geometry:
             geometrySource_ = source;
             break;
+        case ShaderType::Compute:
+            computeSource_ = source;
+            break;
     }
 }
 
@@ -373,8 +379,8 @@ bool Shader::TryLoadCachedProgram() {
     }
 
     EnsureCacheIsCurrent();
-    const auto fingerprint =
-        ShaderFingerprint(vertexSource_, geometrySource_, fragmentSource_);
+    const auto fingerprint = ShaderFingerprint(vertexSource_, geometrySource_,
+                                               fragmentSource_, computeSource_);
     const auto path = CachePath(fingerprint);
     std::ifstream input(path, std::ios::binary);
     if (!input) {
@@ -438,6 +444,10 @@ void Shader::CompileAndAttachShaders() {
         gShader = CompileShader(geometrySource_, GL_GEOMETRY_SHADER);
         glAttachShader(shaderProgramID, gShader);
     }
+    if (!computeSource_.empty()) {
+        cShader = CompileShader(computeSource_, GL_COMPUTE_SHADER);
+        glAttachShader(shaderProgramID, cShader);
+    }
 }
 
 void Shader::SaveProgramBinary() const {
@@ -461,8 +471,8 @@ void Shader::SaveProgramBinary() const {
         return;
     }
 
-    const auto fingerprint =
-        ShaderFingerprint(vertexSource_, geometrySource_, fragmentSource_);
+    const auto fingerprint = ShaderFingerprint(vertexSource_, geometrySource_,
+                                               fragmentSource_, computeSource_);
     const auto path = CachePath(fingerprint);
     std::error_code directoryError;
     std::filesystem::create_directories(path.parent_path(), directoryError);
@@ -574,5 +584,6 @@ Shader::~Shader() {
     if (vShader != 0) glDeleteShader(vShader);
     if (fShader != 0) glDeleteShader(fShader);
     if (gShader != 0) glDeleteShader(gShader);
+    if (cShader != 0) glDeleteShader(cShader);
     if (shaderProgramID != 0) glDeleteProgram(shaderProgramID);
 }
