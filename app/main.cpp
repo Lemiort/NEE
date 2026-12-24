@@ -71,6 +71,15 @@ constexpr const char* kWhiteTexture = "textures/white.png";
 constexpr const char* kFlatNormalTexture = "textures/normal_up.jpg";
 constexpr const char* kCheckerTexture = "textures/checker.tga";
 
+constexpr const char* kMannequinModel = "models/Mannequin.glb";
+constexpr const char* kMannequinClips = "models/MannequinClips.glb";
+constexpr const char* kMannequinFirstClip = "Dance_Loop";
+// On the ground in front of the steel platform, clear of the panels' shadows,
+// facing the sun.
+const Transform kMannequinTransform{.position = {1.0F, -3.0F, -5.4F},
+                                    .rotationDegrees = {0.0F, 180.0F, 0.0F}};
+constexpr float kClipFadeSeconds = 0.4F;
+
 // A Poly Haven texture set (CC0) in textures/: its <name>_diff_<res>.jpg,
 // <name>_nor_gl_<res>.jpg and <name>_arm_<res>.jpg, whose occlusion .r,
 // roughness .g and metal .b already are glTF's layout. `repeat` tiles the
@@ -459,6 +468,11 @@ void Application::StartSimulation() {
     animationPhase_ = 0.0;
     yawSnapshots_.Clear();
     yawSnapshots_.Publish(0.0, 0.0F);
+    mannequin_.playingClip = mannequin_.clip;
+    mannequin_.animator = std::make_unique<Animator>(mannequin_.animations);
+    mannequin_.animator->Play(mannequin_.playingClip);
+    mannequin_.poses.Clear();
+    mannequin_.poses.Publish(0.0, mannequin_.animator->GetPose());
     simulation_ = std::make_unique<SimulationThread>(
         FixedStepClockSettings{.stepSeconds = 1.0 / kSimulationStepsPerSecond},
         [this](const SimulationStep& step) { UpdateSimulation(step); });
@@ -469,6 +483,15 @@ void Application::UpdateSimulation(const SimulationStep& step) {
     const auto yaw = static_cast<float>(kAnimationYawAmplitudeDegrees *
                                         std::sin(animationPhase_));
     yawSnapshots_.Publish(step.EndSeconds(), yaw);
+
+    if (const std::size_t clip = mannequin_.clip;
+        clip != mannequin_.playingClip) {
+        mannequin_.playingClip = clip;
+        mannequin_.animator->Play(clip, kClipFadeSeconds);
+    }
+    mannequin_.animator->Advance(static_cast<float>(step.stepSeconds));
+    mannequin_.poses.Publish(step.EndSeconds(),
+                             mannequin_.animator->GetPose());
 }
 
 float Application::SampleAnimatedYaw() const {
@@ -487,6 +510,23 @@ float Application::SampleAnimatedYaw() const {
                      static_cast<float>(sample->alpha));
 }
 
+void Application::SubmitMannequin() {
+    const SimulationTiming timing = simulation_->GetTiming();
+    const auto sample = mannequin_.poses.SampleAt(timing.estimatedSeconds -
+                                                  timing.stepSeconds);
+    if (!sample) {
+        return;
+    }
+    const Pose pose =
+        BlendPoses(sample->previous->value, sample->current->value,
+                   static_cast<float>(sample->alpha));
+    mannequin_.palette.Update(
+        *mannequin_.mesh,
+        ComputeJointMatrices(mannequin_.animations->skeleton, pose));
+    renderQueue.SubmitOpaqueMesh(*mannequin_.mesh, kMannequinTransform,
+                                 mannequin_.materials, &mannequin_.palette);
+}
+
 void Application::RenderScene() {
     renderQueue.Clear();
     const double now = glfwGetTime();
@@ -496,6 +536,7 @@ void Application::RenderScene() {
     renderQueue.SubmitParticles(*fountain_);
     scene.SetAnimatedYaw(SampleAnimatedYaw());
     scene.Submit(renderQueue);
+    SubmitMannequin();
     const SceneView sceneView = scene.CreateView(pGameCamera, renderQueue);
     switch (renderMode) {
         case RenderMode::ForwardRendering:
@@ -671,6 +712,32 @@ std::shared_ptr<Material> MakeTexturedMaterial(
     return material;
 }
 
+// The material a model file describes, from its boot-loaded textures.
+std::shared_ptr<Material> MakeModelMaterial(
+    const std::shared_ptr<Shader>& shader, const ModelMaterial& source,
+    const std::map<std::string, std::shared_ptr<Texture2D>>& textures) {
+    const auto textureOr = [&textures](const std::string& path,
+                                       const char* fallback) {
+        return FindBootTexture(textures, path.empty() ? fallback : path);
+    };
+    auto material = MakePlainMaterial(
+        shader, textureOr(source.baseColorTexture, kWhiteTexture),
+        textureOr(source.normalTexture, kFlatNormalTexture), source.baseColor,
+        source.metallic, source.roughness);
+    if (const auto map =
+            FindBootTexture(textures, source.metallicRoughnessTexture)) {
+        material->SetMetallicRoughnessTexture(map);
+    }
+    if (const auto map = FindBootTexture(textures, source.occlusionTexture)) {
+        material->SetOcclusionTexture(map);
+    }
+    if (const auto map = FindBootTexture(textures, source.emissiveTexture)) {
+        material->SetEmissiveTexture(map);
+    }
+    material->SetEmissiveColor(source.emissive);
+    return material;
+}
+
 // One main-thread GL step of the boot, staggered one per frame: compiles and
 // buffer setup never run on a worker, and one per frame keeps the boot
 // screen animating while they run. `label` feeds the status line.
@@ -721,16 +788,20 @@ void Application::EnqueueBootAssets(AsyncAssetLoader& loader) {
 
     // An optional texture: on failure the material keeps its default in
     // that slot, so the boot carries on without it.
-    auto enqueueOptionalTexture = [&loader, this, &textureTask](
+    auto enqueueOptionalTexture = [&loader, this, textureTask](
                                       const std::string& path,
                                       ColorSpace colorSpace) {
+        // The empty slot keeps a texture from loading twice.
+        if (path.empty() || !bootAssets_.textures.try_emplace(path).second) {
+            return;
+        }
         loader.Enqueue(
             path, textureTask(path, colorSpace),
             [this,
              path](std::expected<DecodedImage, std::exception_ptr> result) {
                 if (result) {
-                    bootAssets_.textures.emplace(
-                        path, std::make_shared<Texture2D>(std::move(*result)));
+                    bootAssets_.textures[path] =
+                        std::make_shared<Texture2D>(std::move(*result));
                 } else {
                     try {
                         std::rethrow_exception(result.error());
@@ -765,6 +836,36 @@ void Application::EnqueueBootAssets(AsyncAssetLoader& loader) {
     enqueueOptionalTexture(kWhiteTexture, ColorSpace::Srgb);
     enqueueOptionalTexture(kFlatNormalTexture, ColorSpace::Linear);
     enqueueOptionalTexture(kCheckerTexture, ColorSpace::Srgb);
+
+    // The mannequin, then the textures its materials name.
+    loader.Enqueue(
+        kMannequinModel,
+        [] {
+            SkinnedModelData model = LoadSkinnedModelData(kMannequinModel);
+            model.animations.clips = LoadAnimationClipData(
+                kMannequinClips, model.animations.skeleton);
+            return model;
+        },
+        [this, enqueueOptionalTexture](
+            std::expected<SkinnedModelData, std::exception_ptr> result) {
+            if (!result) {
+                NoteBootFailure(kMannequinModel, result.error());
+                return;
+            }
+            for (const ModelPart& part : result->mesh.parts) {
+                const ModelMaterial& material = part.material;
+                enqueueOptionalTexture(material.baseColorTexture,
+                                       ColorSpace::Srgb);
+                enqueueOptionalTexture(material.emissiveTexture,
+                                       ColorSpace::Srgb);
+                for (const std::string& path :
+                     {material.normalTexture, material.metallicRoughnessTexture,
+                      material.occlusionTexture}) {
+                    enqueueOptionalTexture(path, ColorSpace::Linear);
+                }
+            }
+            bootAssets_.mannequin = std::move(*result);
+        });
 }
 
 void Application::NoteBootFailure(const std::string& path,
@@ -1226,6 +1327,18 @@ void Application::AssembleScene() {
         }
     }
 
+    SkinnedModelData& mannequin = *bootAssets_.mannequin;
+    for (const ModelPart& part : mannequin.mesh.parts) {
+        mannequin_.materials.push_back(
+            MakeModelMaterial(meshShader, part.material, bootAssets_.textures));
+    }
+    mannequin_.mesh = std::make_unique<Mesh>(gsl_lite::not_null{mainMaterial},
+                                             std::move(mannequin.mesh));
+    mannequin_.animations =
+        std::make_shared<const AnimationSet>(std::move(mannequin.animations));
+    mannequin_.clip =
+        mannequin_.animations->FindClip(kMannequinFirstClip).value_or(0);
+
     glFlush();
 
     // The capture tooling counts frames from the first rendered scene frame.
@@ -1421,6 +1534,16 @@ void Application::DrawAnimationControls() {
         simulation_->SetTimeScale(timeScale_);
     }
     ImGui::SetItemTooltip("Simulation steps per real second, relative");
+    const std::vector<AnimationClip>& clips = mannequin_.animations->clips;
+    if (ImGui::BeginCombo("Mannequin", clips.at(mannequin_.clip).name.c_str())) {
+        for (std::size_t clip = 0; clip < clips.size(); ++clip) {
+            if (ImGui::Selectable(clips[clip].name.c_str(),
+                                  clip == mannequin_.clip)) {
+                mannequin_.clip = clip;
+            }
+        }
+        ImGui::EndCombo();
+    }
 }
 
 void Application::SetInitialCameraPose(const glm::vec3& position,

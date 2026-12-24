@@ -156,7 +156,7 @@ Between the two, use ImGui's own API directly (`ImGui::Begin`,
 `nee`.
 
 The demo shows a debug window with FPS, the render mode, and pause, step and
-time-scale controls for its animation.
+time-scale controls for its animation, and picks the mannequin's animation clip.
 
 ## Runtime diagnostics
 
