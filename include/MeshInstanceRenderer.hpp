@@ -4,6 +4,7 @@
 #include <span>
 #include <vector>
 
+#include "BakedClips.hpp"
 #include "Bounds.hpp"
 #include "Mesh.hpp"
 #include "MeshBatch.hpp"
@@ -64,9 +65,15 @@ private:
         const MeshRenderCommand* command;
         std::size_t lod;
     };
+    // Uploads poses_ and binds it, with the clips' joint matrices, for the
+    // instances of one baked group.
+    void BindPoses(const BakedClips& clips);
     GLuint buffer_{};
+    // Holds the poses of the instances, in the same order.
+    GLuint poseBuffer_{};
     std::vector<VisibleCommand> visible_;
     std::vector<InstanceData> instances_;
+    std::vector<InstancePose> poses_;
 };
 
 #endif

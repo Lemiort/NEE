@@ -8,6 +8,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include "BakedClips.hpp"
 #include "SkinPalette.hpp"
 
 namespace {
@@ -41,10 +42,31 @@ float LargestScale(const Transform& transform) {
     return std::max({std::abs(transform.scale.x), std::abs(transform.scale.y),
                      std::abs(transform.scale.z)});
 }
+
+// The pose a command draws with: a skin palette, the baked clips, or none.
+// Commands with different pose sources never share a draw.
+const void* PoseSource(const MeshRenderCommand& command) {
+    if (command.skin) return static_cast<const void*>(&command.skin->get());
+    if (command.baked)
+        return static_cast<const void*>(&command.baked->clips.get());
+    return nullptr;
+}
+
+// The pose of one baked command: the two frames its time falls between and
+// how far in. From level 2 on the mesh is small enough that the frames need
+// not blend.
+InstancePose BakedPoseOf(const MeshRenderCommand& command, std::size_t lod) {
+    const BakedClips& clips = command.baked->clips.get();
+    InstancePose pose =
+        clips.SamplePose(command.baked->clip, command.baked->seconds);
+    if (lod >= 2) pose.blend = 0.0F;
+    return pose;
+}
 }  // namespace
 
 MeshInstanceRenderer::~MeshInstanceRenderer() {
     if (buffer_ != 0) glDeleteBuffers(1, &buffer_);
+    if (poseBuffer_ != 0) glDeleteBuffers(1, &poseBuffer_);
 }
 
 RenderStatistics MeshInstanceRenderer::Render(
@@ -80,9 +102,12 @@ RenderStatistics MeshInstanceRenderer::Render(
         std::size_t end = begin + 1;
         const VisibleCommand& first = visible_[begin];
         const MeshRenderCommand& command = *first.command;
-        // Each skinned mesh has a pose of its own, so they draw one by one.
+        const void* poseSource = PoseSource(command);
+        // A skin palette holds one character's matrices, so palette commands
+        // draw one by one; commands with the same baked clips share a draw,
+        // whatever clips and times they play.
         while (!command.skin && end < visible_.size() &&
-               !visible_[end].command->skin &&
+               PoseSource(*visible_[end].command) == poseSource &&
                &visible_[end].command->mesh.get() == &command.mesh.get() &&
                visible_[end].command->material == command.material &&
                visible_[end].command->part == command.part &&
@@ -101,18 +126,30 @@ RenderStatistics MeshInstanceRenderer::Render(
             bindings.instanceRotation < 0 || bindings.instanced < 0) {
             for (std::size_t index = begin; index < end; ++index) {
                 const MeshRenderCommand& single = *visible_[index].command;
+                const bool baked = single.baked.has_value();
+                if (baked) {
+                    poses_.clear();
+                    poses_.push_back(BakedPoseOf(single, visible_[index].lod));
+                    BindPoses(single.baked->clips.get());
+                }
                 command.mesh.get().DrawGeometry(
                     single.world, single.normal, bindings, 0, 1, single.skin,
-                    command.part, visible_[index].lod);
+                    command.part, visible_[index].lod, baked);
                 ++counts.drawCalls;
                 counts.trianglesDrawn += command.mesh.get().GetNumFaces(
                     visible_[index].lod, command.part);
             }
         } else {
             instances_.clear();
+            poses_.clear();
+            const BakedClips* clips =
+                command.baked ? &command.baked->clips.get() : nullptr;
             for (std::size_t index = begin; index < end; ++index) {
-                instances_.push_back({visible_[index].command->world,
-                                      visible_[index].command->normal});
+                const MeshRenderCommand& instance = *visible_[index].command;
+                instances_.push_back({instance.world, instance.normal});
+                // The poses follow the matrices, in the same order.
+                if (clips != nullptr)
+                    poses_.push_back(BakedPoseOf(instance, first.lod));
             }
             if (instances_.size() > static_cast<std::size_t>(
                                         std::numeric_limits<GLsizei>::max()) ||
@@ -132,10 +169,11 @@ RenderStatistics MeshInstanceRenderer::Render(
                               static_cast<GLsizeiptr>(instances_.size() *
                                                       sizeof(InstanceData)),
                               instances_.data(), GL_STREAM_DRAW);
+            if (clips != nullptr) BindPoses(*clips);
             command.mesh.get().DrawGeometry(
                 command.world, command.normal, bindings, buffer_,
                 static_cast<GLsizei>(instances_.size()), std::nullopt,
-                command.part, first.lod);
+                command.part, first.lod, clips != nullptr);
             ++counts.drawCalls;
             counts.trianglesDrawn +=
                 command.mesh.get().GetNumFaces(first.lod, command.part) *
@@ -144,6 +182,20 @@ RenderStatistics MeshInstanceRenderer::Render(
         begin = end;
     }
     return counts;
+}
+
+void MeshInstanceRenderer::BindPoses(const BakedClips& clips) {
+    clips.Bind();
+    if (poseBuffer_ == 0) {
+        glCreateBuffers(1, &poseBuffer_);
+        if (poseBuffer_ == 0)
+            throw std::runtime_error("Cannot create mesh pose buffer");
+    }
+    glNamedBufferData(
+        poseBuffer_,
+        static_cast<GLsizeiptr>(poses_.size() * sizeof(InstancePose)),
+        poses_.data(), GL_STREAM_DRAW);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, kPoseBinding, poseBuffer_);
 }
 
 RenderStatistics MeshInstanceRenderer::RenderBatches(

@@ -107,12 +107,14 @@ public:
               std::optional<std::size_t> part = std::nullopt,
               std::size_t lod = 0) const;
     // The geometry of the mesh, or of one of its parts, drawn with the
-    // shader already in use and the matrices the caller has worked out.
+    // shader already in use and the matrices the caller has worked out. With
+    // `baked`, the pose comes from the baked joint matrices and instance
+    // poses the caller has bound.
     void DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
                       const MeshShaderBindings& bindings, GLuint instanceBuffer,
                       GLsizei instanceCount, SkinRef skin,
-                      std::optional<std::size_t> part,
-                      std::size_t lod = 0) const;
+                      std::optional<std::size_t> part, std::size_t lod = 0,
+                      bool baked = false) const;
     // The last level whose error is not larger than `allowedError`, in the
     // model's units; level 0 is the original.
     [[nodiscard]] std::size_t SelectLod(float allowedError) const;

@@ -264,11 +264,11 @@ void Mesh::DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
                         const MeshShaderBindings& bindings,
                         GLuint instanceBuffer, GLsizei instanceCount,
                         SkinRef skin, std::optional<std::size_t> part,
-                        std::size_t lod) const {
+                        std::size_t lod, bool baked) const {
     glUniform1i(bindings.instanced, instanceBuffer != 0);
-    const bool skinned = skin && !jointBounds_.empty();
+    const bool skinned = (skin || baked) && !jointBounds_.empty();
     glUniform1i(bindings.skinned, skinned);
-    if (skinned) {
+    if (skin && skinned) {
         skin->get().Bind();
     }
 

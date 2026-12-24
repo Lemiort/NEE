@@ -10,6 +10,7 @@
 #include <span>
 #include <vector>
 
+#include "BakedClips.hpp"
 #include "Bounds.hpp"
 #include "SkinPalette.hpp"
 #include "Text2D.hpp"
@@ -23,6 +24,13 @@ class ParticleSystem;
 
 enum class RenderLayer { Opaque, Transparent, Overlay };
 
+// Which baked clip a character plays, and the time into it.
+struct BakedPose {
+    std::reference_wrapper<const BakedClips> clips;
+    std::size_t clip;
+    float seconds;
+};
+
 // Commands reference low-level render objects, never game-domain objects.
 // The queue does not own referenced meshes, skins or billboards; their owners
 // must keep them alive until the frame has been executed. Update a skin
@@ -34,6 +42,9 @@ struct MeshRenderCommand {
     RenderLayer layer{RenderLayer::Opaque};
     float opacity{1.0F};
     SkinRef skin{};
+    // The pose from baked clips, when the character plays baked animations
+    // instead of a SkinPalette.
+    std::optional<BakedPose> baked{};
     // Index into Mesh::GetParts; none draws the whole mesh.
     std::optional<std::size_t> part{};
     // Work matrices and the bounds in world space, worked out at submission.
@@ -70,6 +81,10 @@ public:
     void SubmitOpaqueMesh(const Mesh& mesh, const Transform& transform,
                           std::shared_ptr<const Material> material,
                           SkinRef skin = std::nullopt);
+    // The same, with the pose from baked clips instead of a skin.
+    void SubmitOpaqueMesh(const Mesh& mesh, const Transform& transform,
+                          std::shared_ptr<const Material> material,
+                          BakedPose pose);
     // Each part of the mesh in its own material, in the order of
     // Mesh::GetParts; a null material leaves its part out. Every part is a
     // mesh of its own in RenderStatistics. Throws std::invalid_argument
@@ -78,6 +93,11 @@ public:
         const Mesh& mesh, const Transform& transform,
         std::span<const std::shared_ptr<const Material>> materials,
         SkinRef skin = std::nullopt);
+    // The same, with the pose from baked clips instead of a skin.
+    void SubmitOpaqueMesh(
+        const Mesh& mesh, const Transform& transform,
+        std::span<const std::shared_ptr<const Material>> materials,
+        BakedPose pose);
     void SubmitTransparentMesh(const Mesh& mesh, const Transform& transform,
                                std::shared_ptr<const Material> material,
                                float opacity, SkinRef skin = std::nullopt);
