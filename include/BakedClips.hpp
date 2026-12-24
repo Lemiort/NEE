@@ -41,6 +41,11 @@ struct InstancePose {
 };
 static_assert(sizeof(InstancePose) == 16);
 
+// The shader storage binding shaders/skinning.glsl reads instance poses
+// from. Baked draws bind one pose per instance; SkinPalette draws bind one
+// pose of zeros, so the shader has a single path.
+inline constexpr GLuint kPoseBinding = 2;
+
 // The baked joint matrices of an AnimationSet on the GPU, in one buffer that
 // every character playing the clips shares. Immutable once built; create and
 // destroy it while the OpenGL context is current.
