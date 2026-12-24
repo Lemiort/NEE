@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstdint>
+#include <glm/ext/vector_float3.hpp>
 #include <optional>
 #include <string>
 #include <vector>
@@ -95,6 +96,10 @@ public:
     Texture2D(Texture2D&&) noexcept = default;
     Texture2D& operator=(Texture2D&&) noexcept = default;
     virtual bool Load(const std::string& path, ColorSpace colorSpace);
+    // The average colour of the texture's smallest mip level, decoded for
+    // how the texture is stored: sRGB textures come back as linear light.
+    // Null when the texture has no pixels to read.
+    [[nodiscard]] std::optional<glm::vec3> AverageColor() const;
 };
 
 #endif  // TEXTURE_H_INCLUDED

@@ -2,18 +2,14 @@
 
 // Forward pass: the vertex shader hands the material its base vectors,
 // and the fragment shader computes light for every source from the buffer.
-uniform mat4 gWorld;
 uniform mat4 gVC;
-uniform mat4 mRotate;
-in mat4 instanceWorld;
-in mat4 instanceRotation;
-uniform bool instanced;
 
 in vec3 s_vPosition;
 in vec4 s_vNormal;
 in vec2 s_vUV;
 in vec4 s_vTangent; // w: sign of the bitangent
 
+#include "instancing.glsl"
 #include "skinning.glsl"
 
 uniform vec3 s_vCamPos;
@@ -31,16 +27,8 @@ out vec3 fPosition; // position in world coordinates
 
 void main()
 {
-    mat4 world;
-    mat4 normalMatrix;
-    if (instanced) {
-        // The instance matrix already includes the world position; don't multiply by gWorld.
-        world = instanceWorld;
-        normalMatrix = instanceRotation;
-    } else {
-        world = gWorld;
-        normalMatrix = mRotate;
-    }
+    mat4 world = WorldMatrix();
+    mat4 normalMatrix = NormalMatrix();
 
     vec3 position = SkinPosition(s_vPosition);
     vec3 normal = s_vNormal.xyz;

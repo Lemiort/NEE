@@ -393,3 +393,42 @@ bool Texture2D::Load(const std::string& path, ColorSpace colorSpace) {
     del = true;
     return true;
 }
+
+std::optional<glm::vec3> Texture2D::AverageColor() const {
+    if (texBufferID == 0) return std::nullopt;
+    GLint width = 0;
+    GLint height = 0;
+    glGetTextureLevelParameteriv(texBufferID, 0, GL_TEXTURE_WIDTH, &width);
+    glGetTextureLevelParameteriv(texBufferID, 0, GL_TEXTURE_HEIGHT, &height);
+    if (width <= 0 || height <= 0) return std::nullopt;
+    // UploadDecodedImage stores bit_width of the larger edge's many levels,
+    // and the chain ends at a single texel.
+    const GLint level =
+        std::bit_width(static_cast<unsigned int>(std::max(width, height))) - 1;
+    glGetTextureLevelParameteriv(texBufferID, level, GL_TEXTURE_WIDTH, &width);
+    glGetTextureLevelParameteriv(texBufferID, level, GL_TEXTURE_HEIGHT,
+                                 &height);
+    GLint internalFormat = 0;
+    glGetTextureLevelParameteriv(texBufferID, level, GL_TEXTURE_INTERNAL_FORMAT,
+                                 &internalFormat);
+    // Four channels whatever the texture has, so that rows need no padding.
+    std::vector<std::array<std::uint8_t, 4>> texels(
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
+    glGetTextureSubImage(texBufferID, level, 0, 0, 0, width, height, 1, GL_RGBA,
+                         GL_UNSIGNED_BYTE,
+                         static_cast<GLsizei>(texels.size() * 4),
+                         texels.data());
+    glm::vec3 average{};
+    for (const auto& texel : texels) {
+        average += glm::vec3(texel[0], texel[1], texel[2]);
+    }
+    average /= 255.0F * static_cast<float>(texels.size());
+    // The retrieval hands back the stored bytes; an sRGB texture stores
+    // them encoded, so they decode to linear light like a sample would.
+    if (internalFormat == GL_SRGB8_ALPHA8 || internalFormat == GL_SRGB8) {
+        for (int channel = 0; channel < 3; ++channel) {
+            average[channel] = SrgbToLinear(average[channel]);
+        }
+    }
+    return average;
+}

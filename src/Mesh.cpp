@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <glm/ext/matrix_float4x4.hpp>
+#include <glm/geometric.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <limits>
 #include <memory>
@@ -66,6 +67,22 @@ bool AreValid(const std::vector<IndexRange>& ranges, std::size_t indexCount) {
     });
 }
 
+float SurfaceArea(const ModelData& model, const ModelPart& part) {
+    const auto position = [&model](std::size_t index) {
+        const auto& p = model.vertices[model.indices[index]].position;
+        return glm::vec3(p[0], p[1], p[2]);
+    };
+    float area = 0.0F;
+    const std::size_t end = part.firstIndex + part.indexCount;
+    for (std::size_t index = part.firstIndex; index < end;
+         index += kTriangleIndexCount) {
+        const glm::vec3 corner = position(index);
+        area += 0.5F * glm::length(glm::cross(position(index + 1) - corner,
+                                              position(index + 2) - corner));
+    }
+    return area;
+}
+
 // For each joint, the box around the vertices it moves.
 std::vector<Bounds> JointBounds(const ModelData& model) {
     std::vector<Bounds> bounds;
@@ -102,7 +119,8 @@ MeshShaderBindings MeshShaderBindings::FromShader(const Shader& shader) {
             .instanceWorld = shader.GetAttribLocation("instanceWorld"),
             .instanceRotation = shader.GetAttribLocation("instanceRotation"),
             .instanced = shader.GetUniformLocation("instanced"),
-            .skinned = shader.GetUniformLocation("skinned")};
+            .skinned = shader.GetUniformLocation("skinned"),
+            .grouped = shader.GetUniformLocation("grouped")};
 }
 
 void Mesh::SetMaterial(std::shared_ptr<Material> material) {
@@ -196,6 +214,9 @@ void Mesh::InitFromModelData(ModelData&& modelData,
         parts_.push_back(
             {.indexCount = static_cast<std::uint32_t>(originalIndexCount)});
     }
+    for (const ModelPart& part : parts_) {
+        partAreas_.push_back(SurfaceArea(modelData, part));
+    }
     lods_ = std::move(modelData.lods);
 
     static_assert(std::is_standard_layout_v<ModelVertex>);
@@ -264,11 +285,13 @@ void Mesh::DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
                         const MeshShaderBindings& bindings,
                         GLuint instanceBuffer, GLsizei instanceCount,
                         SkinRef skin, std::optional<std::size_t> part,
-                        std::size_t lod) const {
+                        std::size_t lod, bool baked,
+                        std::optional<IndirectDraw> indirect) const {
     glUniform1i(bindings.instanced, instanceBuffer != 0);
-    const bool skinned = skin && !jointBounds_.empty();
+    glUniform1i(bindings.grouped, indirect.has_value());
+    const bool skinned = (skin || baked) && !jointBounds_.empty();
     glUniform1i(bindings.skinned, skinned);
-    if (skinned) {
+    if (skin && skinned) {
         skin->get().Bind();
     }
 
@@ -320,6 +343,18 @@ void Mesh::DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
     glUniformMatrix4fv(bindings.world, 1, GL_FALSE, glm::value_ptr(world));
     glUniformMatrix4fv(bindings.rotation, 1, GL_FALSE, glm::value_ptr(normal));
 
+    if (indirect) {
+        // The commands name the index ranges and the share of the visible
+        // list each draw reads; the group binds its command buffer.
+        // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
+        glMultiDrawElementsIndirect(
+            GL_TRIANGLES, GL_UNSIGNED_INT,
+            reinterpret_cast<const void*>(indirect->offset),
+            indirect->drawCount, indirect->stride);
+        // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
+        return;
+    }
+
     std::size_t firstIndex = 0;
     std::size_t indexCount =
         static_cast<std::size_t>(faceCount_) * kTriangleIndexCount;
@@ -361,6 +396,20 @@ std::size_t Mesh::SelectLod(float allowedError) const {
         }
     }
     return lod;
+}
+
+std::size_t Mesh::GetPartFirstIndex(std::size_t lod, std::size_t part) const {
+    if (lod == 0) {
+        return parts_.at(part).firstIndex;
+    }
+    return lods_.at(lod - 1).parts.at(part).firstIndex;
+}
+
+float Mesh::GetLodError(std::size_t lod) const {
+    if (lod == 0) {
+        return 0.0F;
+    }
+    return lods_.at(lod - 1).error;
 }
 
 std::size_t Mesh::GetNumFaces(std::size_t lod,

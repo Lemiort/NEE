@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "ForwardPipeline.hpp"
+#include "InstanceGroup.hpp"
 #include "Light.hpp"
 #include "LightShadowMatrices.hpp"
 #include "Mesh.hpp"
@@ -328,6 +329,13 @@ void DeferredPipeline::GeometryPass(const SceneView& scene) {
     for (const MeshBatch& batch : batches) {
         addShaderOf(&batch.GetMaterial());
     }
+    const auto instances = scene.queue.GetInstances();
+    for (const InstanceGroupCommand& command : instances) {
+        for (std::size_t part = 0; part < command.group.get().GetPartCount();
+             ++part) {
+            addShaderOf(&command.group.get().GetPartMaterial(part));
+        }
+    }
 
     statistics_ = {};
     std::vector<MeshRenderCommand> shaderMeshes;
@@ -378,6 +386,12 @@ void DeferredPipeline::GeometryPass(const SceneView& scene) {
                                                 lod, &shader);
         statistics_ += MeshInstanceRenderer::RenderBatches(
             drawBatches, bindings, frustum, lod, &shader);
+        statistics_ += instanceRenderer_.RenderGroups(
+            instances, bindings, frustum, lod, &shader,
+            [materialShader](const Material& material) {
+                return GeometryPassShaderOf(&material) == materialShader;
+            },
+            DrawDots{viewProjection, ExposureScale(scene.camera)});
     }
     glDisable(GL_FRAMEBUFFER_SRGB);
     glDepthMask(GL_FALSE);
