@@ -32,7 +32,7 @@ ctest --test-dir build/build/Release --output-on-failure
 
 - [x] Step 1. Cheaper drawing of ordinary meshes
 - [x] Step 2. LODs for all meshes
-- [ ] Step 3. Baked animations and instanced skinned meshes
+- [x] Step 3. Baked animations and instanced skinned meshes
 - [ ] Step 4. Culling and LOD choice on the GPU
 - [ ] Step 5. Dots as the last LOD
 
