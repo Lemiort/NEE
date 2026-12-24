@@ -20,7 +20,7 @@ them, outfits and city blocks are the game's job and **out of scope**.
 4. After every numbered task: build, then run all tests. Fix failures before
    going on. Never weaken or delete a test to make it pass.
 5. Follow `AGENTS.md`. Write comments only for what the code does not show.
-6. A step is done when everything under its "Done when" is true. Tick its box
+6. A step is done when everything under its "is done when" is true. Tick its box
    under "Progress" in the same pull request.
 
 ```bash
@@ -145,8 +145,8 @@ its header.
 skin, part)`, which draws in the shader already in use. `Draw` sets the
   material, then calls it.
 - In `MeshInstanceRenderer::Render`, cull with `command.worldBounds`, keep a
-  `std::vector<const MeshRenderCommand*>` of the visible commands, and sort it
-  by mesh, material and part.
+  `std::vector<std::reference_wrapper<const MeshRenderCommand>>` of the visible
+  commands, and sort it by mesh, material and part.
 - Set the material once per group of equal commands: `passShader->Use()` when
   the command has no material, `UseWithShader` with a pass shader, else `Use`.
 - Fill the instance buffer from `command.world` and `command.normal`.
@@ -170,7 +170,7 @@ cd build/build/Release
   --gtest_filter='*DISABLED_Benchmark*'
 ```
 
-### Done when
+### Step 1 is done when
 
 - All tests pass and the demo looks the same as before.
 - 10,000 static meshes with shadows take less than 5 ms of CPU time, submitting
@@ -182,13 +182,13 @@ cd build/build/Release
 
 Needs: step 1.
 
-### Design
+### Step 2 design
 
-- A LOD is a second, shorter list of indices over the **same vertices**. It
-  works for static and skinned meshes alike and costs only index memory.
+- A LOD is a second, shorter list of indices in the **same buffers**, with its
+  own copies of the vertices it uses. It works for static and skinned meshes
+  alike. The mannequin's levels together double its vertices.
 - LODs are built **once, when the model loads**, on the loader thread, by the
-  meshoptimizer library. Nothing is simplified while the game runs. All four
-  levels of the mannequin take about 25 ms.
+  meshoptimizer library. Nothing is simplified while the game runs.
 - The builder reports each level's error: how far, in model units, it strays
   from the original. A level is good enough when that error covers less than
   one pixel:
@@ -199,8 +199,7 @@ errorOnScreen = error * largestScale * pixelsPerUnit / distance
 use the simplest level with errorOnScreen <= lodPixelError   (default 1)
 ```
 
-- This is the "height on screen" rule with the limits worked out per model. For
-  the mannequin it switches at about 150, 65, 15 and 6 pixels of height.
+- This is the "height on screen" rule with the limits worked out per model.
 - `distance` runs from the camera to the nearest point of the object's world
   bounds, not along the view direction, so turning the camera changes nothing.
   At distance 0 use the full mesh.
@@ -225,7 +224,7 @@ struct IndexRange {
     std::uint32_t indexCount{};
 };
 
-// A simpler version of a model over the same vertices.
+// A simpler version of a model.
 struct ModelLod {
     // How far it strays from the original, in the model's units.
     float error{};
@@ -235,76 +234,21 @@ struct ModelLod {
 ```
 
 and `std::vector<ModelLod> lods;` to `ModelData`: simpler and simpler, without
-the original. This function was tested on seven of the repository's models:
+the original. For each of the ratios 0.5, 0.25, 0.12, 0.05, 0.02 and 0.007:
 
-```cpp
-constexpr std::array kLodRatios{0.5F, 0.25F, 0.05F, 0.007F};
-// No level may stray from the original by more than this share of its size.
-constexpr float kLargestLodError = 0.2F;
-// A level must save at least this share of the level before it.
-constexpr float kSmallestLodSaving = 0.2F;
+1. Simplify the **whole model at once** with `meshopt_simplifyWithAttributes`,
+   and give each triangle back to its part afterwards. Simplifying part by part
+   keeps every border between parts, which ruins the simplest levels.
+2. Protect the borders between parts down to the ratio 0.05, so textures stay in
+   place. Below it nobody can see them, and the levels need them gone.
+3. Copy the vertices the level uses and move the copies out along their normals
+   until the level's surface is as large as the original's. Simplifying cuts
+   corners, so without this limbs get thin and a crowd seen from above lets the
+   ground show through.
+4. Order the triangles with `meshopt_optimizeVertexCache`.
 
-void BuildLods(ModelData& model) {
-    if (!model.lods.empty() || model.vertices.empty()) {
-        return;
-    }
-    std::vector<IndexRange> parts;
-    for (const ModelPart& part : model.parts) {
-        parts.push_back({part.firstIndex, part.indexCount});
-    }
-    if (parts.empty()) {
-        parts.push_back({0, static_cast<std::uint32_t>(model.indices.size())});
-    }
-    const float* positions = model.vertices.front().position.data();
-    const float* normals = model.vertices.front().normal.data();
-    constexpr std::array kNormalWeights{0.5F, 0.5F, 0.5F};
-    // Permissive lets hard edges and texture seams go; without it most models
-    // barely shrink.
-    constexpr unsigned int kOptions =
-        meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute |
-        meshopt_SimplifyPermissive;
-    const std::size_t vertexCount = model.vertices.size();
-    const float size =
-        meshopt_simplifyScale(positions, vertexCount, sizeof(ModelVertex));
-
-    std::size_t previousCount = model.indices.size();
-    float previousError = 0.0F;
-    for (const float ratio : kLodRatios) {
-        ModelLod lod{.error = previousError};
-        std::vector<std::uint32_t> levelIndices;
-        for (const IndexRange& part : parts) {
-            std::vector<std::uint32_t> simplified(part.indexCount);
-            // The target must be whole triangles.
-            const std::size_t target =
-                static_cast<std::size_t>(
-                    static_cast<float>(part.indexCount / 3) * ratio) * 3;
-            float error = 0.0F;
-            simplified.resize(meshopt_simplifyWithAttributes(
-                simplified.data(), model.indices.data() + part.firstIndex,
-                part.indexCount, positions, vertexCount, sizeof(ModelVertex),
-                normals, sizeof(ModelVertex), kNormalWeights.data(),
-                kNormalWeights.size(), nullptr, target, size, kOptions,
-                &error));
-            lod.error = std::max(lod.error, error);
-            lod.parts.push_back(
-                {static_cast<std::uint32_t>(model.indices.size() +
-                                            levelIndices.size()),
-                 static_cast<std::uint32_t>(simplified.size())});
-            levelIndices.append_range(simplified);
-        }
-        if (levelIndices.empty() || lod.error > kLargestLodError * size ||
-            static_cast<float>(levelIndices.size()) >
-                static_cast<float>(previousCount) *
-                    (1.0F - kSmallestLodSaving)) {
-            break;
-        }
-        previousCount = levelIndices.size();
-        previousError = lod.error;
-        model.indices.append_range(levelIndices);
-        model.lods.push_back(std::move(lod));
-    }
-}
-```
+Stop at the first level that strays more than 20% of the model's size or saves
+less than 20% of the triangles of the level before it.
 
 Traps:
 
@@ -312,6 +256,8 @@ Traps:
   whole parts of the mannequin.
 - Without `meshopt_SimplifyPermissive` the mannequin stops at about 2,000
   triangles, and models with hard edges do not shrink at all.
+- The weight of the normals decides how soon simpler levels are used. At 0.1 the
+  switch between two levels shows as a line in a crowd; 0.35 does not.
 - Very simple models, such as the cube, get no levels. That is correct.
 
 ### 2.3 Use them in `Mesh`
@@ -348,16 +294,17 @@ Files: `include/Mesh.hpp`, `src/Mesh.cpp`.
   slider for `lodPixelError` and the triangle count to the debug window.
 - New `tests/MeshLodTests.cpp`: every level of the mannequin has fewer triangles
   and no smaller error than the one before, no empty parts, and ranges inside
-  the index buffer; the cube gets no levels.
+  the index buffer; every level covers about as much as the original seen from
+  the front; the cube gets no levels.
 - `tests/OpenGLRenderTests.cpp`: a near mesh draws all triangles, a far one
   fewer, and with `lodPixelError = 0` both draw all; two objects at different
   levels are not merged into one draw.
 
-### Done when
+### Step 2 is done when
 
 - Tests pass, and screenshots of the demo with `lodPixelError` 0 and 1 show no
-  visible difference. Look closely at gaps between body parts, which are
-  simplified separately, and at shadows on simplified meshes.
+  visible difference. Look closely at gaps between body parts and at shadows on
+  simplified meshes.
 
 ---
 
@@ -365,7 +312,7 @@ Files: `include/Mesh.hpp`, `src/Mesh.cpp`.
 
 Needs: step 2.
 
-### Design
+### Step 3 design
 
 - **Baking** means sampling each clip 30 times a second at load and storing the
   joint matrices in one GPU buffer that all characters share. The mannequin's
@@ -417,7 +364,7 @@ std::size_t clip; float seconds; };` and `SubmitOpaqueMesh` overloads taking
   it instead of a `SkinRef`. The command's bounds are the clip's.
 - In `MeshInstanceRenderer`, commands with the same `BakedClips` may share a
   draw. Fill and bind the pose buffer in the same order as the matrices.
-- Animation LOD: from level 2 on, set `blend` to 0. Nothing else is needed.
+- Animation LOD: from level 4 on, set `blend` to 0. Nothing else is needed.
 
 ### 3.4 Tests
 
@@ -428,7 +375,7 @@ std::size_t clip; float seconds; };` and `SubmitOpaqueMesh` overloads taking
 - `DISABLED_BenchmarkSkinnedMeshes`: 1,000 and 10,000 mannequins in all four
   clips with different times.
 
-### Done when
+### Step 3 is done when
 
 - Tests pass, and 1,000 mannequins in one material use one draw call per level
   and pass.
@@ -440,7 +387,7 @@ std::size_t clip; float seconds; };` and `SubmitOpaqueMesh` overloads taking
 Needs: step 3. Steps 1 to 3 still handle every object on the CPU, which is fine
 for thousands but not for 100,000.
 
-### Design
+### Step 4 design
 
 - The game puts many copies of one mesh into an `InstanceGroup`. The CPU then
   submits **one** item, and a compute shader decides for every copy whether it
@@ -524,7 +471,7 @@ GL_SHADER_STORAGE_BARRIER_BIT)`.
   material, seen from the ground and from above, with shadows. Time the GPU
   with `GL_TIMESTAMP` queries.
 
-### Done when
+### Step 4 is done when
 
 - Tests pass, also with Mesa's software renderer in CI.
 - 100,000 mannequins with shadows run at 60 FPS or better. If not, report the
@@ -567,7 +514,7 @@ above took 1.4 ms of GPU time with `GL_POINTS`.
 - Nothing is drawn both as a mesh and as a dot.
 - Extend the benchmark with 10,000,000 instances seen from above.
 
-### Done when
+### Step 5 is done when
 
 - Tests pass, and a slow zoom from above down to the ground shows no line where
   dots begin and no flicker while the camera stands still.
