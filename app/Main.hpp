@@ -199,6 +199,7 @@ private:
     std::unique_ptr<ImGuiOverlay> overlay_;
     float timeScale_ = 1.0F;
     float skySunDegrees_ = 20.0F;
+    float lodPixelError_ = 1.0F;
     bool hasInitialCameraPose_ = false;
     glm::vec3 initialCameraPos_;
     float initialCameraYaw_ = 0.0F;

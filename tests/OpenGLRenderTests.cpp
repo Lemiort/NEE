@@ -41,6 +41,7 @@
 #include "Mesh.hpp"
 #include "MeshBatch.hpp"
 #include "MeshInstanceRenderer.hpp"
+#include "MeshLod.hpp"
 #include "ModelLoader.hpp"
 #include "ParticleSystem.hpp"
 #include "Pbr.hpp"
@@ -3562,6 +3563,80 @@ TEST_F(OpenGLRender, DepthCommandsFollowTheSubmittedParts) {
     EXPECT_EQ(queue.GetDepthMeshes().size(), 1U);
     EXPECT_EQ(queue.GetDepthMeshes()[0].part, 1U);
     EXPECT_EQ(queue.GetDepthMeshes()[0].material, nullptr);
+}
+
+// The mannequin with its levels built; it simplifies well at every ratio.
+ModelData LodTestModel() {
+    ModelData data = LoadModelData(Asset("models/Mannequin.glb").string());
+    BuildLods(data);
+    return data;
+}
+
+// Puts the mesh's centre on the view axis, its nearest corner `gap` metres
+// from the camera at the origin.
+Transform FacingCamera(const Bounds& bounds, float gap) {
+    const glm::vec3 center = (bounds.min + bounds.max) * 0.5F;
+    const float halfDepth = (bounds.max.z - bounds.min.z) * 0.5F;
+    return {.position = {-center.x, -center.y, -gap - halfDepth - center.z}};
+}
+
+TEST_F(OpenGLRender, AFarMeshDrawsFewerTrianglesThanANearOne) {
+    ModelData data = LodTestModel();
+    ASSERT_FALSE(data.lods.empty());
+    Pipelines pipelines = MakePipelines();
+    const auto material = std::make_shared<Material>(
+        gsl_lite::not_null{pipelines.meshShader});
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(data));
+    const std::size_t full = mesh.GetNumFaces();
+    ASSERT_LT(mesh.GetNumFaces(1), full);
+    const Bounds bounds = mesh.GetBounds();
+    const Transform nearTransform = FacingCamera(bounds, 0.5F);
+    const Transform farTransform = FacingCamera(bounds, 10.0F);
+
+    const auto trianglesDrawn = [&](const Transform& transform,
+                                    float lodPixelError) {
+        RenderQueue queue;
+        queue.SubmitOpaqueMesh(mesh, transform, material);
+        const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+        glClear(GL_COLOR_BUFFER_BIT);
+        pipelines.deferred->Render({.camera = camera,
+                                    .queue = queue,
+                                    .lodPixelError = lodPixelError},
+                                   *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return pipelines.deferred->GetStatistics().trianglesDrawn;
+    };
+
+    EXPECT_EQ(trianglesDrawn(nearTransform, 1.0F), full);
+    EXPECT_LT(trianglesDrawn(farTransform, 1.0F), full);
+    // Switched off, both draw the full mesh.
+    EXPECT_EQ(trianglesDrawn(nearTransform, 0.0F), full);
+    EXPECT_EQ(trianglesDrawn(farTransform, 0.0F), full);
+}
+
+TEST_F(OpenGLRender, MeshesAtDifferentLevelsAreNotMerged) {
+    ModelData data = LodTestModel();
+    ASSERT_FALSE(data.lods.empty());
+    Pipelines pipelines = MakePipelines();
+    const auto material = std::make_shared<Material>(
+        gsl_lite::not_null{pipelines.meshShader});
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(data));
+    const Bounds bounds = mesh.GetBounds();
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(mesh, FacingCamera(bounds, 0.5F), material);
+    queue.SubmitOpaqueMesh(mesh, FacingCamera(bounds, 10.0F), material);
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+    glClear(GL_COLOR_BUFFER_BIT);
+    pipelines.deferred->Render({.camera = camera, .queue = queue},
+                               *pipelines.forward);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    // The near one keeps the full mesh, the far one a simpler level, so the
+    // two do not share a draw.
+    EXPECT_EQ(pipelines.deferred->GetStatistics().drawCalls, 2U);
 }
 
 // A small low-poly sphere around the origin, for the benchmark.

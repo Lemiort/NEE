@@ -33,6 +33,7 @@
 #include "AsyncAssetLoader.hpp"
 #include "Camera.hpp"
 #include "Light.hpp"
+#include "MeshLod.hpp"
 #include "Screenshot.hpp"
 #include "Shader.hpp"
 #include "Texture.hpp"
@@ -538,7 +539,8 @@ void Application::RenderScene() {
     scene.SetAnimatedYaw(SampleAnimatedYaw());
     scene.Submit(renderQueue);
     SubmitMannequin();
-    const SceneView sceneView = scene.CreateView(pGameCamera, renderQueue);
+    SceneView sceneView = scene.CreateView(pGameCamera, renderQueue);
+    sceneView.lodPixelError = lodPixelError_;
     switch (renderMode) {
         case RenderMode::ForwardRendering:
             forwardPipeline->Render(sceneView, *gBuffer1, *postProcess);
@@ -748,7 +750,12 @@ void Application::EnqueueBootAssets(AsyncAssetLoader& loader) {
     for (const char* model : kRequiredModels) {
         const std::string path{model};
         loader.Enqueue(
-            path, [path] { return LoadModelData(path); },
+            path,
+            [path] {
+                ModelData data = LoadModelData(path);
+                BuildLods(data);
+                return data;
+            },
             [this, path](std::expected<ModelData, std::exception_ptr> result) {
                 if (result) {
                     bootAssets_.models.emplace(path, std::move(*result));
@@ -801,6 +808,7 @@ void Application::EnqueueBootAssets(AsyncAssetLoader& loader) {
             SkinnedModelData model = LoadSkinnedModelData(kMannequinModel);
             model.animations.clips = LoadAnimationClipData(
                 kMannequinClips, model.animations.skeleton);
+            BuildLods(model.mesh);
             return model;
         },
         [this,
@@ -1404,6 +1412,8 @@ void Application::DrawRenderStatistics() {
                 statistics.batchesDrawn, statistics.batchInstancesDrawn,
                 statistics.batchesCulled);
     ImGui::Text("Draw calls: %zu", statistics.drawCalls);
+    ImGui::Text("Triangles: %zu", statistics.trianglesDrawn);
+    ImGui::SliderFloat("LOD pixel error", &lodPixelError_, 0.0F, 4.0F, "%.1f");
 }
 
 void Application::DrawToneMappingControls() {
