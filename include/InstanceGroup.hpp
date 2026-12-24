@@ -9,12 +9,15 @@
 #include <functional>
 #include <glm/ext/vector_float3.hpp>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
 class BakedClips;
 class Material;
 class Mesh;
+
+using BakedClipsRef = std::optional<std::reference_wrapper<const BakedClips>>;
 
 // One copy of the group's mesh, as the shaders read it: eight 32-bit words,
 // the quaternion's four int16 components two to a word, little-endian.
@@ -47,16 +50,12 @@ inline constexpr std::size_t kMaxGroupClips = 16;
 class InstanceGroup {
 public:
     // One material per part, in the order of Mesh::GetParts; every part must
-    // have one. Throws std::invalid_argument unless the materials fit and
-    // the mesh's levels stay within the group's limits.
-    InstanceGroup(const Mesh& mesh,
-                  std::span<const std::shared_ptr<const Material>> materials);
-    // The same, with `clips` posing the instances: each plays the clip its
-    // instance names. Throws std::invalid_argument also when the clips go
-    // past the group's limits.
+    // have one. With `clips`, each instance plays the clip it names. Throws
+    // std::invalid_argument unless the materials fit and the mesh's levels
+    // and the clips stay within the group's limits.
     InstanceGroup(const Mesh& mesh,
                   std::span<const std::shared_ptr<const Material>> materials,
-                  std::reference_wrapper<const BakedClips> clips);
+                  BakedClipsRef clips = std::nullopt);
     ~InstanceGroup();
     InstanceGroup(const InstanceGroup&) = delete;
     InstanceGroup& operator=(const InstanceGroup&) = delete;
@@ -74,7 +73,7 @@ public:
     }
     // The material of `part`. Throws std::out_of_range past the last part.
     [[nodiscard]] const Material& GetPartMaterial(std::size_t part) const;
-    [[nodiscard]] const BakedClips* GetClips() const noexcept { return clips_; }
+    [[nodiscard]] BakedClipsRef GetClips() const noexcept { return clips_; }
     [[nodiscard]] std::size_t GetInstanceCount() const noexcept {
         return instanceCount_;
     }
@@ -120,15 +119,13 @@ public:
     }
 
 private:
-    void Init(std::span<const std::shared_ptr<const Material>> materials,
-              const BakedClips* clips);
     // (Re)fills the indirect commands with everything but the counts, which
     // the GPU copies in after each culling.
     void FillIndirectCommands() const;
 
     std::reference_wrapper<const Mesh> mesh_;
     std::vector<std::shared_ptr<const Material>> materials_;
-    const BakedClips* clips_{};
+    BakedClipsRef clips_;
     std::size_t partCount_{};
     std::size_t levelCount_{};
     std::size_t instanceCount_{};

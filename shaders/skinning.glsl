@@ -37,6 +37,7 @@ mat4 SkinMatrix() {
         const GroupInstance instance = CurrentGroupInstance();
         const uint clip = instance.clip;
         uint frame = 0u;
+        pose.blend = 0.0;
         if (groupClipDuration[clip] > 0.0) {
             const float frames = float(groupClipFrameCount[clip]);
             float across = (instance.startSeconds + groupSeconds) * frames /
@@ -49,10 +50,10 @@ mat4 SkinMatrix() {
         pose.secondJoint = groupClipFirstJoint[clip] +
                            ((frame + 1u) % groupClipFrameCount[clip]) *
                                groupJointCount;
-        // From level 2 on the mesh is small enough that the frames need
+        // From level 4 on the mesh is small enough that the frames need
         // not blend, as BakedPoseOf does for meshes: in the group's
         // multi-draw, gl_DrawID is the level drawn.
-        if (gl_DrawID >= 2) pose.blend = 0.0;
+        if (gl_DrawID >= 4) pose.blend = 0.0;
     } else {
         pose = instancePoses[gl_BaseInstance + gl_InstanceID];
     }

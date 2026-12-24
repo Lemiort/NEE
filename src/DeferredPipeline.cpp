@@ -387,8 +387,11 @@ void DeferredPipeline::GeometryPass(const SceneView& scene) {
         statistics_ += MeshInstanceRenderer::RenderBatches(
             drawBatches, bindings, frustum, lod, &shader);
         statistics_ += instanceRenderer_.RenderGroups(
-            instances, bindings, frustum, lod, &shader, materialShader, false,
-            DotMode::Dots, &viewProjection);
+            instances, bindings, frustum, lod, &shader,
+            [materialShader](const Material& material) {
+                return GeometryPassShaderOf(&material) == materialShader;
+            },
+            DrawDots{viewProjection});
     }
     glDisable(GL_FRAMEBUFFER_SRGB);
     glDepthMask(GL_FALSE);

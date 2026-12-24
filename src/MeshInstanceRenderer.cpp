@@ -58,31 +58,25 @@ const void* PoseSource(const MeshRenderCommand& command) {
 }
 
 // The pose of one baked command: the two frames its time falls between and
-// how far in. From level 2 on the mesh is small enough that the frames need
+// how far in. From level 4 on the mesh is small enough that the frames need
 // not blend.
 InstancePose BakedPoseOf(const MeshRenderCommand& command, std::size_t lod) {
     const BakedClips& clips = command.baked->clips.get();
     InstancePose pose =
         clips.SamplePose(command.baked->clip, command.baked->seconds);
-    if (lod >= 2) pose.blend = 0.0F;
+    if (lod >= 4) pose.blend = 0.0F;
     return pose;
 }
 
-// Whether the group's `part` draws in this pass: every part when the pass
-// has no geometry-pass-shader rule, else the parts whose material's
-// geometry-pass shader is `partShader` (null, the pass's own).
-bool DrawsPart(const InstanceGroup& group, std::size_t part, Shader* partShader,
-               bool everyPart) {
-    return everyPart ||
-           group.GetPartMaterial(part).GetGeometryPassShader().get() ==
-               partShader;
+bool DrawsPart(const InstanceGroup& group, std::size_t part,
+               const PartFilter& drawsPart) {
+    return !drawsPart || drawsPart(group.GetPartMaterial(part));
 }
 
 // Sets the group's clip data and the frame's time on `shader`, for the
 // group pose path in shaders/skinning.glsl.
-void SetGroupPoseUniforms(const Shader& shader, const InstanceGroup& group,
+void SetGroupPoseUniforms(const Shader& shader, const BakedClips& clips,
                           float seconds) {
-    const BakedClips& clips = *group.GetClips();
     const std::size_t clipCount = clips.GetClipCount();
     const std::size_t jointCount = clips.GetJointCount();
     std::vector<GLuint> firstJoint(clipCount);
@@ -124,35 +118,35 @@ RenderStatistics MeshInstanceRenderer::Render(
             continue;
         }
         visible_.push_back(
-            {&command, PickLod(command.mesh.get(), command.worldBounds,
-                               LargestScale(command.transform), lodSettings)});
+            {command, PickLod(command.mesh.get(), command.worldBounds,
+                              LargestScale(command.transform), lodSettings)});
     }
     counts.meshesDrawn = visible_.size();
     std::ranges::stable_sort(visible_, [](const auto& a, const auto& b) {
-        const auto* meshA = &a.command->mesh.get();
-        const auto* meshB = &b.command->mesh.get();
+        const auto* meshA = &a.command.get().mesh.get();
+        const auto* meshB = &b.command.get().mesh.get();
         if (meshA != meshB) return std::less<const Mesh*>{}(meshA, meshB);
-        const auto* materialA = a.command->material.get();
-        const auto* materialB = b.command->material.get();
+        const auto* materialA = a.command.get().material.get();
+        const auto* materialB = b.command.get().material.get();
         if (materialA != materialB)
             return std::less<const Material*>{}(materialA, materialB);
-        if (a.command->part != b.command->part)
-            return a.command->part < b.command->part;
+        if (a.command.get().part != b.command.get().part)
+            return a.command.get().part < b.command.get().part;
         return a.lod < b.lod;
     });
     for (std::size_t begin = 0; begin < visible_.size();) {
         std::size_t end = begin + 1;
         const VisibleCommand& first = visible_[begin];
-        const MeshRenderCommand& command = *first.command;
+        const MeshRenderCommand& command = first.command;
         const void* poseSource = PoseSource(command);
         // A skin palette holds one character's matrices, so palette commands
         // draw one by one; commands with the same baked clips share a draw,
         // whatever clips and times they play.
         while (!command.skin && end < visible_.size() &&
-               PoseSource(*visible_[end].command) == poseSource &&
-               &visible_[end].command->mesh.get() == &command.mesh.get() &&
-               visible_[end].command->material == command.material &&
-               visible_[end].command->part == command.part &&
+               PoseSource(visible_[end].command) == poseSource &&
+               &visible_[end].command.get().mesh.get() == &command.mesh.get() &&
+               visible_[end].command.get().material == command.material &&
+               visible_[end].command.get().part == command.part &&
                visible_[end].lod == first.lod)
             ++end;
         // A command without a material, as the depth list's have, draws with
@@ -167,7 +161,7 @@ RenderStatistics MeshInstanceRenderer::Render(
         if (end - begin == 1 || bindings.instanceWorld < 0 ||
             bindings.instanceRotation < 0 || bindings.instanced < 0) {
             for (std::size_t index = begin; index < end; ++index) {
-                const MeshRenderCommand& single = *visible_[index].command;
+                const MeshRenderCommand& single = visible_[index].command;
                 const bool baked = single.baked.has_value();
                 if (baked) {
                     poses_.clear();
@@ -187,7 +181,7 @@ RenderStatistics MeshInstanceRenderer::Render(
             const BakedClips* clips =
                 command.baked ? &command.baked->clips.get() : nullptr;
             for (std::size_t index = begin; index < end; ++index) {
-                const MeshRenderCommand& instance = *visible_[index].command;
+                const MeshRenderCommand& instance = visible_[index].command;
                 instances_.push_back({instance.world, instance.normal});
                 // The poses follow the matrices, in the same order.
                 if (clips != nullptr)
@@ -268,8 +262,8 @@ RenderStatistics MeshInstanceRenderer::RenderBatches(
 RenderStatistics MeshInstanceRenderer::RenderGroups(
     std::span<const InstanceGroupCommand> groups,
     const MeshShaderBindings& bindings, const Frustum& frustum,
-    const LodSettings& lodSettings, Shader* passShader, Shader* partShader,
-    bool everyPart, DotMode dotMode, const glm::mat4* viewProjection) {
+    const LodSettings& lodSettings, Shader* passShader,
+    const PartFilter& drawsPart, const SmallInstances& small) {
     RenderStatistics counts;
     if (groups.empty()) return counts;
     if (cullShader_ == nullptr) {
@@ -278,7 +272,7 @@ RenderStatistics MeshInstanceRenderer::RenderGroups(
                                ShaderType::Compute);
         cullShader_->Link();
     }
-    if (dotMode == DotMode::Dots && dotsShader_ == nullptr) {
+    if (std::holds_alternative<DrawDots>(small) && dotsShader_ == nullptr) {
         dotsShader_ = std::make_unique<Shader>();
         dotsShader_->AddShader(ReadShaderSource("shaders/DSDots.vsh"),
                                ShaderType::Vertex);
@@ -291,14 +285,14 @@ RenderStatistics MeshInstanceRenderer::RenderGroups(
         const InstanceGroup& group = command.group.get();
         bool anyPart = false;
         for (std::size_t part = 0; part < group.GetPartCount(); ++part) {
-            anyPart |= DrawsPart(group, part, partShader, everyPart);
+            anyPart |= DrawsPart(group, part, drawsPart);
         }
         // Culling a group no part of this pass draws would be wasted work.
         if (!anyPart) continue;
         CullGroup(group, frustum, lodSettings,
-                  dotMode != DotMode::SimplestMesh);
-        DrawGroup(group, command.seconds, bindings, passShader, partShader,
-                  everyPart, lodSettings, dotMode, viewProjection, counts);
+                  !std::holds_alternative<DrawSimplestMesh>(small));
+        DrawGroup(group, command.seconds, bindings, passShader, drawsPart,
+                  lodSettings, small, counts);
     }
     return counts;
 }
@@ -352,23 +346,25 @@ void MeshInstanceRenderer::CullGroup(const InstanceGroup& group,
     glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void MeshInstanceRenderer::DrawGroup(
-    const InstanceGroup& group, float seconds,
-    const MeshShaderBindings& bindings, Shader* passShader, Shader* partShader,
-    bool everyPart, const LodSettings& lodSettings, DotMode dotMode,
-    const glm::mat4* viewProjection, RenderStatistics& counts) const {
+void MeshInstanceRenderer::DrawGroup(const InstanceGroup& group, float seconds,
+                                     const MeshShaderBindings& bindings,
+                                     Shader* passShader,
+                                     const PartFilter& drawsPart,
+                                     const LodSettings& lodSettings,
+                                     const SmallInstances& small,
+                                     RenderStatistics& counts) const {
     group.Bind();
     const Mesh& mesh = group.GetMesh();
-    const BakedClips* clips = group.GetClips();
+    const BakedClipsRef clips = group.GetClips();
     // The group's joint matrices; the grouped pose path in
     // shaders/skinning.glsl reads the instances, not the pose buffer.
-    if (clips != nullptr) clips->Bind();
+    if (clips) clips->get().Bind();
     const std::size_t partCount = group.GetPartCount();
     // One command per level for the part; the glDrawElementsIndirect
     // command is five words, and the commands run `partCount` apart.
     constexpr std::size_t commandWords = 5 * sizeof(std::uint32_t);
     for (std::size_t part = 0; part < partCount; ++part) {
-        if (!DrawsPart(group, part, partShader, everyPart)) continue;
+        if (!DrawsPart(group, part, drawsPart)) continue;
         const Material& material = group.GetPartMaterial(part);
         // A pass shader overrides the material's shader while the material
         // keeps its textures, as Render does.
@@ -377,24 +373,24 @@ void MeshInstanceRenderer::DrawGroup(
         } else {
             material.Use(1.0F);
         }
-        if (clips != nullptr) {
+        if (clips) {
             SetGroupPoseUniforms(
                 passShader != nullptr ? *passShader : *material.GetShader(),
-                group, seconds);
+                *clips, seconds);
         }
         const IndirectDraw draw{
             .offset = static_cast<GLintptr>(part * commandWords),
             .drawCount = static_cast<GLsizei>(group.GetLevelCount()),
             .stride = static_cast<GLintptr>(partCount * commandWords)};
         mesh.DrawGeometry(glm::mat4(1.0F), glm::mat4(1.0F), bindings, 0, 1,
-                          std::nullopt, std::nullopt, 0, clips != nullptr,
-                          &draw);
+                          std::nullopt, std::nullopt, 0, clips.has_value(),
+                          draw);
         ++counts.drawCalls;
     }
     // Dots: the instances too small for a mesh draw as one point each at
     // the centre the culling put them, lit like everything else by the
     // geometry pass's five outputs.
-    if (dotMode == DotMode::Dots && viewProjection != nullptr) {
+    if (const auto* dots = std::get_if<DrawDots>(&small)) {
         group.Bind();
         dotsVertexArray_->Bind();
         dotsShader_->Use();
@@ -402,7 +398,7 @@ void MeshInstanceRenderer::DrawGroup(
             return dotsShader_->GetUniformLocation(name);
         };
         glUniformMatrix4fv(location("gVC"), 1, GL_FALSE,
-                           glm::value_ptr(*viewProjection));
+                           glm::value_ptr(dots->viewProjection));
         const glm::vec3& center = group.GetSphereCenter();
         glUniform3f(location("sphereCenter"), center.x, center.y, center.z);
         glUniform1f(location("sphereRadius"), group.GetSphereRadius());

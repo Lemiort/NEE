@@ -3,6 +3,7 @@
 
 #include <memory>
 #include <span>
+#include <variant>
 #include <vector>
 
 #include "BakedClips.hpp"
@@ -44,13 +45,18 @@ struct LodSettings {
     float pixelsPerUnit{};
 };
 
-// What a view does with the instances too small to draw as a mesh — those
-// whose bounding sphere covers less than four pixels. The deferred geometry
-// pass draws them as dots (Dots); the shadow pass culls them to the same
-// list but never draws it, so dots cast no shadows (NoShadows); the forward
-// pipeline has no dots and draws them as the simplest mesh instead
-// (SimplestMesh).
-enum class DotMode { Dots, NoShadows, SimplestMesh };
+// What a view does with the instances too small to draw as a mesh, those less
+// than four pixels high: draws the simplest mesh anyway, leaves them out, or
+// draws each as a dot.
+struct DrawSimplestMesh {};
+struct DrawNothing {};
+struct DrawDots {
+    glm::mat4 viewProjection;
+};
+using SmallInstances = std::variant<DrawSimplestMesh, DrawNothing, DrawDots>;
+
+// Picks the parts a pass draws by their material; an empty one picks all.
+using PartFilter = std::function<bool(const Material&)>;
 
 // Owns streaming GPU storage; scene commands and meshes remain borrowed for a
 // frame.
@@ -76,24 +82,16 @@ public:
         const MeshShaderBindings& bindings, const Frustum& frustum,
         const LodSettings& lodSettings, Shader* passShader = nullptr);
     // Draws the instance groups for one view: culls each group that has a
-    // part to draw here, then draws those parts with `passShader` in use,
-    // each retaining its material and textures. A part draws when
-    // `everyPart`, or when its material's geometry-pass shader is
-    // `partShader` — null, the pass's own shader, included — the rule the
-    // deferred geometry pass applies to meshes and batches. The counts
-    // stay on the GPU: only the draw calls are reported. `dotMode` says
-    // what the view does with the instances too small for a mesh; `Dots`
-    // draws them with the view-projection `viewProjection`, which the
-    // other modes ignore.
+    // part to draw here, then draws those parts. A pass shader overrides
+    // shader selection while each part retains its material and textures.
+    // The counts stay on the GPU: only the draw calls are reported.
     RenderStatistics RenderGroups(std::span<const InstanceGroupCommand> groups,
                                   const MeshShaderBindings& bindings,
                                   const Frustum& frustum,
                                   const LodSettings& lodSettings,
-                                  Shader* passShader,
-                                  Shader* partShader = nullptr,
-                                  bool everyPart = false,
-                                  DotMode dotMode = DotMode::SimplestMesh,
-                                  const glm::mat4* viewProjection = nullptr);
+                                  Shader* passShader = nullptr,
+                                  const PartFilter& drawsPart = {},
+                                  const SmallInstances& small = {});
 
 private:
     struct InstanceData {
@@ -102,7 +100,7 @@ private:
     };
     // A visible command and the level it draws at.
     struct VisibleCommand {
-        const MeshRenderCommand* command;
+        std::reference_wrapper<const MeshRenderCommand> command;
         std::size_t lod;
     };
     // Uploads poses_ and binds it, with the clips' joint matrices, for the
@@ -114,14 +112,11 @@ private:
     void CullGroup(const InstanceGroup& group, const Frustum& frustum,
                    const LodSettings& lodSettings, bool dots) const;
     // Draws the group's parts this pass draws, adding their draw calls to
-    // `counts`; `Dots` also draws the instances too small for a mesh, with
-    // `viewProjection`.
+    // `counts`, and the dots when `small` asks for them.
     void DrawGroup(const InstanceGroup& group, float seconds,
                    const MeshShaderBindings& bindings, Shader* passShader,
-                   Shader* partShader, bool everyPart,
-                   const LodSettings& lodSettings, DotMode dotMode,
-                   const glm::mat4* viewProjection,
-                   RenderStatistics& counts) const;
+                   const PartFilter& drawsPart, const LodSettings& lodSettings,
+                   const SmallInstances& small, RenderStatistics& counts) const;
     GLuint buffer_{};
     // Holds the poses of the instances, in the same order.
     GLuint poseBuffer_{};

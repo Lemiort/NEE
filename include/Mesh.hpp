@@ -123,12 +123,12 @@ public:
     // poses the caller has bound. With `indirect`, the geometry the
     // commands describe draws instead, grouped: the shader reads the
     // instance's matrices and pose from the group's buffers.
-    void DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
-                      const MeshShaderBindings& bindings, GLuint instanceBuffer,
-                      GLsizei instanceCount, SkinRef skin,
-                      std::optional<std::size_t> part, std::size_t lod = 0,
-                      bool baked = false,
-                      const IndirectDraw* indirect = nullptr) const;
+    void DrawGeometry(
+        const glm::mat4& world, const glm::mat4& normal,
+        const MeshShaderBindings& bindings, GLuint instanceBuffer,
+        GLsizei instanceCount, SkinRef skin, std::optional<std::size_t> part,
+        std::size_t lod = 0, bool baked = false,
+        std::optional<IndirectDraw> indirect = std::nullopt) const;
     // The last level whose error is not larger than `allowedError`, in the
     // model's units; level 0 is the original.
     [[nodiscard]] std::size_t SelectLod(float allowedError) const;
@@ -152,8 +152,8 @@ private:
     // For each joint, the box around the vertices it moves, before posing.
     std::vector<Bounds> jointBounds_;
     std::vector<ModelPart> parts_;
-    // Simpler levels over the same vertices, as BuildLods appended them to
-    // the indices; level 0, the original, is not among them.
+    // Simpler levels, as BuildLods appended them to the indices; level 0,
+    // the original, is not among them.
     std::vector<ModelLod> lods_;
     // The triangles of level 0, the whole mesh's original detail.
     int faceCount_{};
