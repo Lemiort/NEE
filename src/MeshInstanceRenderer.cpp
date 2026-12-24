@@ -67,21 +67,15 @@ InstancePose BakedPoseOf(const MeshRenderCommand& command, std::size_t lod) {
     return pose;
 }
 
-// Whether the group's `part` draws in this pass: every part when the pass
-// has no geometry-pass-shader rule, else the parts whose material's
-// geometry-pass shader is `partShader` (null, the pass's own).
-bool DrawsPart(const InstanceGroup& group, std::size_t part, Shader* partShader,
-               bool everyPart) {
-    return everyPart ||
-           group.GetPartMaterial(part).GetGeometryPassShader().get() ==
-               partShader;
+bool DrawsPart(const InstanceGroup& group, std::size_t part,
+               const PartFilter& drawsPart) {
+    return !drawsPart || drawsPart(group.GetPartMaterial(part));
 }
 
 // Sets the group's clip data and the frame's time on `shader`, for the
 // group pose path in shaders/skinning.glsl.
-void SetGroupPoseUniforms(const Shader& shader, const InstanceGroup& group,
+void SetGroupPoseUniforms(const Shader& shader, const BakedClips& clips,
                           float seconds) {
-    const BakedClips& clips = *group.GetClips();
     const std::size_t clipCount = clips.GetClipCount();
     const std::size_t jointCount = clips.GetJointCount();
     std::vector<GLuint> firstJoint(clipCount);
@@ -267,8 +261,8 @@ RenderStatistics MeshInstanceRenderer::RenderBatches(
 RenderStatistics MeshInstanceRenderer::RenderGroups(
     std::span<const InstanceGroupCommand> groups,
     const MeshShaderBindings& bindings, const Frustum& frustum,
-    const LodSettings& lodSettings, Shader* passShader, Shader* partShader,
-    bool everyPart) {
+    const LodSettings& lodSettings, Shader* passShader,
+    const PartFilter& drawsPart) {
     RenderStatistics counts;
     if (groups.empty()) return counts;
     if (cullShader_ == nullptr) {
@@ -281,13 +275,13 @@ RenderStatistics MeshInstanceRenderer::RenderGroups(
         const InstanceGroup& group = command.group.get();
         bool anyPart = false;
         for (std::size_t part = 0; part < group.GetPartCount(); ++part) {
-            anyPart |= DrawsPart(group, part, partShader, everyPart);
+            anyPart |= DrawsPart(group, part, drawsPart);
         }
         // Culling a group no part of this pass draws would be wasted work.
         if (!anyPart) continue;
         CullGroup(group, frustum, lodSettings);
-        DrawGroup(group, command.seconds, bindings, passShader, partShader,
-                  everyPart, counts);
+        DrawGroup(group, command.seconds, bindings, passShader, drawsPart,
+                  counts);
     }
     return counts;
 }
@@ -336,21 +330,21 @@ void MeshInstanceRenderer::CullGroup(const InstanceGroup& group,
 
 void MeshInstanceRenderer::DrawGroup(const InstanceGroup& group, float seconds,
                                      const MeshShaderBindings& bindings,
-                                     Shader* passShader, Shader* partShader,
-                                     bool everyPart,
+                                     Shader* passShader,
+                                     const PartFilter& drawsPart,
                                      RenderStatistics& counts) const {
     group.Bind();
     const Mesh& mesh = group.GetMesh();
-    const BakedClips* clips = group.GetClips();
+    const BakedClipsRef clips = group.GetClips();
     // The group's joint matrices; the grouped pose path in
     // shaders/skinning.glsl reads the instances, not the pose buffer.
-    if (clips != nullptr) clips->Bind();
+    if (clips) clips->get().Bind();
     const std::size_t partCount = group.GetPartCount();
     // One command per level for the part; the glDrawElementsIndirect
     // command is five words, and the commands run `partCount` apart.
     constexpr std::size_t commandWords = 5 * sizeof(std::uint32_t);
     for (std::size_t part = 0; part < partCount; ++part) {
-        if (!DrawsPart(group, part, partShader, everyPart)) continue;
+        if (!DrawsPart(group, part, drawsPart)) continue;
         const Material& material = group.GetPartMaterial(part);
         // A pass shader overrides the material's shader while the material
         // keeps its textures, as Render does.
@@ -359,18 +353,18 @@ void MeshInstanceRenderer::DrawGroup(const InstanceGroup& group, float seconds,
         } else {
             material.Use(1.0F);
         }
-        if (clips != nullptr) {
+        if (clips) {
             SetGroupPoseUniforms(
                 passShader != nullptr ? *passShader : *material.GetShader(),
-                group, seconds);
+                *clips, seconds);
         }
         const IndirectDraw draw{
             .offset = static_cast<GLintptr>(part * commandWords),
             .drawCount = static_cast<GLsizei>(group.GetLevelCount()),
             .stride = static_cast<GLintptr>(partCount * commandWords)};
         mesh.DrawGeometry(glm::mat4(1.0F), glm::mat4(1.0F), bindings, 0, 1,
-                          std::nullopt, std::nullopt, 0, clips != nullptr,
-                          &draw);
+                          std::nullopt, std::nullopt, 0, clips.has_value(),
+                          draw);
         ++counts.drawCalls;
     }
 }

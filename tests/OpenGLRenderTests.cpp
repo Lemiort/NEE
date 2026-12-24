@@ -4393,8 +4393,6 @@ TEST_F(OpenGLRender, DISABLED_BenchmarkInstanceGroups) {
     constexpr int kHeight = 1080;
     glViewport(0, 0, kWidth, kHeight);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    const Transform groundTransform{.position = {0.0F, -0.5F, -25.0F},
-                                    .scale = {60.0F, 0.5F, 60.0F}};
     DirectionalLight sun(0.4F, -1.0F, -0.3F, 1.0F, 1.0F, 1.0F, 4.0_lx);
     RenderQueue queue;
     GLuint queries[2]{};
@@ -4404,14 +4402,19 @@ TEST_F(OpenGLRender, DISABLED_BenchmarkInstanceGroups) {
 
     constexpr int kFrames = 30;
     for (const std::size_t count : {100000U, 1000000U}) {
-        // A crowd on the ground in front of both views, each playing a
+        // A square packed as tightly as a real crowd gets, each playing a
         // clip at a different time.
+        constexpr float kPeoplePerSquareMeter = 5.0F;
+        const float side =
+            std::sqrt(static_cast<float>(count) / kPeoplePerSquareMeter);
+        const Transform groundTransform{.position = {0.0F, -0.5F, -side / 2.0F},
+                                        .scale = {side, 0.5F, side}};
         std::vector<GroupInstance> instances(count);
         for (std::size_t index = 0; index < count; ++index) {
             const std::size_t clip = index % animations.clips.size();
             instances[index] = {
-                .position = {-20.0F + 40.0F * SphereHash(index, 1.3F), 0.0F,
-                             -45.0F + 40.0F * SphereHash(index, 3.1F)},
+                .position = {side * (SphereHash(index, 1.3F) - 0.5F), 0.0F,
+                             -side * SphereHash(index, 3.1F)},
                 .scale = 1.0F,
                 .rotation = GroupRotation(
                     glm::vec3(0.0F, 360.0F * SphereHash(index, 5.2F), 0.0F)),
@@ -4421,9 +4424,9 @@ TEST_F(OpenGLRender, DISABLED_BenchmarkInstanceGroups) {
         }
         group.Update(instances);
         for (const bool fromAbove : {false, true}) {
-            const Camera camera(kWidth, kHeight, 60.0F, 0.1F, 200.0F,
-                                fromAbove ? glm::vec3(0.0F, 90.0F, -25.0F)
-                                          : glm::vec3(0.0F, 1.7F, 12.0F),
+            const Camera camera(kWidth, kHeight, 60.0F, 0.1F, 2.0F * side,
+                                fromAbove ? glm::vec3(0.0F, side, -side / 2.0F)
+                                          : glm::vec3(0.0F, 1.7F, 2.0F),
                                 fromAbove ? glm::vec3(0.0F, -1.0F, 0.0F)
                                           : glm::vec3(0.0F, 0.0F, -1.0F),
                                 fromAbove ? glm::vec3(0.0F, 0.0F, -1.0F)

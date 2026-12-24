@@ -23,23 +23,9 @@ constexpr std::size_t kIndirectCommandWords = 5;
 
 InstanceGroup::InstanceGroup(
     const Mesh& mesh,
-    std::span<const std::shared_ptr<const Material>> materials)
-    : mesh_(mesh) {
-    Init(materials, nullptr);
-}
-
-InstanceGroup::InstanceGroup(
-    const Mesh& mesh,
     std::span<const std::shared_ptr<const Material>> materials,
-    std::reference_wrapper<const BakedClips> clips)
-    : mesh_(mesh) {
-    Init(materials, &clips.get());
-}
-
-void InstanceGroup::Init(
-    std::span<const std::shared_ptr<const Material>> materials,
-    const BakedClips* clips) {
-    clips_ = clips;
+    BakedClipsRef clips)
+    : mesh_(mesh), clips_(clips) {
     const std::size_t parts = mesh_.get().GetParts().size();
     if (materials.size() != parts ||
         std::ranges::any_of(materials, [](const auto& material) {
@@ -58,7 +44,7 @@ void InstanceGroup::Init(
     for (std::size_t level = 1; level < levelCount_; ++level) {
         lodErrors_.push_back(mesh_.get().GetLodError(level));
     }
-    if (clips != nullptr && clips->GetClipCount() > kMaxGroupClips) {
+    if (clips && clips->get().GetClipCount() > kMaxGroupClips) {
         throw std::invalid_argument(
             "An instance group has more clips than it supports");
     }
@@ -66,10 +52,10 @@ void InstanceGroup::Init(
     // The sphere around the group's bounds: the clips' boxes when the group
     // poses its instances, else the mesh's.
     Bounds bounds = mesh_.get().GetBounds();
-    if (clips != nullptr) {
+    if (clips) {
         bounds = Bounds{};
-        for (std::size_t clip = 0; clip < clips->GetClipCount(); ++clip) {
-            bounds.Grow(clips->GetClipBounds(clip));
+        for (std::size_t clip = 0; clip < clips->get().GetClipCount(); ++clip) {
+            bounds.Grow(clips->get().GetClipBounds(clip));
         }
     }
     sphereCenter_ = (bounds.min + bounds.max) * 0.5F;
@@ -93,7 +79,7 @@ InstanceGroup::~InstanceGroup() {
 InstanceGroup::InstanceGroup(InstanceGroup&& other) noexcept
     : mesh_(other.mesh_),
       materials_(std::move(other.materials_)),
-      clips_(std::exchange(other.clips_, nullptr)),
+      clips_(std::exchange(other.clips_, std::nullopt)),
       partCount_(std::exchange(other.partCount_, 0)),
       levelCount_(std::exchange(other.levelCount_, 0)),
       instanceCount_(std::exchange(other.instanceCount_, 0)),
@@ -113,7 +99,7 @@ InstanceGroup& InstanceGroup::operator=(InstanceGroup&& other) noexcept {
         if (indirectBuffer_ != 0) glDeleteBuffers(1, &indirectBuffer_);
         mesh_ = other.mesh_;
         materials_ = std::move(other.materials_);
-        clips_ = std::exchange(other.clips_, nullptr);
+        clips_ = std::exchange(other.clips_, std::nullopt);
         partCount_ = std::exchange(other.partCount_, 0);
         levelCount_ = std::exchange(other.levelCount_, 0);
         instanceCount_ = std::exchange(other.instanceCount_, 0);
@@ -139,8 +125,8 @@ void InstanceGroup::Update(std::span<const GroupInstance> instances) {
         throw std::length_error(
             "Instance group exceeds the shader storage limits");
     }
-    if (clips_ != nullptr) {
-        const std::size_t clipCount = clips_->GetClipCount();
+    if (clips_) {
+        const std::size_t clipCount = clips_->get().GetClipCount();
         for (const GroupInstance& instance : instances) {
             if (instance.clip >= clipCount) {
                 throw std::out_of_range("The baked clips have no such clip");

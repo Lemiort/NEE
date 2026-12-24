@@ -242,16 +242,17 @@ void ShadowPass::RenderDepthScene(const SceneView& scene,
     // Cull against the light's own view volume.
     const Frustum frustum = Frustum::FromViewProjection(lightViewProjection);
     // The level follows the camera's view, not the light's: a shadow is seen
-    // where the object is on screen.
+    // where the object is on screen. It may stray twice as far, which the
+    // soft edges of shadows hide.
     LodSettings lod =
-        LodSettings::FromCamera(scene.camera, scene.lodPixelError);
+        LodSettings::FromCamera(scene.camera, 2.0F * scene.lodPixelError);
     lod.simplerBy = simplerBy;
     instanceRenderer_.Render(scene.queue.GetDepthMeshes(), bindings_, frustum,
                              lod, shader_.get());
     MeshInstanceRenderer::RenderBatches(scene.queue.GetOpaqueBatches(),
                                         bindings_, frustum, lod, shader_.get());
     instanceRenderer_.RenderGroups(scene.queue.GetInstances(), bindings_,
-                                   frustum, lod, shader_.get(), nullptr, true);
+                                   frustum, lod, shader_.get());
 
     // Leave depth state off; the next pass sets up its own.
     glDepthMask(GL_FALSE);

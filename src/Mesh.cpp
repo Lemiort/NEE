@@ -266,9 +266,9 @@ void Mesh::DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
                         GLuint instanceBuffer, GLsizei instanceCount,
                         SkinRef skin, std::optional<std::size_t> part,
                         std::size_t lod, bool baked,
-                        const IndirectDraw* indirect) const {
+                        std::optional<IndirectDraw> indirect) const {
     glUniform1i(bindings.instanced, instanceBuffer != 0);
-    glUniform1i(bindings.grouped, indirect != nullptr);
+    glUniform1i(bindings.grouped, indirect.has_value());
     const bool skinned = (skin || baked) && !jointBounds_.empty();
     glUniform1i(bindings.skinned, skinned);
     if (skin && skinned) {
@@ -323,7 +323,7 @@ void Mesh::DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
     glUniformMatrix4fv(bindings.world, 1, GL_FALSE, glm::value_ptr(world));
     glUniformMatrix4fv(bindings.rotation, 1, GL_FALSE, glm::value_ptr(normal));
 
-    if (indirect != nullptr) {
+    if (indirect) {
         // The commands name the index ranges and the share of the visible
         // list each draw reads; the group binds its command buffer.
         // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)

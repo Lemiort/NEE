@@ -34,6 +34,9 @@ struct LodSettings {
     std::size_t simplerBy{};
 };
 
+// Picks the parts a pass draws by their material; an empty one picks all.
+using PartFilter = std::function<bool(const Material&)>;
+
 // Owns streaming GPU storage; scene commands and meshes remain borrowed for a
 // frame.
 class MeshInstanceRenderer {
@@ -58,19 +61,15 @@ public:
         const MeshShaderBindings& bindings, const Frustum& frustum,
         const LodSettings& lodSettings, Shader* passShader = nullptr);
     // Draws the instance groups for one view: culls each group that has a
-    // part to draw here, then draws those parts with `passShader` in use,
-    // each retaining its material and textures. A part draws when
-    // `everyPart`, or when its material's geometry-pass shader is
-    // `partShader` — null, the pass's own shader, included — the rule the
-    // deferred geometry pass applies to meshes and batches. The counts
-    // stay on the GPU: only the draw calls are reported.
+    // part to draw here, then draws those parts. A pass shader overrides
+    // shader selection while each part retains its material and textures.
+    // The counts stay on the GPU: only the draw calls are reported.
     RenderStatistics RenderGroups(std::span<const InstanceGroupCommand> groups,
                                   const MeshShaderBindings& bindings,
                                   const Frustum& frustum,
                                   const LodSettings& lodSettings,
-                                  Shader* passShader,
-                                  Shader* partShader = nullptr,
-                                  bool everyPart = false);
+                                  Shader* passShader = nullptr,
+                                  const PartFilter& drawsPart = {});
 
 private:
     struct InstanceData {
@@ -93,8 +92,7 @@ private:
     // `counts`.
     void DrawGroup(const InstanceGroup& group, float seconds,
                    const MeshShaderBindings& bindings, Shader* passShader,
-                   Shader* partShader, bool everyPart,
-                   RenderStatistics& counts) const;
+                   const PartFilter& drawsPart, RenderStatistics& counts) const;
     GLuint buffer_{};
     // Holds the poses of the instances, in the same order.
     GLuint poseBuffer_{};

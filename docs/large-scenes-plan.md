@@ -33,7 +33,7 @@ ctest --test-dir build/build/Release --output-on-failure
 - [x] Step 1. Cheaper drawing of ordinary meshes
 - [x] Step 2. LODs for all meshes
 - [x] Step 3. Baked animations and instanced skinned meshes
-- [ ] Step 4. Culling and LOD choice on the GPU
+- [x] Step 4. Culling and LOD choice on the GPU
 - [ ] Step 5. Dots as the last LOD
 
 ## Current state (measured 2026-12-24, RTX 5070 Ti, Release)
@@ -456,7 +456,8 @@ GL_SHADER_STORAGE_BARRIER_BIT)`.
 - For a group, `skinning.glsl` works the pose out from clip, start time and the
   frame's time.
 - For each view (the camera, then each shadow map): cull, barrier, draw. The
-  views can reuse the same buffers one after another.
+  views can reuse the same buffers one after another. Shadow maps allow twice
+  the camera's error.
 - The CPU must never read the counts back during a frame; that would make it
   wait for the GPU. Tests may read them.
 
@@ -469,7 +470,8 @@ GL_SHADER_STORAGE_BARRIER_BIT)`.
 - An empty group, and one with more than 256 instances, work.
 - `DISABLED_BenchmarkInstanceGroups`: 100,000 and 1,000,000 mannequins in one
   material, seen from the ground and from above, with shadows. Time the GPU
-  with `GL_TIMESTAMP` queries.
+  with `GL_TIMESTAMP` queries. Stand them 5 to the square meter, about as tight
+  as a real crowd gets; packed tighter, far too many are close to the camera.
 
 ### Step 4 is done when
 
