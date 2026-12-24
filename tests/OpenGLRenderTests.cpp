@@ -3590,7 +3590,8 @@ TEST_F(OpenGLRender, AFarMeshDrawsFewerTrianglesThanANearOne) {
     const std::size_t full = mesh.GetNumFaces();
     ASSERT_LT(mesh.GetNumFaces(1), full);
     const Bounds bounds = mesh.GetBounds();
-    const Transform nearTransform = FacingCamera(bounds, 0.5F);
+    // Just past the near plane, where even the first level would show.
+    const Transform nearTransform = FacingCamera(bounds, 0.12F);
     const Transform farTransform = FacingCamera(bounds, 10.0F);
 
     const auto trianglesDrawn = [&](const Transform& transform,

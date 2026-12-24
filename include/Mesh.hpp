@@ -129,8 +129,8 @@ private:
     // For each joint, the box around the vertices it moves, before posing.
     std::vector<Bounds> jointBounds_;
     std::vector<ModelPart> parts_;
-    // Simpler levels over the same vertices, as BuildLods appended them to
-    // the indices; level 0, the original, is not among them.
+    // Simpler levels, as BuildLods appended them to the indices; level 0,
+    // the original, is not among them.
     std::vector<ModelLod> lods_;
     // The triangles of level 0, the whole mesh's original detail.
     int faceCount_{};

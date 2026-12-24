@@ -184,11 +184,11 @@ Needs: step 1.
 
 ### Step 2 design
 
-- A LOD is a second, shorter list of indices over the **same vertices**. It
-  works for static and skinned meshes alike and costs only index memory.
+- A LOD is a second, shorter list of indices in the **same buffers**, with its
+  own copies of the vertices it uses. It works for static and skinned meshes
+  alike. The mannequin's levels together double its vertices.
 - LODs are built **once, when the model loads**, on the loader thread, by the
-  meshoptimizer library. Nothing is simplified while the game runs. All four
-  levels of the mannequin take about 25 ms.
+  meshoptimizer library. Nothing is simplified while the game runs.
 - The builder reports each level's error: how far, in model units, it strays
   from the original. A level is good enough when that error covers less than
   one pixel:
@@ -199,8 +199,7 @@ errorOnScreen = error * largestScale * pixelsPerUnit / distance
 use the simplest level with errorOnScreen <= lodPixelError   (default 1)
 ```
 
-- This is the "height on screen" rule with the limits worked out per model. For
-  the mannequin it switches at about 150, 65, 15 and 6 pixels of height.
+- This is the "height on screen" rule with the limits worked out per model.
 - `distance` runs from the camera to the nearest point of the object's world
   bounds, not along the view direction, so turning the camera changes nothing.
   At distance 0 use the full mesh.
@@ -225,7 +224,7 @@ struct IndexRange {
     std::uint32_t indexCount{};
 };
 
-// A simpler version of a model over the same vertices.
+// A simpler version of a model.
 struct ModelLod {
     // How far it strays from the original, in the model's units.
     float error{};
@@ -235,76 +234,21 @@ struct ModelLod {
 ```
 
 and `std::vector<ModelLod> lods;` to `ModelData`: simpler and simpler, without
-the original. This function was tested on seven of the repository's models:
+the original. For each of the ratios 0.5, 0.25, 0.12, 0.05, 0.02 and 0.007:
 
-```cpp
-constexpr std::array kLodRatios{0.5F, 0.25F, 0.05F, 0.007F};
-// No level may stray from the original by more than this share of its size.
-constexpr float kLargestLodError = 0.2F;
-// A level must save at least this share of the level before it.
-constexpr float kSmallestLodSaving = 0.2F;
+1. Simplify the **whole model at once** with `meshopt_simplifyWithAttributes`,
+   and give each triangle back to its part afterwards. Simplifying part by part
+   keeps every border between parts, which ruins the simplest levels.
+2. Protect the borders between parts down to the ratio 0.05, so textures stay in
+   place. Below it nobody can see them, and the levels need them gone.
+3. Copy the vertices the level uses and move the copies out along their normals
+   until the level's surface is as large as the original's. Simplifying cuts
+   corners, so without this limbs get thin and a crowd seen from above lets the
+   ground show through.
+4. Order the triangles with `meshopt_optimizeVertexCache`.
 
-void BuildLods(ModelData& model) {
-    if (!model.lods.empty() || model.vertices.empty()) {
-        return;
-    }
-    std::vector<IndexRange> parts;
-    for (const ModelPart& part : model.parts) {
-        parts.push_back({part.firstIndex, part.indexCount});
-    }
-    if (parts.empty()) {
-        parts.push_back({0, static_cast<std::uint32_t>(model.indices.size())});
-    }
-    const float* positions = model.vertices.front().position.data();
-    const float* normals = model.vertices.front().normal.data();
-    constexpr std::array kNormalWeights{0.5F, 0.5F, 0.5F};
-    // Permissive lets hard edges and texture seams go; without it most models
-    // barely shrink.
-    constexpr unsigned int kOptions =
-        meshopt_SimplifySparse | meshopt_SimplifyErrorAbsolute |
-        meshopt_SimplifyPermissive;
-    const std::size_t vertexCount = model.vertices.size();
-    const float size =
-        meshopt_simplifyScale(positions, vertexCount, sizeof(ModelVertex));
-
-    std::size_t previousCount = model.indices.size();
-    float previousError = 0.0F;
-    for (const float ratio : kLodRatios) {
-        ModelLod lod{.error = previousError};
-        std::vector<std::uint32_t> levelIndices;
-        for (const IndexRange& part : parts) {
-            std::vector<std::uint32_t> simplified(part.indexCount);
-            // The target must be whole triangles.
-            const std::size_t target =
-                static_cast<std::size_t>(
-                    static_cast<float>(part.indexCount / 3) * ratio) * 3;
-            float error = 0.0F;
-            simplified.resize(meshopt_simplifyWithAttributes(
-                simplified.data(), model.indices.data() + part.firstIndex,
-                part.indexCount, positions, vertexCount, sizeof(ModelVertex),
-                normals, sizeof(ModelVertex), kNormalWeights.data(),
-                kNormalWeights.size(), nullptr, target, size, kOptions,
-                &error));
-            lod.error = std::max(lod.error, error);
-            lod.parts.push_back(
-                {static_cast<std::uint32_t>(model.indices.size() +
-                                            levelIndices.size()),
-                 static_cast<std::uint32_t>(simplified.size())});
-            levelIndices.append_range(simplified);
-        }
-        if (levelIndices.empty() || lod.error > kLargestLodError * size ||
-            static_cast<float>(levelIndices.size()) >
-                static_cast<float>(previousCount) *
-                    (1.0F - kSmallestLodSaving)) {
-            break;
-        }
-        previousCount = levelIndices.size();
-        previousError = lod.error;
-        model.indices.append_range(levelIndices);
-        model.lods.push_back(std::move(lod));
-    }
-}
-```
+Stop at the first level that strays more than 20% of the model's size or saves
+less than 20% of the triangles of the level before it.
 
 Traps:
 
@@ -312,6 +256,8 @@ Traps:
   whole parts of the mannequin.
 - Without `meshopt_SimplifyPermissive` the mannequin stops at about 2,000
   triangles, and models with hard edges do not shrink at all.
+- The weight of the normals decides how soon simpler levels are used. At 0.1 the
+  switch between two levels shows as a line in a crowd; 0.35 does not.
 - Very simple models, such as the cube, get no levels. That is correct.
 
 ### 2.3 Use them in `Mesh`
@@ -348,7 +294,8 @@ Files: `include/Mesh.hpp`, `src/Mesh.cpp`.
   slider for `lodPixelError` and the triangle count to the debug window.
 - New `tests/MeshLodTests.cpp`: every level of the mannequin has fewer triangles
   and no smaller error than the one before, no empty parts, and ranges inside
-  the index buffer; the cube gets no levels.
+  the index buffer; every level covers about as much as the original seen from
+  the front; the cube gets no levels.
 - `tests/OpenGLRenderTests.cpp`: a near mesh draws all triangles, a far one
   fewer, and with `lodPixelError = 0` both draw all; two objects at different
   levels are not merged into one draw.
@@ -356,8 +303,8 @@ Files: `include/Mesh.hpp`, `src/Mesh.cpp`.
 ### Step 2 is done when
 
 - Tests pass, and screenshots of the demo with `lodPixelError` 0 and 1 show no
-  visible difference. Look closely at gaps between body parts, which are
-  simplified separately, and at shadows on simplified meshes.
+  visible difference. Look closely at gaps between body parts and at shadows on
+  simplified meshes.
 
 ---
 
