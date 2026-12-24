@@ -2,14 +2,18 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
+#include "AsyncAssetLoader.hpp"
 #include "Material.hpp"
 #include "Shader.hpp"
 #include "Texture.hpp"
+#include "TextureCache.hpp"
 
 // Isolate texture ownership from shader compilation and a window-system
 // context. Material and Texture use their production implementations and mocked
@@ -185,5 +189,90 @@ TEST_F(MaterialTextureOwnership, OcclusionTextureTakesUnitFour) {
                   textureBindings,
                   std::pair<GLenum, GLuint>{GL_TEXTURE4, customTexture}),
               textureBindings.end());
+}
+
+constexpr auto kImage = "textures/white.png";
+
+// Delivers what the loader was asked for, or gives up after a while.
+void FinishLoading(AsyncAssetLoader& loader) {
+    using namespace std::chrono_literals;
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    const auto isDone = [&loader] {
+        const auto status = loader.GetStatus();
+        return status.done == status.total;
+    };
+    while (!isDone() && std::chrono::steady_clock::now() < deadline) {
+        loader.Poll();
+        std::this_thread::sleep_for(1ms);
+    }
+    ASSERT_TRUE(isDone());
+}
+
+TEST_F(MaterialTextureOwnership, CacheSharesATexturePerPathAndColorSpace) {
+    TextureCache cache;
+    EXPECT_EQ(cache.Find(kImage, ColorSpace::Srgb), nullptr);
+    const auto color = cache.Load(kImage, ColorSpace::Srgb);
+    ASSERT_NE(color, nullptr);
+    EXPECT_EQ(cache.Load(kImage, ColorSpace::Srgb), color);
+    EXPECT_EQ(cache.Find(kImage, ColorSpace::Srgb), color);
+
+    const auto data = cache.Load(kImage, ColorSpace::Linear);
+    ASSERT_NE(data, nullptr);
+    EXPECT_NE(data, color);
+
+    EXPECT_EQ(cache.Load("textures/missing.png", ColorSpace::Srgb), nullptr);
+    EXPECT_EQ(cache.Load("", ColorSpace::Srgb), nullptr);
+}
+
+TEST_F(MaterialTextureOwnership, CacheReleasesOnlyUnusedTextures) {
+    TextureCache cache;
+    const auto used = cache.Load(kImage, ColorSpace::Srgb);
+    const GLuint unused =
+        cache.Load(kImage, ColorSpace::Linear)->GetTextureID();
+    EXPECT_FALSE(WasDeleted(unused));
+
+    cache.ReleaseUnused();
+    EXPECT_TRUE(WasDeleted(unused));
+    EXPECT_EQ(cache.Find(kImage, ColorSpace::Linear), nullptr);
+    EXPECT_FALSE(WasDeleted(used->GetTextureID()));
+    EXPECT_EQ(cache.Find(kImage, ColorSpace::Srgb), used);
+}
+
+TEST_F(MaterialTextureOwnership, CacheLoadsInTheBackgroundOnce) {
+    TextureCache cache;
+    AsyncAssetLoader loader;
+    cache.LoadAsync(loader, kImage, ColorSpace::Srgb);
+    cache.LoadAsync(loader, kImage, ColorSpace::Srgb);
+    cache.LoadAsync(loader, "", ColorSpace::Srgb);
+    EXPECT_EQ(loader.GetStatus().total, 1U);
+    // Loaded directly in the meantime, the texture stays the shared one.
+    const auto texture = cache.Load(kImage, ColorSpace::Srgb);
+    FinishLoading(loader);
+    EXPECT_EQ(cache.Find(kImage, ColorSpace::Srgb), texture);
+
+    cache.LoadAsync(loader, kImage, ColorSpace::Srgb);
+    EXPECT_EQ(loader.GetStatus().total, 1U);
+    cache.LoadAsync(loader, kImage, ColorSpace::Linear);
+    cache.LoadAsync(loader, "textures/missing.png", ColorSpace::Srgb);
+    FinishLoading(loader);
+    EXPECT_NE(cache.Find(kImage, ColorSpace::Linear), nullptr);
+    EXPECT_EQ(cache.Find("textures/missing.png", ColorSpace::Srgb), nullptr);
+}
+
+TEST_F(MaterialTextureOwnership, CacheLoadsAgainAfterACancel) {
+    using namespace std::chrono_literals;
+    TextureCache cache;
+    AsyncAssetLoader loader;
+    cache.LoadAsync(loader, kImage, ColorSpace::Srgb);
+    loader.Cancel();
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    // Asked again until a decode that was already running has ended.
+    while (loader.GetStatus().total == 0 &&
+           std::chrono::steady_clock::now() < deadline) {
+        cache.LoadAsync(loader, kImage, ColorSpace::Srgb);
+        std::this_thread::sleep_for(1ms);
+    }
+    FinishLoading(loader);
+    EXPECT_NE(cache.Find(kImage, ColorSpace::Srgb), nullptr);
 }
 }  // namespace
