@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-enum class ShaderType { Vertex, Geometry, Fragment };
+enum class ShaderType { Vertex, Geometry, Fragment, Compute };
 
 std::string ReadFile(const std::filesystem::path& filepath);
 
@@ -72,9 +72,11 @@ private:
     GLuint vShader{0};
     GLuint gShader{0};
     GLuint fShader{0};
+    GLuint cShader{0};
     std::string vertexSource_;
     std::string geometrySource_;
     std::string fragmentSource_;
+    std::string computeSource_;
     bool initialized{false};
     struct MaterialVector {
         std::string name;
