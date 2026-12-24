@@ -21,7 +21,7 @@ class Mesh;
 struct GroupInstance {
     glm::vec3 position;
     float scale;
-    std::array<std::int16_t, 4> rotation;  // quaternion, 32767 is 1
+    std::array<std::int16_t, 4> rotation;  // quaternion, xyzw, 32767 is 1
     std::uint32_t clip;
     float startSeconds;
 };
