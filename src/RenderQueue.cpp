@@ -9,11 +9,13 @@
 
 namespace {
 // The work matrices and world bounds every pass reads: a skin's bounds when
-// there is a skin, else the mesh's, moved by the world matrix.
+// there is a skin, else the mesh's, moved by the world matrix. One rotation
+// serves both matrices.
 void FillWork(MeshRenderCommand& command, const Mesh& mesh,
               const Transform& transform, SkinRef skin) {
-    command.world = transform.ModelMatrix();
-    command.normal = transform.NormalMatrix();
+    const glm::mat4 rotation = transform.RotationMatrix();
+    command.world = transform.ModelMatrix(rotation);
+    command.normal = transform.NormalMatrix(rotation);
     const Bounds& bounds =
         skin ? skin->get().GetBounds() : mesh.GetBounds();
     command.worldBounds = bounds.Transformed(command.world);
@@ -30,10 +32,10 @@ void RenderQueue::SubmitOpaqueMesh(const Mesh& mesh, const Transform& transform,
                              .material = std::move(material),
                              .skin = skin});
     FillWork(opaqueMeshes_.back(), mesh, transform, skin);
-    depthMeshes_.push_back({.mesh = mesh,
-                            .transform = transform,
-                            .skin = skin});
-    FillWork(depthMeshes_.back(), mesh, transform, skin);
+    // The depth command repeats the one just worked out without the
+    // material.
+    depthMeshes_.push_back(opaqueMeshes_.back());
+    depthMeshes_.back().material = nullptr;
 }
 
 void RenderQueue::SubmitOpaqueMesh(
@@ -42,6 +44,7 @@ void RenderQueue::SubmitOpaqueMesh(
     if (materials.size() != mesh.GetParts().size()) {
         throw std::invalid_argument("A mesh takes one material per part");
     }
+    const std::size_t opaqueFirst = opaqueMeshes_.size();
     bool everyPartHasMaterial = true;
     for (std::size_t part = 0; part < materials.size(); ++part) {
         if (materials[part] == nullptr) {
@@ -57,21 +60,19 @@ void RenderQueue::SubmitOpaqueMesh(
     }
     // The depth shader ignores materials: the whole mesh casts shadows in
     // one command when every part has a material, and only the parts that
-    // do otherwise.
+    // do otherwise. Each depth command repeats an opaque one above without
+    // the material.
     if (everyPartHasMaterial) {
-        depthMeshes_.push_back({.mesh = mesh,
-                                .transform = transform,
-                                .skin = skin});
-        FillWork(depthMeshes_.back(), mesh, transform, skin);
+        depthMeshes_.push_back(opaqueMeshes_.back());
+        depthMeshes_.back().material = nullptr;
+        depthMeshes_.back().part = std::nullopt;
     } else {
+        std::size_t opaque = opaqueFirst;
         for (std::size_t part = 0; part < materials.size(); ++part) {
             if (materials[part] == nullptr)
                 continue;
-            depthMeshes_.push_back({.mesh = mesh,
-                                    .transform = transform,
-                                    .skin = skin,
-                                    .part = part});
-            FillWork(depthMeshes_.back(), mesh, transform, skin);
+            depthMeshes_.push_back(opaqueMeshes_[opaque++]);
+            depthMeshes_.back().material = nullptr;
         }
     }
 }
