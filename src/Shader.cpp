@@ -550,8 +550,16 @@ GLint Shader::GetAttribLocation(const std::string& attribute) const {
     return glGetAttribLocation(shaderProgramID, attribute.c_str());
 }
 
-GLint Shader::GetUniformLocation(const std::string& attribute) const {
-    return glGetUniformLocation(shaderProgramID, attribute.c_str());
+GLint Shader::GetUniformLocation(std::string_view name) const {
+    if (const auto known = uniformLocations_.find(name);
+        known != uniformLocations_.end()) {
+        return known->second;
+    }
+    const std::string key(name);
+    const GLint location = glGetUniformLocation(shaderProgramID, key.c_str());
+    // Before linking there is nothing to remember.
+    if (initialized) uniformLocations_.emplace(key, location);
+    return location;
 }
 
 void Shader::SetMaterialVectors(

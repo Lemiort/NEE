@@ -11,18 +11,21 @@ namespace {
 // The work matrices and world bounds every pass reads: the bounds of the
 // pose — a skin's or a baked clip's — else the mesh's, moved by the world
 // matrix. One rotation serves both matrices.
-void FillWork(MeshRenderCommand& command, const Mesh& mesh,
-              const Transform& transform) {
-    const glm::mat4 rotation = transform.RotationMatrix();
-    command.world = transform.ModelMatrix(rotation);
-    command.normal = transform.NormalMatrix(rotation);
+void FillWork(MeshRenderCommand& command) {
+    const glm::mat4 rotation = command.transform.RotationMatrix();
+    command.world = command.transform.ModelMatrix(rotation);
+    command.normal = command.transform.NormalMatrix(rotation);
     const Bounds* bounds;
     if (command.skin) {
         bounds = &command.skin->get().GetBounds();
     } else if (command.baked) {
-        bounds = &command.baked->clips.get().GetClipBounds(command.baked->clip);
+        const BakedClips& clips = command.baked->clips.get();
+        if (command.baked->clip >= clips.GetClipCount()) {
+            throw std::out_of_range("The baked clips have no such clip");
+        }
+        bounds = &clips.GetClipBounds(command.baked->clip);
     } else {
-        bounds = &mesh.GetBounds();
+        bounds = &command.mesh.get().GetBounds();
     }
     command.worldBounds = bounds->Transformed(command.world);
 }
@@ -31,113 +34,63 @@ void FillWork(MeshRenderCommand& command, const Mesh& mesh,
 void RenderQueue::SubmitOpaqueMesh(const Mesh& mesh, const Transform& transform,
                                    std::shared_ptr<const Material> material,
                                    SkinRef skin) {
-    if (material == nullptr) return;
-    opaqueMeshes_.push_back({.mesh = mesh,
-                             .transform = transform,
-                             .material = std::move(material),
-                             .skin = skin});
-    FillWork(opaqueMeshes_.back(), mesh, transform);
-    // The depth command repeats the one just worked out without the
-    // material.
-    depthMeshes_.push_back(opaqueMeshes_.back());
-    depthMeshes_.back().material = nullptr;
+    SubmitWhole({.mesh = mesh,
+                 .transform = transform,
+                 .material = std::move(material),
+                 .skin = skin});
 }
 
 void RenderQueue::SubmitOpaqueMesh(const Mesh& mesh, const Transform& transform,
                                    std::shared_ptr<const Material> material,
                                    BakedPose pose) {
-    if (material == nullptr) return;
-    if (pose.clip >= pose.clips.get().GetClipCount()) {
-        throw std::out_of_range("The baked clips have no such clip");
-    }
-    opaqueMeshes_.push_back({.mesh = mesh,
-                             .transform = transform,
-                             .material = std::move(material),
-                             .baked = pose});
-    FillWork(opaqueMeshes_.back(), mesh, transform);
-    // The depth command repeats the one just worked out without the
-    // material.
-    depthMeshes_.push_back(opaqueMeshes_.back());
-    depthMeshes_.back().material = nullptr;
+    SubmitWhole({.mesh = mesh,
+                 .transform = transform,
+                 .material = std::move(material),
+                 .baked = pose});
 }
 
 void RenderQueue::SubmitOpaqueMesh(
     const Mesh& mesh, const Transform& transform,
     std::span<const std::shared_ptr<const Material>> materials, SkinRef skin) {
-    if (materials.size() != mesh.GetParts().size()) {
-        throw std::invalid_argument("A mesh takes one material per part");
-    }
-    const std::size_t opaqueFirst = opaqueMeshes_.size();
-    bool everyPartHasMaterial = true;
-    for (std::size_t part = 0; part < materials.size(); ++part) {
-        if (materials[part] == nullptr) {
-            everyPartHasMaterial = false;
-            continue;
-        }
-        opaqueMeshes_.push_back({.mesh = mesh,
-                                 .transform = transform,
-                                 .material = materials[part],
-                                 .skin = skin,
-                                 .part = part});
-        FillWork(opaqueMeshes_.back(), mesh, transform);
-    }
-    // The depth shader ignores materials: the whole mesh casts shadows in
-    // one command when every part has a material, and only the parts that
-    // do otherwise. Each depth command repeats an opaque one above without
-    // the material.
-    if (everyPartHasMaterial) {
-        depthMeshes_.push_back(opaqueMeshes_.back());
-        depthMeshes_.back().material = nullptr;
-        depthMeshes_.back().part = std::nullopt;
-    } else {
-        std::size_t opaque = opaqueFirst;
-        for (std::size_t part = 0; part < materials.size(); ++part) {
-            if (materials[part] == nullptr) continue;
-            depthMeshes_.push_back(opaqueMeshes_[opaque++]);
-            depthMeshes_.back().material = nullptr;
-        }
-    }
+    SubmitParts({.mesh = mesh, .transform = transform, .skin = skin},
+                materials);
 }
 
 void RenderQueue::SubmitOpaqueMesh(
     const Mesh& mesh, const Transform& transform,
     std::span<const std::shared_ptr<const Material>> materials,
     BakedPose pose) {
-    if (materials.size() != mesh.GetParts().size()) {
+    SubmitParts({.mesh = mesh, .transform = transform, .baked = pose},
+                materials);
+}
+
+void RenderQueue::SubmitWhole(MeshRenderCommand command) {
+    if (command.material == nullptr) return;
+    FillWork(command);
+    opaqueMeshes_.push_back(command);
+    command.material = nullptr;
+    depthMeshes_.push_back(std::move(command));
+}
+
+void RenderQueue::SubmitParts(
+    MeshRenderCommand command,
+    std::span<const std::shared_ptr<const Material>> materials) {
+    if (materials.size() != command.mesh.get().GetParts().size()) {
         throw std::invalid_argument("A mesh takes one material per part");
     }
-    if (pose.clip >= pose.clips.get().GetClipCount()) {
-        throw std::out_of_range("The baked clips have no such clip");
-    }
-    const std::size_t opaqueFirst = opaqueMeshes_.size();
-    bool everyPartHasMaterial = true;
-    for (std::size_t part = 0; part < materials.size(); ++part) {
-        if (materials[part] == nullptr) {
-            everyPartHasMaterial = false;
-            continue;
-        }
-        opaqueMeshes_.push_back({.mesh = mesh,
-                                 .transform = transform,
-                                 .material = materials[part],
-                                 .baked = pose,
-                                 .part = part});
-        FillWork(opaqueMeshes_.back(), mesh, transform);
-    }
+    FillWork(command);
     // The depth shader ignores materials: the whole mesh casts shadows in
     // one command when every part has a material, and only the parts that
-    // do otherwise. Each depth command repeats an opaque one above without
-    // the material.
-    if (everyPartHasMaterial) {
-        depthMeshes_.push_back(opaqueMeshes_.back());
-        depthMeshes_.back().material = nullptr;
-        depthMeshes_.back().part = std::nullopt;
-    } else {
-        std::size_t opaque = opaqueFirst;
-        for (std::size_t part = 0; part < materials.size(); ++part) {
-            if (materials[part] == nullptr) continue;
-            depthMeshes_.push_back(opaqueMeshes_[opaque++]);
-            depthMeshes_.back().material = nullptr;
-        }
+    // do otherwise.
+    const bool wholeCastsShadow =
+        std::ranges::find(materials, nullptr) == materials.end();
+    if (wholeCastsShadow) depthMeshes_.push_back(command);
+    for (std::size_t part = 0; part < materials.size(); ++part) {
+        if (materials[part] == nullptr) continue;
+        command.part = part;
+        if (!wholeCastsShadow) depthMeshes_.push_back(command);
+        opaqueMeshes_.push_back(command);
+        opaqueMeshes_.back().material = materials[part];
     }
 }
 
@@ -150,7 +103,7 @@ void RenderQueue::SubmitTransparentMesh(
                                   .layer = RenderLayer::Transparent,
                                   .opacity = std::clamp(opacity, 0.0F, 1.0F),
                                   .skin = skin});
-    FillWork(transparentMeshes_.back(), mesh, transform);
+    FillWork(transparentMeshes_.back());
 }
 
 void RenderQueue::SubmitBillboard(const Billboard& billboard,

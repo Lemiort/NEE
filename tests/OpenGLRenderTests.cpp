@@ -4653,6 +4653,64 @@ TEST_F(OpenGLRender, DotsTakeTheMaterialsOfTheMeshsParts) {
     EXPECT_GT(glows, expected / 4);
 }
 
+TEST_F(OpenGLRender, GroupsWithSeveralShadersDrawTheirDotsOnce) {
+    // Half of the cube's faces in the pass's shader and half in the material's
+    // own: both draw, in one call each, and the dots only once.
+    Pipelines pipelines = MakePipelines();
+    ModelData data = LoadModelData(Asset("models/cube2x2x2.obj").string());
+    const auto half = static_cast<std::uint32_t>(data.indices.size() / 2);
+    data.parts = {{.firstIndex = 0, .indexCount = half},
+                  {.firstIndex = half, .indexCount = half}};
+    const auto plain =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    plain->SetEmissiveColor({0.0F, 1.0F, 0.0F});
+    const auto custom =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    custom->SetGeometryPassShader(
+        TintGeometryShader(ReadShaderSource("shaders/DSGeometryPass.vsh")));
+    custom->SetVector("tint", {1.0F, 0.0F, 0.0F, 1.0F});
+    const Mesh mesh(gsl_lite::not_null{plain}, std::move(data));
+    const std::vector<std::shared_ptr<const Material>> materials{plain, custom};
+    InstanceGroup group(mesh, materials);
+    // Turned so that each side of the cube faces the camera once.
+    constexpr std::int16_t kQuarter = 23170;
+    const std::array<std::array<std::int16_t, 4>, 6> rotations{
+        {{0, 0, 0, 32767},
+         {0, 32767, 0, 0},
+         {0, kQuarter, 0, kQuarter},
+         {0, -kQuarter, 0, kQuarter},
+         {kQuarter, 0, 0, kQuarter},
+         {-kQuarter, 0, 0, kQuarter}}};
+    std::vector<GroupInstance> instances;
+    for (std::size_t i = 0; i < rotations.size(); ++i) {
+        instances.push_back(
+            {.position = {static_cast<float>(i % 3) - 1.0F,
+                          static_cast<float>(i / 3) - 0.5F, -4.0F},
+             .scale = 0.3F,
+             .rotation = rotations[i]});
+    }
+    group.Update(instances);
+    RenderQueue queue;
+    queue.SubmitInstances(group, 0.0F);
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    pipelines.deferred->Render({.camera = camera, .queue = queue},
+                               *pipelines.forward);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    // One for each part and one for the dots.
+    EXPECT_EQ(pipelines.deferred->GetStatistics().drawCalls, 3U);
+
+    std::vector<glm::vec4> emission(kSize * kSize);
+    glGetTextureImage(
+        pipelines.gBuffer->GetTexture(GBuffer::GBUFFER_TEXTURE_TYPE_EMISSIVE),
+        0, GL_RGBA, GL_FLOAT,
+        static_cast<GLsizei>(emission.size() * sizeof(glm::vec4)),
+        emission.data());
+    EXPECT_TRUE(std::ranges::any_of(
+        emission, [](const glm::vec4& pixel) { return pixel.r > 0.1F; }));
+    EXPECT_TRUE(std::ranges::any_of(
+        emission, [](const glm::vec4& pixel) { return pixel.g > 0.1F; }));
+}
+
 TEST_F(OpenGLRender, GroupInstancesDrawEitherAsMeshOrAsDot) {
     // Instances too small for a mesh go to the dots' list and no mesh
     // level; instances large enough go to a mesh level and not to the
