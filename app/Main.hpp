@@ -4,12 +4,15 @@
 // gl goes first
 #include <GLFW/glfw3.h>
 
+#include <atomic>
+#include <cstddef>
 #include <exception>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
 
+#include "Animation.hpp"
 #include "Billboard.hpp"
 #include "DebugRenderer.hpp"
 #include "DeferredPipeline.hpp"
@@ -27,9 +30,11 @@
 #include "RenderQueue.hpp"
 #include "Scene.hpp"
 #include "SimulationThread.hpp"
+#include "SkinPalette.hpp"
 #include "SnapshotBuffer.hpp"
 #include "Text2D.hpp"
 #include "TextRenderer.hpp"
+#include "TextureCache.hpp"
 
 constexpr int WINDOW_WIDTH = 1366;
 constexpr int WINDOW_HEIGHT = 768;
@@ -109,6 +114,8 @@ private:
     // Runs on the simulation thread.
     void UpdateSimulation(const SimulationStep& step);
     [[nodiscard]] float SampleAnimatedYaw() const;
+    // Poses the mannequin for this frame and queues it.
+    void SubmitMannequin();
     void RenderScene();
     void InterfacePass();
     void DrawDebugUi();
@@ -132,6 +139,20 @@ private:
     // Yaw published after every simulation step; frames interpolate the
     // latest two.
     SnapshotBuffer<float> yawSnapshots_;
+    // The animated mannequin. The simulation thread owns the animator while it
+    // runs and publishes a pose after every step.
+    struct {
+        std::shared_ptr<const AnimationSet> animations;
+        std::unique_ptr<Animator> animator;
+        std::size_t playingClip = 0;
+        // The clip the UI asks for.
+        std::atomic<std::size_t> clip = 0;
+        SnapshotBuffer<Pose> poses;
+        std::unique_ptr<Mesh> mesh;
+        // One per part of the mesh.
+        std::vector<std::shared_ptr<const Material>> materials;
+        SkinPalette palette;
+    } mannequin_;
     float fps = 0.0F;
     int frameCount = 0;
     double lastTime = 0.0;
@@ -140,13 +161,13 @@ private:
     double lastParticleTime_ = 0.0;
     RenderMode renderMode = RenderMode::DeferredShading;
 
-    // Assets the boot loop loaded, keyed by path: models as plain data,
-    // textures uploaded when their delivery landed. AssembleScene consumes
+    TextureCache textures_;
+    // Other assets the boot loop loaded, as plain data. AssembleScene consumes
     // them.
     struct BootAssets {
         std::map<std::string, ModelData> models;
-        std::map<std::string, std::shared_ptr<Texture2D>> textures;
         std::optional<DecodedImage> billboard;
+        std::optional<SkinnedModelData> mannequin;
     };
     BootAssets bootAssets_;
     // The first required asset's failure, shown on the boot screen; empty
