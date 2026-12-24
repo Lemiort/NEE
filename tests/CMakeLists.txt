@@ -21,13 +21,17 @@ gtest_discover_tests(fixed_step_clock_tests)
 nee_add_test(bounds_tests BoundsTests.cpp)
 gtest_discover_tests(bounds_tests)
 
-# These two run from the project root: they load models by relative paths.
+# These run from the project root: they load models by relative paths.
 nee_add_test(model_loader_tests ModelLoaderTests.cpp)
 gtest_discover_tests(model_loader_tests
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
 )
 nee_add_test(skeletal_animation_tests SkeletalAnimationTests.cpp)
 gtest_discover_tests(skeletal_animation_tests
+    WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+)
+nee_add_test(mesh_lod_tests MeshLodTests.cpp)
+gtest_discover_tests(mesh_lod_tests
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
 )
 

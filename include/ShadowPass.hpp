@@ -95,15 +95,16 @@ public:
 private:
     void RenderDepth(const SceneView& scene,
                      const glm::mat4& lightViewProjection,
-                     const ShadowMapFBO& map);
+                     const ShadowMapFBO& map, std::size_t simplerBy = 0);
     void RenderDepth(const SceneView& scene,
                      const glm::mat4& lightViewProjection,
-                     const CubeShadowMapFBO& map,
-                     GLenum face);
+                     const CubeShadowMapFBO& map, GLenum face,
+                     std::size_t simplerBy = 0);
     // Draws the opaque geometry with the depth shader; the caller has bound
     // the target and set the viewport.
     void RenderDepthScene(const SceneView& scene,
-                          const glm::mat4& lightViewProjection);
+                          const glm::mat4& lightViewProjection,
+                          std::size_t simplerBy);
 
     GLsizei resolution_{};
     GLsizei pointResolution_{};

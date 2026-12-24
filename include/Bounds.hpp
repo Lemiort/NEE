@@ -30,6 +30,11 @@ public:
     // False only when the box is certainly outside; a box near a corner of
     // the view volume may count as inside. Empty boxes are outside.
     [[nodiscard]] bool Intersects(const Bounds& bounds) const noexcept;
+    // The six planes, each (inward normal, distance), as the GPU culler
+    // reads them.
+    [[nodiscard]] const std::array<glm::vec4, 6>& GetPlanes() const noexcept {
+        return planes_;
+    }
 
 private:
     // Each plane as (normal, distance), the normal pointing inward.

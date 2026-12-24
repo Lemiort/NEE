@@ -13,12 +13,14 @@
 #include <string>
 
 #include "Animation.hpp"
+#include "BakedClips.hpp"
 #include "Billboard.hpp"
 #include "DebugRenderer.hpp"
 #include "DeferredPipeline.hpp"
 #include "ForwardPipeline.hpp"
 #include "GBuffer.hpp"
 #include "ImGuiOverlay.hpp"
+#include "InstanceGroup.hpp"
 #include "RenderSettings.hpp"
 #include "Light.hpp"
 #include "Material.hpp"
@@ -58,6 +60,9 @@ public:
     void SetInitialCameraPose(const glm::vec3& position, float yawDegrees,
                               float pitchDegrees);
     void EnableAutoCapture(const std::string& path);
+    // Adds this many mannequins behind the scene, and starts above them unless
+    // an initial camera pose is set.
+    void SetCrowdSize(std::size_t count) noexcept { crowdSize_ = count; }
 
 private:
     struct Mouse {
@@ -110,6 +115,8 @@ private:
                          const std::exception_ptr& failure);
     // Builds the scene from the assets BootScene loaded.
     void AssembleScene();
+    // Places the crowd; the mannequin must be loaded.
+    void AddCrowd();
     void StartSimulation();
     // Runs on the simulation thread.
     void UpdateSimulation(const SimulationStep& step);
@@ -153,6 +160,9 @@ private:
         std::vector<std::shared_ptr<const Material>> materials;
         SkinPalette palette;
     } mannequin_;
+    std::size_t crowdSize_ = 0;
+    std::unique_ptr<BakedClips> crowdClips_;
+    std::unique_ptr<InstanceGroup> crowd_;
     float fps = 0.0F;
     int frameCount = 0;
     double lastTime = 0.0;
@@ -199,6 +209,7 @@ private:
     std::unique_ptr<ImGuiOverlay> overlay_;
     float timeScale_ = 1.0F;
     float skySunDegrees_ = 20.0F;
+    float lodPixelError_ = 1.0F;
     bool hasInitialCameraPose_ = false;
     glm::vec3 initialCameraPos_;
     float initialCameraYaw_ = 0.0F;

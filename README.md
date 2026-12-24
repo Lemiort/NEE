@@ -133,7 +133,8 @@ queue.SubmitOpaqueMesh(mesh, transform, material, palette);
 - Each vertex follows up to four joints. Cubic spline keys are interpolated
   linearly, and morph targets are not supported.
 - A material's own geometry-pass shader poses meshes only if its vertex shader
-  uses `shaders/skinning.glsl`, as `DSGeometryPass.vsh` does.
+  uses `shaders/skinning.glsl`, as `DSGeometryPass.vsh` does. It draws an
+  `InstanceGroup` only if it also uses `shaders/instancing.glsl`.
 
 ## Sky
 
@@ -172,6 +173,10 @@ Between the two, use ImGui's own API directly (`ImGui::Begin`,
 
 The demo shows a debug window with FPS, the render mode, and pause, step and
 time-scale controls for its animation, and picks the mannequin's animation clip.
+
+`NEE --crowd 100000` adds that many animated mannequins beside the scene, as one
+`InstanceGroup`, and starts high above them. Hold the right mouse button and
+press W, with Shift to go faster, to fly down to them.
 
 ## Runtime diagnostics
 

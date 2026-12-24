@@ -14,6 +14,8 @@ struct RenderStatistics {
     std::size_t batchInstancesDrawn{};
     // Draw calls for all of the above.
     std::size_t drawCalls{};
+    // Triangles drawn, the instances of a batch each counting.
+    std::size_t trianglesDrawn{};
 
     RenderStatistics& operator+=(const RenderStatistics& other) noexcept {
         meshesDrawn += other.meshesDrawn;
@@ -22,6 +24,7 @@ struct RenderStatistics {
         batchesCulled += other.batchesCulled;
         batchInstancesDrawn += other.batchInstancesDrawn;
         drawCalls += other.drawCalls;
+        trianglesDrawn += other.trianglesDrawn;
         return *this;
     }
 };

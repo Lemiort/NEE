@@ -49,14 +49,31 @@ struct ModelPart {
     std::uint32_t indexCount{};
 };
 
+struct IndexRange {
+    std::uint32_t firstIndex{};
+    std::uint32_t indexCount{};
+};
+
+// A simpler version of a model.
+struct ModelLod {
+    // How far it strays from the original, in the model's units.
+    float error{};
+    // One range per part of the model, in the same order.
+    std::vector<IndexRange> parts;
+};
+
 struct ModelData {
     std::vector<ModelVertex> vertices;
     std::vector<std::uint32_t> indices;
     // One per vertex, or empty for a mesh without a skeleton.
     std::vector<VertexSkin> skin;
-    // Together they cover all indices. Leave it empty in hand-made data to
-    // draw everything as one part.
+    // Together they cover the original indices, before the levels BuildLods
+    // appends. Leave it empty in hand-made data to draw everything as one
+    // part.
     std::vector<ModelPart> parts;
+    // Simpler and simpler levels, appended to the vertices and indices after
+    // the original; BuildLods fills them in.
+    std::vector<ModelLod> lods;
 };
 
 struct SkinnedModelData {

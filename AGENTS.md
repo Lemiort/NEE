@@ -5,6 +5,7 @@ This file contains short, actionable instructions for AI coding agents working o
 ## Key docs
 
 - `docs/pbr-plan.md` — the consolidated PBR migration plan and status (checked points).
+- `docs/large-scenes-plan.md` — step-by-step plan for LODs, instanced animation and GPU culling.
 - `PBR-MEMORY.md` — session memory for continuing the PBR migration; read it when picking that work up.
 
 ## Build
@@ -67,6 +68,7 @@ This section summarizes key conventions used throughout the codebase:
 | ---------------------- | --------------------------------------------------------------------------------------------------------- |
 | **Language Standard**  | Use **C++23** (`-std=c++23`) with `CMAKE_CXX_STANDARD=23` and `CMAKE_CXX_EXTENSIONS OFF`.                 |
 | **Memory Safety**      | Prefer smart pointers (`std::unique_ptr`, `std::shared_ptr`) and containers over raw pointers.            |
+| **References**         | Borrow by reference, or `std::optional<std::reference_wrapper<T>>` if optional; no raw pointers.          |
 | **Move Semantics**     | Implement move constructors/assignment where appropriate; use `std::move` to avoid copies.                |
 | **Exception Handling** | Reserve exceptions for truly exceptional cases; return `std::optional` or error codes otherwise.          |
 | **Testing**            | The project uses GoogleTest for unit testing; tests reside in the `tests/` directory.                     |

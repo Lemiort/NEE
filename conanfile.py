@@ -64,6 +64,7 @@ class NeeConan(ConanFile):
         self.requires("stb/cci.20230920")
         self.requires("assimp/6.0.5")
         self.requires("glaze/8.4.0")
+        self.requires("meshoptimizer/1.3")
 
     def build_requirements(self):
         """Declare what only NEE's own tests need."""

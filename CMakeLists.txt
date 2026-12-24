@@ -32,6 +32,7 @@ find_package(gsl-lite CONFIG REQUIRED)
 find_package(glaze CONFIG REQUIRED)
 find_package(Threads REQUIRED)
 find_package(imgui CONFIG REQUIRED)
+find_package(meshoptimizer CONFIG REQUIRED)
 
 # Conan ships Dear ImGui's platform and renderer backends as sources; build
 # the ones the engine uses.
@@ -99,6 +100,7 @@ PRIVATE
     spdlog::spdlog
     assimp::assimp
     glaze::glaze
+    meshoptimizer::meshoptimizer
 )
 
 if(NEE_BUILD_TESTS AND BUILD_TESTING)
