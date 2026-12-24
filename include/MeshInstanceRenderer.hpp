@@ -38,12 +38,8 @@ private:
         glm::mat4 world;
         glm::mat4 normal;
     };
-    struct Entry {
-        const MeshRenderCommand* command;
-        glm::mat4 world;
-    };
     GLuint buffer_{};
-    std::vector<Entry> entries_;
+    std::vector<const MeshRenderCommand*> visible_;
     std::vector<InstanceData> instances_;
 };
 

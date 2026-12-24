@@ -18,55 +18,58 @@ RenderStatistics MeshInstanceRenderer::Render(
     Shader* passShader) {
     static_assert(sizeof(InstanceData) == 2 * sizeof(glm::mat4));
     RenderStatistics counts;
-    entries_.clear();
-    for (const auto& command : commands) {
-        const glm::mat4 world = command.transform.ModelMatrix();
-        const Bounds& bounds = command.skin ? command.skin->get().GetBounds()
-                                            : command.mesh.get().GetBounds();
-        if (!frustum.Intersects(bounds.Transformed(world))) {
+    visible_.clear();
+    for (const MeshRenderCommand& command : commands) {
+        if (!frustum.Intersects(command.worldBounds)) {
             ++counts.meshesCulled;
             continue;
         }
-        entries_.push_back({&command, world});
+        visible_.push_back(&command);
     }
-    counts.meshesDrawn = entries_.size();
-    std::ranges::stable_sort(entries_, [&](const Entry& a, const Entry& b) {
-        const auto* meshA = &a.command->mesh.get();
-        const auto* meshB = &b.command->mesh.get();
+    counts.meshesDrawn = visible_.size();
+    std::ranges::stable_sort(visible_, [](const auto* a, const auto* b) {
+        const auto* meshA = &a->mesh.get();
+        const auto* meshB = &b->mesh.get();
         if (meshA != meshB) return std::less<const Mesh*>{}(meshA, meshB);
-        const auto* materialA = a.command->material.get();
-        const auto* materialB = b.command->material.get();
+        const auto* materialA = a->material.get();
+        const auto* materialB = b->material.get();
         if (materialA != materialB)
             return std::less<const Material*>{}(materialA, materialB);
-        return a.command->part < b.command->part;
+        return a->part < b->part;
     });
-    for (std::size_t begin = 0; begin < entries_.size();) {
+    for (std::size_t begin = 0; begin < visible_.size();) {
         std::size_t end = begin + 1;
-        const auto& first = *entries_[begin].command;
+        const MeshRenderCommand& first = *visible_[begin];
         // Each skinned mesh has a pose of its own, so they draw one by one.
-        while (!first.skin && end < entries_.size() &&
-               !entries_[end].command->skin &&
-               &entries_[end].command->mesh.get() == &first.mesh.get() &&
-               entries_[end].command->material == first.material &&
-               entries_[end].command->part == first.part)
+        while (!first.skin && end < visible_.size() &&
+               !visible_[end]->skin &&
+               &visible_[end]->mesh.get() == &first.mesh.get() &&
+               visible_[end]->material == first.material &&
+               visible_[end]->part == first.part)
             ++end;
-        const Material& material = *first.material;
+        // A command without a material, as the depth list's have, draws with
+        // the pass's shader.
+        if (first.material == nullptr) {
+            passShader->Use();
+        } else if (passShader != nullptr) {
+            first.material->UseWithShader(*passShader, 1.0F);
+        } else {
+            first.material->Use(1.0F);
+        }
         if (end - begin == 1 || bindings.instanceWorld < 0 ||
             bindings.instanceRotation < 0 || bindings.instanced < 0) {
             for (std::size_t index = begin; index < end; ++index) {
-                first.mesh.get().Draw(entries_[index].command->transform,
-                                      material, bindings, 1.0F, 0, 1,
-                                      passShader,
-                                      entries_[index].command->skin,
-                                      first.part);
+                const MeshRenderCommand& command = *visible_[index];
+                first.mesh.get().DrawGeometry(
+                    command.world, command.normal, bindings, 0, 1,
+                    command.skin, first.part);
                 ++counts.drawCalls;
             }
         } else {
             instances_.clear();
             for (std::size_t index = begin; index < end; ++index) {
-                instances_.push_back(
-                    {entries_[index].world,
-                     entries_[index].command->transform.NormalMatrix()});
+                instances_.push_back({visible_[index]->world,
+                                      visible_[index]->normal});
             }
             if (instances_.size() > static_cast<std::size_t>(
                                         std::numeric_limits<GLsizei>::max()) ||
@@ -86,10 +89,10 @@ RenderStatistics MeshInstanceRenderer::Render(
                               static_cast<GLsizeiptr>(instances_.size() *
                                                       sizeof(InstanceData)),
                               instances_.data(), GL_STREAM_DRAW);
-            first.mesh.get().Draw(first.transform, material, bindings, 1.0F,
-                                  buffer_,
-                                  static_cast<GLsizei>(instances_.size()),
-                                  passShader, std::nullopt, first.part);
+            first.mesh.get().DrawGeometry(
+                first.world, first.normal, bindings, buffer_,
+                static_cast<GLsizei>(instances_.size()), std::nullopt,
+                first.part);
             ++counts.drawCalls;
         }
         begin = end;
