@@ -5,6 +5,7 @@ This file contains short, actionable instructions for AI coding agents working o
 ## Key docs
 
 - `docs/pbr-plan.md` — the consolidated PBR migration plan and status (checked points).
+- `docs/large-scenes-plan.md` — step-by-step plan for LODs, instanced animation and GPU culling.
 - `PBR-MEMORY.md` — session memory for continuing the PBR migration; read it when picking that work up.
 
 ## Build
