@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <glm/ext/matrix_float4x4.hpp>
+#include <span>
 #include <vector>
 
 #include "Animation.hpp"
@@ -71,6 +72,15 @@ public:
     // The box around the mesh in all frames of clip `clip`, for culling.
     // Throws std::out_of_range when there is no such clip.
     [[nodiscard]] const Bounds& GetClipBounds(std::size_t clip) const;
+    // The clips' baked shape: where each clip's frames start in the joint
+    // matrices, how many frames and joints there are, for shaders that work
+    // a group's poses out from clip and time.
+    [[nodiscard]] std::span<const BakedClip> GetClips() const noexcept {
+        return clips_;
+    }
+    [[nodiscard]] std::size_t GetJointCount() const noexcept {
+        return jointCount_;
+    }
     // The pose of `seconds` into clip `clip`: the two frames the time falls
     // between and how far into the first. Time wraps around at the end of
     // the clip. Throws std::out_of_range when there is no such clip.

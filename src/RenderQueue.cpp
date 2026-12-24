@@ -162,6 +162,10 @@ void RenderQueue::SubmitOpaqueBatch(const MeshBatch& batch) {
     opaqueBatches_.emplace_back(batch);
 }
 
+void RenderQueue::SubmitInstances(const InstanceGroup& group, float seconds) {
+    instances_.push_back({group, seconds});
+}
+
 void RenderQueue::SubmitParticles(const ParticleSystem& particles) {
     particles_.push_back({.particles = particles});
 }
@@ -181,6 +185,7 @@ void RenderQueue::Clear() noexcept {
     billboards_.clear();
     particles_.clear();
     opaqueBatches_.clear();
+    instances_.clear();
     text_.clear();
     debugLines_.clear();
 }
@@ -212,6 +217,11 @@ std::span<const BillboardRenderCommand> RenderQueue::GetBillboards()
 std::span<const std::reference_wrapper<const MeshBatch>>
 RenderQueue::GetOpaqueBatches() const noexcept {
     return opaqueBatches_;
+}
+
+std::span<const InstanceGroupCommand> RenderQueue::GetInstances()
+    const noexcept {
+    return instances_;
 }
 
 std::span<const ParticleRenderCommand> RenderQueue::GetParticles()

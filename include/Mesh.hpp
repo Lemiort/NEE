@@ -45,8 +45,19 @@ struct MeshShaderBindings {
     GLint instanceRotation{-1};
     GLint instanced{-1};
     GLint skinned{-1};
+    GLint grouped{-1};
 
     [[nodiscard]] static MeshShaderBindings FromShader(const Shader& shader);
+};
+
+// An indirect draw of geometry the GPU's culling pass prepared: the
+// glDrawElementsIndirect commands the caller has bound, `drawCount` of
+// them from byte offset `offset`, `stride` bytes apart. Each command names
+// the level, part and share of the visible list it draws.
+struct IndirectDraw {
+    GLintptr offset{};
+    GLsizei drawCount{};
+    GLintptr stride{};
 };
 
 // Imports the model at `path` on the calling thread: pure CPU, no GL, so an
@@ -96,6 +107,11 @@ public:
     [[nodiscard]] std::span<const ModelPart> GetParts() const noexcept {
         return parts_;
     }
+    // The surface area of `part` in the original, before posing. Throws
+    // std::out_of_range past the last part.
+    [[nodiscard]] float GetPartArea(std::size_t part) const {
+        return partAreas_.at(part);
+    }
     void SetMaterial(std::shared_ptr<Material> material) override;
     void Render(const Camera& cam) override;
     // Without `skin` a mesh with a skeleton draws as stored in its file;
@@ -109,15 +125,25 @@ public:
     // The geometry of the mesh, or of one of its parts, drawn with the
     // shader already in use and the matrices the caller has worked out. With
     // `baked`, the pose comes from the baked joint matrices and instance
-    // poses the caller has bound.
-    void DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
-                      const MeshShaderBindings& bindings, GLuint instanceBuffer,
-                      GLsizei instanceCount, SkinRef skin,
-                      std::optional<std::size_t> part, std::size_t lod = 0,
-                      bool baked = false) const;
+    // poses the caller has bound. With `indirect`, the geometry the
+    // commands describe draws instead, grouped: the shader reads the
+    // instance's matrices and pose from the group's buffers.
+    void DrawGeometry(
+        const glm::mat4& world, const glm::mat4& normal,
+        const MeshShaderBindings& bindings, GLuint instanceBuffer,
+        GLsizei instanceCount, SkinRef skin, std::optional<std::size_t> part,
+        std::size_t lod = 0, bool baked = false,
+        std::optional<IndirectDraw> indirect = std::nullopt) const;
     // The last level whose error is not larger than `allowedError`, in the
     // model's units; level 0 is the original.
     [[nodiscard]] std::size_t SelectLod(float allowedError) const;
+    // Where the triangles of `part` at `lod` begin in the index buffer,
+    // with the same indexing as GetNumFaces.
+    [[nodiscard]] std::size_t GetPartFirstIndex(std::size_t lod,
+                                                std::size_t part) const;
+    // How far level `lod` strays from the original, in the model's units;
+    // level 0 does not stray. Throws std::out_of_range past the last level.
+    [[nodiscard]] float GetLodError(std::size_t lod) const;
 
 private:
     // Validation, bounds and GPU upload shared by both constructors;
@@ -131,6 +157,7 @@ private:
     // For each joint, the box around the vertices it moves, before posing.
     std::vector<Bounds> jointBounds_;
     std::vector<ModelPart> parts_;
+    std::vector<float> partAreas_;
     // Simpler levels, as BuildLods appended them to the indices; level 0,
     // the original, is not among them.
     std::vector<ModelLod> lods_;
