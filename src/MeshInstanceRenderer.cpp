@@ -24,27 +24,29 @@ RenderStatistics MeshInstanceRenderer::Render(
             ++counts.meshesCulled;
             continue;
         }
-        visible_.push_back(&command);
+        visible_.emplace_back(command);
     }
     counts.meshesDrawn = visible_.size();
-    std::ranges::stable_sort(visible_, [](const auto* a, const auto* b) {
-        const auto* meshA = &a->mesh.get();
-        const auto* meshB = &b->mesh.get();
-        if (meshA != meshB) return std::less<const Mesh*>{}(meshA, meshB);
-        const auto* materialA = a->material.get();
-        const auto* materialB = b->material.get();
-        if (materialA != materialB)
-            return std::less<const Material*>{}(materialA, materialB);
-        return a->part < b->part;
-    });
+    std::ranges::stable_sort(
+        visible_, [](const MeshRenderCommand& a, const MeshRenderCommand& b) {
+            const auto* meshA = &a.mesh.get();
+            const auto* meshB = &b.mesh.get();
+            if (meshA != meshB) return std::less<const Mesh*>{}(meshA, meshB);
+            const auto* materialA = a.material.get();
+            const auto* materialB = b.material.get();
+            if (materialA != materialB)
+                return std::less<const Material*>{}(materialA, materialB);
+            return a.part < b.part;
+        });
     for (std::size_t begin = 0; begin < visible_.size();) {
         std::size_t end = begin + 1;
-        const MeshRenderCommand& first = *visible_[begin];
+        const MeshRenderCommand& first = visible_[begin];
         // Each skinned mesh has a pose of its own, so they draw one by one.
-        while (!first.skin && end < visible_.size() && !visible_[end]->skin &&
-               &visible_[end]->mesh.get() == &first.mesh.get() &&
-               visible_[end]->material == first.material &&
-               visible_[end]->part == first.part)
+        while (!first.skin && end < visible_.size() &&
+               !visible_[end].get().skin &&
+               &visible_[end].get().mesh.get() == &first.mesh.get() &&
+               visible_[end].get().material == first.material &&
+               visible_[end].get().part == first.part)
             ++end;
         // A command without a material, as the depth list's have, draws with
         // the pass's shader.
@@ -58,7 +60,7 @@ RenderStatistics MeshInstanceRenderer::Render(
         if (end - begin == 1 || bindings.instanceWorld < 0 ||
             bindings.instanceRotation < 0 || bindings.instanced < 0) {
             for (std::size_t index = begin; index < end; ++index) {
-                const MeshRenderCommand& command = *visible_[index];
+                const MeshRenderCommand& command = visible_[index];
                 first.mesh.get().DrawGeometry(command.world, command.normal,
                                               bindings, 0, 1, command.skin,
                                               first.part);
@@ -67,8 +69,8 @@ RenderStatistics MeshInstanceRenderer::Render(
         } else {
             instances_.clear();
             for (std::size_t index = begin; index < end; ++index) {
-                instances_.push_back(
-                    {visible_[index]->world, visible_[index]->normal});
+                const MeshRenderCommand& command = visible_[index];
+                instances_.push_back({command.world, command.normal});
             }
             if (instances_.size() > static_cast<std::size_t>(
                                         std::numeric_limits<GLsizei>::max()) ||

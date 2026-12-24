@@ -39,7 +39,7 @@ private:
         glm::mat4 normal;
     };
     GLuint buffer_{};
-    std::vector<const MeshRenderCommand*> visible_;
+    std::vector<std::reference_wrapper<const MeshRenderCommand>> visible_;
     std::vector<InstanceData> instances_;
 };
 

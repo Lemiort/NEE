@@ -20,7 +20,7 @@ them, outfits and city blocks are the game's job and **out of scope**.
 4. After every numbered task: build, then run all tests. Fix failures before
    going on. Never weaken or delete a test to make it pass.
 5. Follow `AGENTS.md`. Write comments only for what the code does not show.
-6. A step is done when everything under its "Done when" is true. Tick its box
+6. A step is done when everything under its "is done when" is true. Tick its box
    under "Progress" in the same pull request.
 
 ```bash
@@ -145,8 +145,8 @@ its header.
 skin, part)`, which draws in the shader already in use. `Draw` sets the
   material, then calls it.
 - In `MeshInstanceRenderer::Render`, cull with `command.worldBounds`, keep a
-  `std::vector<const MeshRenderCommand*>` of the visible commands, and sort it
-  by mesh, material and part.
+  `std::vector<std::reference_wrapper<const MeshRenderCommand>>` of the visible
+  commands, and sort it by mesh, material and part.
 - Set the material once per group of equal commands: `passShader->Use()` when
   the command has no material, `UseWithShader` with a pass shader, else `Use`.
 - Fill the instance buffer from `command.world` and `command.normal`.
@@ -170,7 +170,7 @@ cd build/build/Release
   --gtest_filter='*DISABLED_Benchmark*'
 ```
 
-### Done when
+### Step 1 is done when
 
 - All tests pass and the demo looks the same as before.
 - 10,000 static meshes with shadows take less than 5 ms of CPU time, submitting
@@ -182,7 +182,7 @@ cd build/build/Release
 
 Needs: step 1.
 
-### Design
+### Step 2 design
 
 - A LOD is a second, shorter list of indices over the **same vertices**. It
   works for static and skinned meshes alike and costs only index memory.
@@ -353,7 +353,7 @@ Files: `include/Mesh.hpp`, `src/Mesh.cpp`.
   fewer, and with `lodPixelError = 0` both draw all; two objects at different
   levels are not merged into one draw.
 
-### Done when
+### Step 2 is done when
 
 - Tests pass, and screenshots of the demo with `lodPixelError` 0 and 1 show no
   visible difference. Look closely at gaps between body parts, which are
@@ -365,7 +365,7 @@ Files: `include/Mesh.hpp`, `src/Mesh.cpp`.
 
 Needs: step 2.
 
-### Design
+### Step 3 design
 
 - **Baking** means sampling each clip 30 times a second at load and storing the
   joint matrices in one GPU buffer that all characters share. The mannequin's
@@ -428,7 +428,7 @@ std::size_t clip; float seconds; };` and `SubmitOpaqueMesh` overloads taking
 - `DISABLED_BenchmarkSkinnedMeshes`: 1,000 and 10,000 mannequins in all four
   clips with different times.
 
-### Done when
+### Step 3 is done when
 
 - Tests pass, and 1,000 mannequins in one material use one draw call per level
   and pass.
@@ -440,7 +440,7 @@ std::size_t clip; float seconds; };` and `SubmitOpaqueMesh` overloads taking
 Needs: step 3. Steps 1 to 3 still handle every object on the CPU, which is fine
 for thousands but not for 100,000.
 
-### Design
+### Step 4 design
 
 - The game puts many copies of one mesh into an `InstanceGroup`. The CPU then
   submits **one** item, and a compute shader decides for every copy whether it
@@ -524,7 +524,7 @@ GL_SHADER_STORAGE_BARRIER_BIT)`.
   material, seen from the ground and from above, with shadows. Time the GPU
   with `GL_TIMESTAMP` queries.
 
-### Done when
+### Step 4 is done when
 
 - Tests pass, also with Mesa's software renderer in CI.
 - 100,000 mannequins with shadows run at 60 FPS or better. If not, report the
@@ -567,7 +567,7 @@ above took 1.4 ms of GPU time with `GL_POINTS`.
 - Nothing is drawn both as a mesh and as a dot.
 - Extend the benchmark with 10,000,000 instances seen from above.
 
-### Done when
+### Step 5 is done when
 
 - Tests pass, and a slow zoom from above down to the ground shows no line where
   dots begin and no flicker while the camera stands still.
