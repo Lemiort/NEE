@@ -96,6 +96,10 @@ public:
         const noexcept;
     [[nodiscard]] std::span<const MeshRenderCommand> GetTransparentMeshes()
         const noexcept;
+    // The meshes the shadow passes draw; their commands carry no material,
+    // which the depth shader ignores anyway.
+    [[nodiscard]] std::span<const MeshRenderCommand> GetDepthMeshes()
+        const noexcept;
     [[nodiscard]] std::span<const BillboardRenderCommand> GetBillboards()
         const noexcept;
     [[nodiscard]] std::span<const std::reference_wrapper<const MeshBatch>>
@@ -109,6 +113,7 @@ public:
 private:
     std::vector<MeshRenderCommand> opaqueMeshes_;
     std::vector<MeshRenderCommand> transparentMeshes_;
+    std::vector<MeshRenderCommand> depthMeshes_;
     std::vector<BillboardRenderCommand> billboards_;
     std::vector<ParticleRenderCommand> particles_;
     std::vector<std::reference_wrapper<const MeshBatch>> opaqueBatches_;

@@ -30,6 +30,10 @@ void RenderQueue::SubmitOpaqueMesh(const Mesh& mesh, const Transform& transform,
                              .material = std::move(material),
                              .skin = skin});
     FillWork(opaqueMeshes_.back(), mesh, transform, skin);
+    depthMeshes_.push_back({.mesh = mesh,
+                            .transform = transform,
+                            .skin = skin});
+    FillWork(depthMeshes_.back(), mesh, transform, skin);
 }
 
 void RenderQueue::SubmitOpaqueMesh(
@@ -38,15 +42,37 @@ void RenderQueue::SubmitOpaqueMesh(
     if (materials.size() != mesh.GetParts().size()) {
         throw std::invalid_argument("A mesh takes one material per part");
     }
+    bool everyPartHasMaterial = true;
     for (std::size_t part = 0; part < materials.size(); ++part) {
-        if (materials[part] == nullptr)
+        if (materials[part] == nullptr) {
+            everyPartHasMaterial = false;
             continue;
+        }
         opaqueMeshes_.push_back({.mesh = mesh,
                                  .transform = transform,
                                  .material = materials[part],
                                  .skin = skin,
                                  .part = part});
         FillWork(opaqueMeshes_.back(), mesh, transform, skin);
+    }
+    // The depth shader ignores materials: the whole mesh casts shadows in
+    // one command when every part has a material, and only the parts that
+    // do otherwise.
+    if (everyPartHasMaterial) {
+        depthMeshes_.push_back({.mesh = mesh,
+                                .transform = transform,
+                                .skin = skin});
+        FillWork(depthMeshes_.back(), mesh, transform, skin);
+    } else {
+        for (std::size_t part = 0; part < materials.size(); ++part) {
+            if (materials[part] == nullptr)
+                continue;
+            depthMeshes_.push_back({.mesh = mesh,
+                                    .transform = transform,
+                                    .skin = skin,
+                                    .part = part});
+            FillWork(depthMeshes_.back(), mesh, transform, skin);
+        }
     }
 }
 
@@ -86,6 +112,7 @@ void RenderQueue::SubmitDebugLine(const DebugLineRenderCommand& line) {
 void RenderQueue::Clear() noexcept {
     opaqueMeshes_.clear();
     transparentMeshes_.clear();
+    depthMeshes_.clear();
     billboards_.clear();
     particles_.clear();
     opaqueBatches_.clear();
@@ -105,6 +132,11 @@ std::span<const MeshRenderCommand> RenderQueue::GetOpaqueMeshes()
 std::span<const MeshRenderCommand> RenderQueue::GetTransparentMeshes()
     const noexcept {
     return transparentMeshes_;
+}
+
+std::span<const MeshRenderCommand> RenderQueue::GetDepthMeshes()
+    const noexcept {
+    return depthMeshes_;
 }
 
 std::span<const BillboardRenderCommand> RenderQueue::GetBillboards()
