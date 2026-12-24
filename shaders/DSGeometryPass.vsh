@@ -16,6 +16,8 @@ in vec4 s_vNormal;
 in vec2 s_vUV;
 in vec4 s_vTangent; // w: sign of the bitangent
 
+#include "skinning.glsl"
+
  out vec3 Tangent;
  out float BitangentSign;
  out vec2 UV;
@@ -26,13 +28,17 @@ void main()
 {                                                                             
 	mat4 world = instanced ? instanceWorld : gWorld;
 	mat4 normalMatrix = instanced ? instanceRotation : mRotate;
-	gl_Position = gVC*world *vec4(s_vPosition, 1.0);
+	vec3 position = SkinPosition(s_vPosition);
+	vec3 normal = s_vNormal.xyz;
+	vec3 tangent = s_vTangent.xyz;
+	SkinNormalAndTangent(normal, tangent);
+	gl_Position = gVC*world *vec4(position, 1.0);
 	//gl_Position = gWorld *vec4(s_vPosition, 1.0);	
-	fN = (normalMatrix * vec4(s_vNormal.xyz, 0.0)).xyz;
+	fN = (normalMatrix * vec4(normal, 0.0)).xyz;
 	//fL=-dLightDir;
 	//fE=(gVC*gWorld*vec4(s_vCamPos,1)).xyz;
 	UV=s_vUV * uvScale.xy;
-	Position  = (world*vec4(s_vPosition,1.0));
+	Position  = (world*vec4(position,1.0));
 
 	/*float temp=length(-(gWorld*vec4(1,1,1,1.0)).xyz+pLightPos);
 	power=pLightInt*pow(temp,-2);
@@ -40,6 +46,6 @@ void main()
 	sR=((gWorld*vec4(1,1,1,1.0)).xyz-sLightPos);*/
 
 	// No normalize: a zero tangent would give NaN; the fragment shader checks.
-	Tangent=(normalMatrix * vec4(s_vTangent.xyz, 0.0)).xyz;
+	Tangent=(normalMatrix * vec4(tangent, 0.0)).xyz;
 	BitangentSign=s_vTangent.w;
 }

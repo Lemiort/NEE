@@ -18,6 +18,7 @@
 #include "Material.hpp"
 #include "MaterialObject.hpp"
 #include "ModelLoader.hpp"
+#include "SkinPalette.hpp"
 #include "Transformable.hpp"
 #include "VertexArray.hpp"
 
@@ -36,11 +37,14 @@ struct MeshShaderBindings {
     GLint normal{};
     GLint uv{};
     GLint tangent{};
+    GLint joints{-1};
+    GLint weights{-1};
     GLint world{};
     GLint rotation{};
     GLint instanceWorld{-1};
     GLint instanceRotation{-1};
     GLint instanced{-1};
+    GLint skinned{-1};
 
     [[nodiscard]] static MeshShaderBindings FromShader(const Shader& shader);
 };
@@ -51,6 +55,13 @@ struct MeshShaderBindings {
 // import is a runtime error, and allocation failures are logged and
 // rethrown.
 ModelData LoadModelData(const std::string& path);
+
+// LoadModelData for LoadSkinnedModel: the same contract and exceptions.
+SkinnedModelData LoadSkinnedModelData(const std::string& path);
+
+// The same for LoadAnimationClips.
+std::vector<AnimationClip> LoadAnimationClipData(const std::string& path,
+                                                 const Skeleton& skeleton);
 
 class Mesh : public MaterialObject, public Transformable {
 public:
@@ -68,6 +79,11 @@ public:
     [[nodiscard]] int GetNumVerts() const;
     // The box around the model's vertices, in model space.
     [[nodiscard]] const Bounds& GetBounds() const noexcept { return bounds_; }
+    // The same box after `jointMatrices` pose the mesh; GetBounds for a mesh
+    // without a skeleton. Throws std::invalid_argument when the mesh uses more
+    // joints than given.
+    [[nodiscard]] Bounds GetPosedBounds(
+        std::span<const glm::mat4> jointMatrices) const;
     // Its parts, each of which can be drawn with a material of its own; at
     // least one.
     [[nodiscard]] std::span<const ModelPart> GetParts() const noexcept {
@@ -75,11 +91,12 @@ public:
     }
     void SetMaterial(std::shared_ptr<Material> material) override;
     void Render(const Camera& cam) override;
-    // Without `part` all parts draw in the one material.
+    // Without `skin` a mesh with a skeleton draws as stored in its file;
+    // without `part` all parts draw in the one material.
     void Draw(const Transform& transform, const Material& material,
               const MeshShaderBindings& bindings, float opacity = 1.0F,
               GLuint instanceBuffer = 0, GLsizei instanceCount = 1,
-              Shader* passShader = nullptr,
+              Shader* passShader = nullptr, SkinRef skin = std::nullopt,
               std::optional<std::size_t> part = std::nullopt) const;
 
 private:
@@ -89,8 +106,10 @@ private:
     void InitFromModelData(ModelData&& modelData, const std::string& source);
     // Attribute locations can differ for custom pass shaders. Cache each layout
     // once, including separate layouts for individual and instanced draws.
-    mutable std::map<std::array<GLint, 6>, VertexArray> vertexArrays_;
+    mutable std::map<std::array<GLint, 8>, VertexArray> vertexArrays_;
     Bounds bounds_;
+    // For each joint, the box around the vertices it moves, before posing.
+    std::vector<Bounds> jointBounds_;
     std::vector<ModelPart> parts_;
     int faceCount_{};
     int vertexCount_{};

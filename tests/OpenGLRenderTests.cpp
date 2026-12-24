@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <glm/ext/matrix_clip_space.hpp>
+#include <glm/ext/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/vector_relational.hpp>
 #include <limits>
@@ -22,6 +23,7 @@
 #include <tuple>
 #include <vector>
 
+#include "Animation.hpp"
 #include "AsyncAssetLoader.hpp"
 #include "Billboard.hpp"
 #include "BloomPass.hpp"
@@ -49,6 +51,7 @@
 #include "Screenshot.hpp"
 #include "Shader.hpp"
 #include "ShadowMapFBO.hpp"
+#include "SkinPalette.hpp"
 #include "Skybox.hpp"
 #include "TextRenderer.hpp"
 #include "Texture.hpp"
@@ -3275,6 +3278,163 @@ TEST_F(OpenGLRender, WorkerBuiltMeshBatchMatchesTheDirectOne) {
     EXPECT_EQ(glGetError(), GL_NO_ERROR);
 }
 
+// The mesh with its vertices moved by the joints on the CPU.
+ModelData BakePose(const ModelData& model,
+                   const std::vector<glm::mat4>& joints) {
+    ModelData baked{.vertices = model.vertices, .indices = model.indices};
+    for (std::size_t index = 0; index < baked.vertices.size(); ++index) {
+        const VertexSkin& skin = model.skin[index];
+        glm::mat4 matrix{0.0F};
+        for (std::size_t slot = 0; slot < skin.joints.size(); ++slot)
+            matrix += skin.weights[slot] * joints[skin.joints[slot]];
+        ModelVertex& vertex = baked.vertices[index];
+        const glm::vec3 position =
+            matrix * glm::vec4(glm::make_vec3(vertex.position.data()), 1.0F);
+        const glm::vec3 normal =
+            glm::normalize(glm::transpose(glm::inverse(glm::mat3(matrix))) *
+                           glm::make_vec3(vertex.normal.data()));
+        const glm::vec3 tangent =
+            glm::mat3(matrix) * glm::make_vec3(vertex.tangent.data());
+        vertex.position = {position.x, position.y, position.z};
+        vertex.normal = {normal.x, normal.y, normal.z};
+        vertex.tangent = {tangent.x, tangent.y, tangent.z, vertex.tangent[3]};
+    }
+    return baked;
+}
+
+// Two metres of cube bound to one joint.
+ModelData OneJointCube() {
+    ModelData cube =
+        LoadModelData(Asset("models/cube2x2x2.obj").string());
+    cube.skin.assign(cube.vertices.size(),
+                     VertexSkin{.weights = {1.0F, 0.0F, 0.0F, 0.0F}});
+    return cube;
+}
+
+TEST_F(OpenGLRender, SkinnedMeshLightsAndCastsShadowsLikeItsBakedPose) {
+    Pipelines pipelines = MakePipelines();
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    material->SetNormalTexture(SolidTexture({128, 128, 255, 255}));
+    SkinnedModelData mannequin =
+        LoadSkinnedModelData(Asset("models/Mannequin.glb").string());
+    AnimationSet& animations = mannequin.animations;
+    const Skeleton& skeleton = animations.skeleton;
+    animations.clips = LoadAnimationClipData(
+        Asset("models/MannequinClips.glb").string(), skeleton);
+    Pose pose = SampleClip(
+        skeleton,
+        animations.clips.at(animations.FindClip("Jog_Fwd_Loop").value()), 0.3F);
+    // An uneven scale tells apart normals moved like positions.
+    pose.front().scale = {1.0F, 1.4F, 0.7F};
+    const auto joints = ComputeJointMatrices(skeleton, pose);
+    const Mesh bakedMesh(gsl_lite::not_null{material},
+                         BakePose(mannequin.mesh, joints));
+    const Mesh skinnedMesh(gsl_lite::not_null{material},
+                           std::move(mannequin.mesh));
+    const Mesh wall(gsl_lite::not_null{material},
+                    Asset("models/cube2x2x2.obj").string());
+    SkinPalette palette;
+    palette.Update(skinnedMesh, joints);
+
+    const Transform transform{.position = {0.3F, -1.1F, -3.0F},
+                              .rotationDegrees = {0.0F, 60.0F, 0.0F}};
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    const std::array<DirectionalLight, 1> suns{
+        DirectionalLight(-0.6F, -0.2F, -1.0F, 1.0F, 1.0F, 1.0F, 4.0_lx)};
+    const auto render = [&](const Mesh* mesh, SkinRef skin, bool forward) {
+        RenderQueue queue;
+        queue.SubmitOpaqueMesh(wall,
+                               Transform{.position = {0.0F, 0.0F, -5.5F},
+                                         .scale = {10.0F, 10.0F, 0.5F}},
+                               material);
+        if (mesh != nullptr)
+            queue.SubmitOpaqueMesh(*mesh, transform, material, skin);
+        const SceneView view{
+            .camera = camera, .directionalLights = suns, .queue = queue};
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (forward)
+            pipelines.forward->Render(view, *pipelines.gBuffer,
+                                      *pipelines.postProcess);
+        else
+            pipelines.deferred->Render(view, *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize,
+                                kSize);
+    };
+    const auto differingPixels = [](const std::vector<float>& left,
+                                    const std::vector<float>& right) {
+        std::size_t count = 0;
+        for (std::size_t pixel = 0; pixel < left.size(); pixel += 4)
+            count += std::abs(left[pixel] - right[pixel]) > 0.02F ? 1 : 0;
+        return count;
+    };
+    for (const bool forward : {false, true}) {
+        SCOPED_TRACE(forward ? "forward" : "deferred");
+        const auto baked = render(&bakedMesh, {}, forward);
+        const auto skinned = render(&skinnedMesh, palette, forward);
+        // The mannequin and its shadow cover a good part of the frame, and the
+        // pose changes a good part of that.
+        EXPECT_GT(differingPixels(baked, render(nullptr, {}, forward)), 1000U);
+        EXPECT_GT(differingPixels(baked, render(&skinnedMesh, {}, forward)),
+                  300U);
+        // Rounding may move a few pixels on the outlines.
+        EXPECT_LE(differingPixels(baked, skinned), 20U);
+    }
+}
+
+TEST_F(OpenGLRender, SkinnedMeshesAreCulledWhereTheirPoseIs) {
+    Pipelines pipelines = MakePipelines();
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetEmissiveColor({0.3F, 0.7F, 0.9F});
+    const Mesh mesh(gsl_lite::not_null{material}, OneJointCube());
+    const auto palette = [&mesh](const glm::vec3& offset) {
+        SkinPalette moved;
+        moved.Update(mesh, std::array{glm::translate(glm::mat4(1.0F), offset)});
+        return moved;
+    };
+    const SkinPalette away = palette({50.0F, 0.0F, 0.0F});
+    const SkinPalette back = palette({-50.0F, 0.0F, 0.0F});
+    EXPECT_EQ(away.GetBounds().min, glm::vec3(49.0F, -1.0F, -1.0F));
+
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(mesh, Transform{.position = {0.0F, 0.0F, -5.0F}},
+                           material, away);
+    EXPECT_EQ(RenderAndRead(pipelines, queue, kSize / 2, kSize / 2)[1], 0);
+    EXPECT_EQ(pipelines.deferred->GetStatistics().meshesCulled, 1U);
+
+    queue.Clear();
+    queue.SubmitOpaqueMesh(mesh, Transform{.position = {50.0F, 0.0F, -5.0F}},
+                           material, back);
+    EXPECT_GT(RenderAndRead(pipelines, queue, kSize / 2, kSize / 2)[1], 0);
+    EXPECT_EQ(pipelines.deferred->GetStatistics().meshesDrawn, 1U);
+}
+
+TEST_F(OpenGLRender, CharactersSharingAMeshKeepTheirOwnPoses) {
+    Pipelines pipelines = MakePipelines();
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetEmissiveColor({0.3F, 0.7F, 0.9F});
+    const Mesh mesh(gsl_lite::not_null{material}, OneJointCube());
+    SkinPalette left;
+    left.Update(mesh, std::array{glm::translate(glm::mat4(1.0F),
+                                                glm::vec3(-3.0F, 0.0F, 0.0F))});
+    SkinPalette right;
+    right.Update(mesh, std::array{glm::translate(glm::mat4(1.0F),
+                                                 glm::vec3(3.0F, 0.0F, 0.0F))});
+    RenderQueue queue;
+    const Transform transform{.position = {0.0F, 0.0F, -8.0F}};
+    queue.SubmitOpaqueMesh(mesh, transform, material, left);
+    queue.SubmitOpaqueMesh(mesh, transform, material, right);
+    // x = 3 m, 8 m away under a 60 degree view, is 42 pixels off the center.
+    EXPECT_GT(RenderAndRead(pipelines, queue, kSize / 2 - 42, kSize / 2)[1], 0);
+    EXPECT_GT(RenderAndRead(pipelines, queue, kSize / 2 + 42, kSize / 2)[1], 0);
+    EXPECT_EQ(RenderAndRead(pipelines, queue, kSize / 2, kSize / 2)[1], 0);
+    EXPECT_EQ(pipelines.deferred->GetStatistics().drawCalls, 2U);
+}
+
 // Two squares facing the camera, a part each: the left one around x = -1, the
 // right one around x = 1.
 ModelData TwoPartModel() {
@@ -3308,7 +3468,14 @@ TEST_F(OpenGLRender, EachPartOfAMeshDrawsInItsOwnMaterial) {
     };
     const auto red = glowing({1.0F, 0.0F, 0.0F});
     const auto green = glowing({0.0F, 1.0F, 0.0F});
-    const Mesh mesh(gsl_lite::not_null{red}, TwoPartModel());
+    ModelData still = TwoPartModel();
+    ModelData skinned = still;
+    skinned.skin.assign(skinned.vertices.size(),
+                        VertexSkin{.weights = {1.0F, 0.0F, 0.0F, 0.0F}});
+    const Mesh stillMesh(gsl_lite::not_null{red}, std::move(still));
+    const Mesh skinnedMesh(gsl_lite::not_null{red}, std::move(skinned));
+    SkinPalette palette;
+    palette.Update(skinnedMesh, std::array{glm::mat4(1.0F)});
     // x = 1 m, 4 m away under a 60 degree view, is 28 pixels off the center.
     constexpr int kLeft = kSize / 2 - 28;
     constexpr int kRight = kSize / 2 + 28;
@@ -3316,49 +3483,72 @@ TEST_F(OpenGLRender, EachPartOfAMeshDrawsInItsOwnMaterial) {
     const Transform behindIt{.position = {0.0F, 0.0F, -4.5F}};
     using Materials = std::array<std::shared_ptr<const Material>, 2>;
 
+    for (const bool isSkinned : {false, true}) {
+        SCOPED_TRACE(isSkinned ? "skinned" : "static");
+        const Mesh& mesh = isSkinned ? skinnedMesh : stillMesh;
+        const SkinRef skin = isSkinned ? SkinRef{palette} : std::nullopt;
+        RenderQueue queue;
+        queue.SubmitOpaqueMesh(mesh, transform, Materials{red, green}, skin);
+        // A second one, so that static parts are drawn instanced.
+        queue.SubmitOpaqueMesh(mesh, behindIt, Materials{red, green}, skin);
+        const auto left = RenderAndRead(pipelines, queue, kLeft, kSize / 2);
+        EXPECT_GT(left[0], 0);
+        EXPECT_EQ(left[1], 0);
+        const auto right = RenderAndRead(pipelines, queue, kRight, kSize / 2);
+        EXPECT_EQ(right[0], 0);
+        EXPECT_GT(right[1], 0);
+        EXPECT_EQ(pipelines.deferred->GetStatistics().drawCalls,
+                  isSkinned ? 4U : 2U);
+        const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+        const auto lightAt = [&](const std::vector<float>& light, int x) {
+            const auto pixel =
+                static_cast<std::size_t>(kSize / 2 * kSize + x) * 4;
+            return glm::make_vec3(&light.at(pixel));
+        };
+        pipelines.forward->Render({.camera = camera, .queue = queue},
+                                  *pipelines.gBuffer, *pipelines.postProcess);
+        const auto light = ReadFloatTexture(
+            pipelines.gBuffer->GetLightTexture(), kSize, kSize);
+        EXPECT_GT(lightAt(light, kLeft).r, 0.0F);
+        EXPECT_EQ(lightAt(light, kLeft).g, 0.0F);
+        EXPECT_EQ(lightAt(light, kRight).r, 0.0F);
+        EXPECT_GT(lightAt(light, kRight).g, 0.0F);
+
+        // One material on every part still tells the parts apart.
+        queue.Clear();
+        queue.SubmitOpaqueMesh(mesh, transform, Materials{red, red}, skin);
+        EXPECT_GT(RenderAndRead(pipelines, queue, kLeft, kSize / 2)[0], 0);
+        EXPECT_GT(RenderAndRead(pipelines, queue, kRight, kSize / 2)[0], 0);
+
+        queue.Clear();
+        queue.SubmitOpaqueMesh(mesh, transform, Materials{nullptr, green},
+                               skin);
+        EXPECT_EQ(RenderAndRead(pipelines, queue, kLeft, kSize / 2)[0], 0);
+        EXPECT_GT(RenderAndRead(pipelines, queue, kRight, kSize / 2)[1], 0);
+    }
+
     RenderQueue queue;
-    queue.SubmitOpaqueMesh(mesh, transform, Materials{red, green});
-    // A second one, so that the parts are drawn instanced.
-    queue.SubmitOpaqueMesh(mesh, behindIt, Materials{red, green});
-    const auto left = RenderAndRead(pipelines, queue, kLeft, kSize / 2);
-    EXPECT_GT(left[0], 0);
-    EXPECT_EQ(left[1], 0);
-    const auto right = RenderAndRead(pipelines, queue, kRight, kSize / 2);
-    EXPECT_EQ(right[0], 0);
-    EXPECT_GT(right[1], 0);
-    EXPECT_EQ(pipelines.deferred->GetStatistics().drawCalls, 2U);
-    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
-    const auto lightAt = [&](const std::vector<float>& light, int x) {
-        const auto pixel = static_cast<std::size_t>(kSize / 2 * kSize + x) * 4;
-        return glm::make_vec3(&light.at(pixel));
-    };
-    pipelines.forward->Render({.camera = camera, .queue = queue},
-                              *pipelines.gBuffer, *pipelines.postProcess);
-    const auto light =
-        ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize, kSize);
-    EXPECT_GT(lightAt(light, kLeft).r, 0.0F);
-    EXPECT_EQ(lightAt(light, kLeft).g, 0.0F);
-    EXPECT_EQ(lightAt(light, kRight).r, 0.0F);
-    EXPECT_GT(lightAt(light, kRight).g, 0.0F);
-
-    // One material on every part still tells the parts apart.
-    queue.Clear();
-    queue.SubmitOpaqueMesh(mesh, transform, Materials{red, red});
-    EXPECT_GT(RenderAndRead(pipelines, queue, kLeft, kSize / 2)[0], 0);
-    EXPECT_GT(RenderAndRead(pipelines, queue, kRight, kSize / 2)[0], 0);
-
-    queue.Clear();
-    queue.SubmitOpaqueMesh(mesh, transform, Materials{nullptr, green});
-    EXPECT_EQ(RenderAndRead(pipelines, queue, kLeft, kSize / 2)[0], 0);
-    EXPECT_GT(RenderAndRead(pipelines, queue, kRight, kSize / 2)[1], 0);
-
     EXPECT_THROW(queue.SubmitOpaqueMesh(
-                     mesh, transform,
+                     stillMesh, transform,
                      std::span<const std::shared_ptr<const Material>>{}),
                  std::invalid_argument);
     ModelData broken = TwoPartModel();
     broken.parts.back().indexCount += 3;
     EXPECT_THROW(Mesh(gsl_lite::not_null{red}, broken), std::invalid_argument);
+}
+
+TEST_F(OpenGLRender, SkinsThatDoNotFitTheirMeshAreRejected) {
+    const auto shader =
+        LoadShader("shaders/DSGeometryPass.vsh", "shaders/DSGeometryPass.fsh");
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{shader});
+    ModelData cube = OneJointCube();
+    const Mesh mesh(gsl_lite::not_null{material}, cube);
+    SkinPalette palette;
+    EXPECT_THROW(palette.Update(mesh, {}), std::invalid_argument);
+    cube.skin.pop_back();
+    EXPECT_THROW(Mesh(gsl_lite::not_null{material}, cube),
+                 std::invalid_argument);
 }
 
 TEST_F(OpenGLRender, DeferredPipelineSkipsWhatTheCameraCannotSee) {

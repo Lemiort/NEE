@@ -36,6 +36,7 @@
 #include "Screenshot.hpp"
 #include "Shader.hpp"
 #include "Texture.hpp"
+#include "TextureCache.hpp"
 #include "Util.hpp"
 #include "Version.hpp"
 #include "imgui.h"
@@ -70,6 +71,15 @@ constexpr const char* kBillboardTexture = "textures/monster_hellknight.png";
 constexpr const char* kWhiteTexture = "textures/white.png";
 constexpr const char* kFlatNormalTexture = "textures/normal_up.jpg";
 constexpr const char* kCheckerTexture = "textures/checker.tga";
+
+constexpr const char* kMannequinModel = "models/Mannequin.glb";
+constexpr const char* kMannequinClips = "models/MannequinClips.glb";
+constexpr const char* kMannequinFirstClip = "Dance_Loop";
+// On the ground in front of the steel platform, clear of the panels' shadows,
+// facing the sun.
+const Transform kMannequinTransform{.position = {1.0F, -3.0F, -5.4F},
+                                    .rotationDegrees = {0.0F, 180.0F, 0.0F}};
+constexpr float kClipFadeSeconds = 0.4F;
 
 // A Poly Haven texture set (CC0) in textures/: its <name>_diff_<res>.jpg,
 // <name>_nor_gl_<res>.jpg and <name>_arm_<res>.jpg, whose occlusion .r,
@@ -459,6 +469,11 @@ void Application::StartSimulation() {
     animationPhase_ = 0.0;
     yawSnapshots_.Clear();
     yawSnapshots_.Publish(0.0, 0.0F);
+    mannequin_.playingClip = mannequin_.clip;
+    mannequin_.animator = std::make_unique<Animator>(mannequin_.animations);
+    mannequin_.animator->Play(mannequin_.playingClip);
+    mannequin_.poses.Clear();
+    mannequin_.poses.Publish(0.0, mannequin_.animator->GetPose());
     simulation_ = std::make_unique<SimulationThread>(
         FixedStepClockSettings{.stepSeconds = 1.0 / kSimulationStepsPerSecond},
         [this](const SimulationStep& step) { UpdateSimulation(step); });
@@ -469,6 +484,15 @@ void Application::UpdateSimulation(const SimulationStep& step) {
     const auto yaw = static_cast<float>(kAnimationYawAmplitudeDegrees *
                                         std::sin(animationPhase_));
     yawSnapshots_.Publish(step.EndSeconds(), yaw);
+
+    if (const std::size_t clip = mannequin_.clip;
+        clip != mannequin_.playingClip) {
+        mannequin_.playingClip = clip;
+        mannequin_.animator->Play(clip, kClipFadeSeconds);
+    }
+    mannequin_.animator->Advance(static_cast<float>(step.stepSeconds));
+    mannequin_.poses.Publish(step.EndSeconds(),
+                             mannequin_.animator->GetPose());
 }
 
 float Application::SampleAnimatedYaw() const {
@@ -487,6 +511,23 @@ float Application::SampleAnimatedYaw() const {
                      static_cast<float>(sample->alpha));
 }
 
+void Application::SubmitMannequin() {
+    const SimulationTiming timing = simulation_->GetTiming();
+    const auto sample = mannequin_.poses.SampleAt(timing.estimatedSeconds -
+                                                  timing.stepSeconds);
+    if (!sample) {
+        return;
+    }
+    const Pose pose =
+        BlendPoses(sample->previous->value, sample->current->value,
+                   static_cast<float>(sample->alpha));
+    mannequin_.palette.Update(
+        *mannequin_.mesh,
+        ComputeJointMatrices(mannequin_.animations->skeleton, pose));
+    renderQueue.SubmitOpaqueMesh(*mannequin_.mesh, kMannequinTransform,
+                                 mannequin_.materials, mannequin_.palette);
+}
+
 void Application::RenderScene() {
     renderQueue.Clear();
     const double now = glfwGetTime();
@@ -496,6 +537,7 @@ void Application::RenderScene() {
     renderQueue.SubmitParticles(*fountain_);
     scene.SetAnimatedYaw(SampleAnimatedYaw());
     scene.Submit(renderQueue);
+    SubmitMannequin();
     const SceneView sceneView = scene.CreateView(pGameCamera, renderQueue);
     switch (renderMode) {
         case RenderMode::ForwardRendering:
@@ -617,15 +659,6 @@ bool Application::PreInitScene() {
 }
 
 namespace {
-// A boot-loaded texture by path, or nullptr when the asset failed and the
-// material keeps its default in that slot.
-std::shared_ptr<Texture2D> FindBootTexture(
-    const std::map<std::string, std::shared_ptr<Texture2D>>& textures,
-    const std::string& path) {
-    const auto found = textures.find(path);
-    return found != textures.end() ? found->second : nullptr;
-}
-
 // A plain glTF metallic-roughness material: a white base color and a flat
 // normal map, so the factors alone decide the look.
 std::shared_ptr<Material> MakePlainMaterial(
@@ -650,24 +683,54 @@ std::shared_ptr<Material> MakePlainMaterial(
 // failed to load leaves the material's default in its place.
 std::shared_ptr<Material> MakeTexturedMaterial(
     const std::shared_ptr<Shader>& shader, const DemoTextureSet& set,
-    const std::map<std::string, std::shared_ptr<Texture2D>>& textures) {
+    const TextureCache& textures) {
     auto material = std::make_shared<Material>(gsl_lite::not_null{shader});
     if (const auto diffuse =
-            FindBootTexture(textures, TextureSetMapPath(set, "diff"))) {
+            textures.Find(TextureSetMapPath(set, "diff"), ColorSpace::Srgb)) {
         material->SetBaseColorTexture(diffuse);
     }
-    if (const auto normals =
-            FindBootTexture(textures, TextureSetMapPath(set, "nor_gl"))) {
+    if (const auto normals = textures.Find(TextureSetMapPath(set, "nor_gl"),
+                                           ColorSpace::Linear)) {
         material->SetNormalTexture(normals);
     }
     if (const auto arm =
-            FindBootTexture(textures, TextureSetMapPath(set, "arm"))) {
+            textures.Find(TextureSetMapPath(set, "arm"), ColorSpace::Linear)) {
         material->SetMetallicRoughnessTexture(arm);
         material->SetOcclusionTexture(arm);
     }
     material->SetMetallic(1.0F);
     material->SetRoughness(1.0F);
     material->SetVector("uvScale", {set.repeat, set.repeat, 1.0F, 1.0F});
+    return material;
+}
+
+// The material a model file describes, from its boot-loaded textures.
+std::shared_ptr<Material> MakeModelMaterial(
+    const std::shared_ptr<Shader>& shader, const ModelMaterial& source,
+    const TextureCache& textures) {
+    const auto textureOr = [&textures](const std::string& path,
+                                       const char* fallback,
+                                       ColorSpace colorSpace) {
+        return textures.Find(path.empty() ? fallback : path, colorSpace);
+    };
+    auto material = MakePlainMaterial(
+        shader,
+        textureOr(source.baseColorTexture, kWhiteTexture, ColorSpace::Srgb),
+        textureOr(source.normalTexture, kFlatNormalTexture, ColorSpace::Linear),
+        source.baseColor, source.metallic, source.roughness);
+    if (const auto map = textures.Find(source.metallicRoughnessTexture,
+                                       ColorSpace::Linear)) {
+        material->SetMetallicRoughnessTexture(map);
+    }
+    if (const auto map =
+            textures.Find(source.occlusionTexture, ColorSpace::Linear)) {
+        material->SetOcclusionTexture(map);
+    }
+    if (const auto map =
+            textures.Find(source.emissiveTexture, ColorSpace::Srgb)) {
+        material->SetEmissiveTexture(map);
+    }
+    material->SetEmissiveColor(source.emissive);
     return material;
 }
 
@@ -681,19 +744,6 @@ struct BootGlStep {
 }  // namespace
 
 void Application::EnqueueBootAssets(AsyncAssetLoader& loader) {
-    // A texture task: decode on a worker, throwing when the file cannot be
-    // decoded so the failure reaches onDone like any other. DecodeImage has
-    // already logged why.
-    auto textureTask = [](const std::string& path, ColorSpace colorSpace) {
-        return [path, colorSpace] {
-            auto image = DecodeImage(path, colorSpace);
-            if (!image) {
-                throw std::runtime_error{"Unable to decode '" + path + "'"};
-            }
-            return *std::move(image);
-        };
-    };
-
     // The required models: the scene cannot be built without them.
     for (const char* model : kRequiredModels) {
         const std::string path{model};
@@ -710,7 +760,14 @@ void Application::EnqueueBootAssets(AsyncAssetLoader& loader) {
 
     // The required billboard color map.
     loader.Enqueue(
-        kBillboardTexture, textureTask(kBillboardTexture, ColorSpace::Srgb),
+        kBillboardTexture,
+        [] {
+            auto image = DecodeImage(kBillboardTexture, ColorSpace::Srgb);
+            if (!image) {
+                throw std::runtime_error{"Unable to decode the image"};
+            }
+            return *std::move(image);
+        },
         [this](std::expected<DecodedImage, std::exception_ptr> result) {
             if (result) {
                 bootAssets_.billboard = std::move(*result);
@@ -719,52 +776,53 @@ void Application::EnqueueBootAssets(AsyncAssetLoader& loader) {
             }
         });
 
-    // An optional texture: on failure the material keeps its default in
-    // that slot, so the boot carries on without it.
-    auto enqueueOptionalTexture = [&loader, this, &textureTask](
-                                      const std::string& path,
-                                      ColorSpace colorSpace) {
-        loader.Enqueue(
-            path, textureTask(path, colorSpace),
-            [this,
-             path](std::expected<DecodedImage, std::exception_ptr> result) {
-                if (result) {
-                    bootAssets_.textures.emplace(
-                        path, std::make_shared<Texture2D>(std::move(*result)));
-                } else {
-                    try {
-                        std::rethrow_exception(result.error());
-                    } catch (const std::exception& error) {
-                        spdlog::warn(
-                            "Optional asset '{}' failed ({}); "
-                            "degrading",
-                            path, error.what());
-                    } catch (...) {
-                        spdlog::warn(
-                            "Optional asset '{}' failed; "
-                            "degrading",
-                            path);
-                    }
-                }
-            });
-    };
-
-    // The optional texture sets and the plain reference textures.
+    // The optional texture sets and the plain reference textures: a material
+    // keeps its default in the slot of one that fails.
     std::vector<const DemoTextureSet*> sets{&kGroundSet};
     for (const auto& set : kSphereSets) {
         sets.push_back(&set);
     }
     for (const DemoTextureSet* set : sets) {
-        enqueueOptionalTexture(TextureSetMapPath(*set, "diff"),
-                               ColorSpace::Srgb);
-        enqueueOptionalTexture(TextureSetMapPath(*set, "nor_gl"),
-                               ColorSpace::Linear);
-        enqueueOptionalTexture(TextureSetMapPath(*set, "arm"),
-                               ColorSpace::Linear);
+        textures_.LoadAsync(loader, TextureSetMapPath(*set, "diff"),
+                            ColorSpace::Srgb);
+        textures_.LoadAsync(loader, TextureSetMapPath(*set, "nor_gl"),
+                            ColorSpace::Linear);
+        textures_.LoadAsync(loader, TextureSetMapPath(*set, "arm"),
+                            ColorSpace::Linear);
     }
-    enqueueOptionalTexture(kWhiteTexture, ColorSpace::Srgb);
-    enqueueOptionalTexture(kFlatNormalTexture, ColorSpace::Linear);
-    enqueueOptionalTexture(kCheckerTexture, ColorSpace::Srgb);
+    textures_.LoadAsync(loader, kWhiteTexture, ColorSpace::Srgb);
+    textures_.LoadAsync(loader, kFlatNormalTexture, ColorSpace::Linear);
+    textures_.LoadAsync(loader, kCheckerTexture, ColorSpace::Srgb);
+
+    // The mannequin, then the textures its materials name.
+    loader.Enqueue(
+        kMannequinModel,
+        [] {
+            SkinnedModelData model = LoadSkinnedModelData(kMannequinModel);
+            model.animations.clips = LoadAnimationClipData(
+                kMannequinClips, model.animations.skeleton);
+            return model;
+        },
+        [this,
+         &loader](std::expected<SkinnedModelData, std::exception_ptr> result) {
+            if (!result) {
+                NoteBootFailure(kMannequinModel, result.error());
+                return;
+            }
+            for (const ModelPart& part : result->mesh.parts) {
+                const ModelMaterial& material = part.material;
+                textures_.LoadAsync(loader, material.baseColorTexture,
+                                    ColorSpace::Srgb);
+                textures_.LoadAsync(loader, material.emissiveTexture,
+                                    ColorSpace::Srgb);
+                for (const std::string& path :
+                     {material.normalTexture, material.metallicRoughnessTexture,
+                      material.occlusionTexture}) {
+                    textures_.LoadAsync(loader, path, ColorSpace::Linear);
+                }
+            }
+            bootAssets_.mannequin = std::move(*result);
+        });
 }
 
 void Application::NoteBootFailure(const std::string& path,
@@ -1118,7 +1176,7 @@ void Application::AssembleScene() {
         // The ground is Poly Haven's forest ground, tiled ten times: one tile
         // covers 3 m of the 30 m plane.
         const auto groundMaterial =
-            MakeTexturedMaterial(meshShader, kGroundSet, bootAssets_.textures);
+            MakeTexturedMaterial(meshShader, kGroundSet, textures_);
         scene.AddMeshInstance(
             plane,
             Transform{.position = glm::vec3(0.0F, -3.0F, 0.0F),
@@ -1129,14 +1187,14 @@ void Application::AssembleScene() {
         // metals as references: polished gold and brushed copper (base
         // colors are linear glTF values). A map that failed to load leaves
         // the material's default in its place.
-        const auto white = FindBootTexture(bootAssets_.textures, kWhiteTexture);
+        const auto white = textures_.Find(kWhiteTexture, ColorSpace::Srgb);
         const auto flat =
-            FindBootTexture(bootAssets_.textures, kFlatNormalTexture);
+            textures_.Find(kFlatNormalTexture, ColorSpace::Linear);
         std::vector<std::shared_ptr<Material>> sphereMaterials;
         sphereMaterials.reserve(kSphereSets.size() + 2);
         for (const auto& set : kSphereSets) {
             sphereMaterials.push_back(
-                MakeTexturedMaterial(meshShader, set, bootAssets_.textures));
+                MakeTexturedMaterial(meshShader, set, textures_));
         }
         sphereMaterials.push_back(MakePlainMaterial(
             meshShader, white, flat, {1.0F, 0.766F, 0.336F, 1.0F}, 1.0F,
@@ -1150,7 +1208,7 @@ void Application::AssembleScene() {
         auto glowMaterial =
             std::make_shared<Material>(gsl_lite::not_null{meshShader});
         if (const auto checker =
-                FindBootTexture(bootAssets_.textures, kCheckerTexture)) {
+                textures_.Find(kCheckerTexture, ColorSpace::Srgb)) {
             glowMaterial->SetEmissiveTexture(checker);
         }
         // A plain checker: the flat normal map keeps the default one's
@@ -1225,6 +1283,19 @@ void Application::AssembleScene() {
                                   panelMaterial);
         }
     }
+
+    SkinnedModelData& mannequin = *bootAssets_.mannequin;
+    for (const ModelPart& part : mannequin.mesh.parts) {
+        mannequin_.materials.push_back(
+            MakeModelMaterial(meshShader, part.material, textures_));
+    }
+    mannequin_.mesh = std::make_unique<Mesh>(gsl_lite::not_null{mainMaterial},
+                                             std::move(mannequin.mesh));
+    mannequin_.animations =
+        std::make_shared<const AnimationSet>(std::move(mannequin.animations));
+    mannequin_.clip =
+        mannequin_.animations->FindClip(kMannequinFirstClip).value_or(0);
+    textures_.ReleaseUnused();
 
     glFlush();
 
@@ -1421,6 +1492,16 @@ void Application::DrawAnimationControls() {
         simulation_->SetTimeScale(timeScale_);
     }
     ImGui::SetItemTooltip("Simulation steps per real second, relative");
+    const std::vector<AnimationClip>& clips = mannequin_.animations->clips;
+    if (ImGui::BeginCombo("Mannequin", clips.at(mannequin_.clip).name.c_str())) {
+        for (std::size_t clip = 0; clip < clips.size(); ++clip) {
+            if (ImGui::Selectable(clips[clip].name.c_str(),
+                                  clip == mannequin_.clip)) {
+                mannequin_.clip = clip;
+            }
+        }
+        ImGui::EndCombo();
+    }
 }
 
 void Application::SetInitialCameraPose(const glm::vec3& position,

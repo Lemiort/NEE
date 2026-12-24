@@ -10,9 +10,11 @@ uniform bool instanced;
 
 in vec3 s_vPosition;
 
+#include "skinning.glsl"
+
 void main() {
 	mat4 world = instanced ? instanceWorld : gWorld;
-	gl_Position = gVC * world * vec4(s_vPosition, 1.0);
+	gl_Position = gVC * world * vec4(SkinPosition(s_vPosition), 1.0);
 	// instanceRotation is unused for depth, but an attribute the linker
 	// drops would disable instanced draws entirely. The branch below keeps
 	// the read alive; it is unreachable for finite matrices and the bit

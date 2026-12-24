@@ -13,6 +13,9 @@ in vec3 s_vPosition;
 in vec4 s_vNormal;
 in vec2 s_vUV;
 in vec4 s_vTangent; // w: sign of the bitangent
+
+#include "skinning.glsl"
+
 uniform vec3 s_vCamPos;
 
 // Material texture tiling: number of UV repeats per unit of the model.
@@ -39,19 +42,24 @@ void main()
         normalMatrix = mRotate;
     }
 
+    vec3 position = SkinPosition(s_vPosition);
+    vec3 normal = s_vNormal.xyz;
+    vec3 tangent = s_vTangent.xyz;
+    SkinNormalAndTangent(normal, tangent);
+
     // Normal and tangent are converted to world space so the fragment
     // shader can build a TBN for the normal map. Normalization is left to
     // the fragment shader: a zero tangent (a model without tangents)
     // would give NaN here.
-    vec4 normalWorld = vec4(s_vNormal.xyz, 0.0);
-    vec4 tangentWorld = vec4(s_vTangent.xyz, 0.0);
+    vec4 normalWorld = vec4(normal, 0.0);
+    vec4 tangentWorld = vec4(tangent, 0.0);
 
     fN = (normalMatrix * normalWorld).xyz;
     Tangent = (normalMatrix * tangentWorld).xyz;
     BitangentSign = s_vTangent.w;
     UV = s_vUV * uvScale.xy;
-    fPosition = (world * vec4(s_vPosition, 1.0)).xyz;
+    fPosition = (world * vec4(position, 1.0)).xyz;
     fE = s_vCamPos - fPosition;
 
-    gl_Position = gVC * world * vec4(s_vPosition, 1.0);
+    gl_Position = gVC * world * vec4(position, 1.0);
 }
