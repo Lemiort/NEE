@@ -67,8 +67,9 @@ struct ModelData {
     std::vector<std::uint32_t> indices;
     // One per vertex, or empty for a mesh without a skeleton.
     std::vector<VertexSkin> skin;
-    // Together they cover all indices. Leave it empty in hand-made data to
-    // draw everything as one part.
+    // Together they cover the original indices, before the levels BuildLods
+    // appends. Leave it empty in hand-made data to draw everything as one
+    // part.
     std::vector<ModelPart> parts;
     // Simpler and simpler levels over the same vertices, appended to the
     // indices after the original; BuildLods fills them in.

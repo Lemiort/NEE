@@ -58,6 +58,14 @@ bool AreValid(const std::vector<ModelPart>& parts, std::size_t indexCount) {
     });
 }
 
+bool AreValid(const std::vector<IndexRange>& ranges, std::size_t indexCount) {
+    return std::ranges::all_of(ranges, [indexCount](const IndexRange& range) {
+        return range.firstIndex <= indexCount &&
+               range.indexCount <= indexCount - range.firstIndex &&
+               range.indexCount % kTriangleIndexCount == 0;
+    });
+}
+
 // For each joint, the box around the vertices it moves.
 std::vector<Bounds> JointBounds(const ModelData& model) {
     std::vector<Bounds> bounds;
@@ -160,6 +168,13 @@ void Mesh::InitFromModelData(ModelData&& modelData,
         throw std::invalid_argument("Mesh parts must lie within its indices" +
                                     SourceSuffix(source));
     }
+    for (const ModelLod& lod : modelData.lods) {
+        if (!AreValid(lod.parts, indexCount)) {
+            throw std::invalid_argument(
+                "Mesh levels must lie within its indices" +
+                SourceSuffix(source));
+        }
+    }
 
     vertexCount_ = static_cast<int>(vertexCount);
     for (const ModelVertex& vertex : modelData.vertices) {
@@ -167,12 +182,21 @@ void Mesh::InitFromModelData(ModelData&& modelData,
                                vertex.position[2]));
     }
     jointBounds_ = JointBounds(modelData);
-    faceCount_ = static_cast<int>(indexCount / kTriangleIndexCount);
+    // Level 0, the original, ends where the first appended level begins.
+    std::size_t originalIndexCount = indexCount;
+    for (const ModelLod& lod : modelData.lods) {
+        for (const IndexRange& range : lod.parts) {
+            originalIndexCount = std::min(
+                originalIndexCount, static_cast<std::size_t>(range.firstIndex));
+        }
+    }
+    faceCount_ = static_cast<int>(originalIndexCount / kTriangleIndexCount);
     parts_ = std::move(modelData.parts);
     if (parts_.empty()) {
         parts_.push_back(
-            {.indexCount = static_cast<std::uint32_t>(indexCount)});
+            {.indexCount = static_cast<std::uint32_t>(originalIndexCount)});
     }
+    lods_ = std::move(modelData.lods);
 
     static_assert(std::is_standard_layout_v<ModelVertex>);
     // Upload the loader's interleaved vertices directly into immutable storage.
@@ -227,19 +251,21 @@ void Mesh::Draw(const Transform& transform, const Material& material,
                 const MeshShaderBindings& bindings, float opacity,
                 GLuint instanceBuffer, GLsizei instanceCount,
                 Shader* passShader, SkinRef skin,
-                std::optional<std::size_t> part) const {
+                std::optional<std::size_t> part, std::size_t lod) const {
     if (passShader != nullptr)
         material.UseWithShader(*passShader, opacity);
     else
         material.Use(opacity);
     DrawGeometry(transform.ModelMatrix(), transform.NormalMatrix(), bindings,
-                 instanceBuffer, instanceCount, skin, part);
+                 instanceBuffer, instanceCount, skin, part, lod);
 }
 
 void Mesh::DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
                         const MeshShaderBindings& bindings,
                         GLuint instanceBuffer, GLsizei instanceCount,
-                        SkinRef skin, std::optional<std::size_t> part) const {
+                        SkinRef skin,
+                        std::optional<std::size_t> part,
+                        std::size_t lod) const {
     glUniform1i(bindings.instanced, instanceBuffer != 0);
     const bool skinned = skin && !jointBounds_.empty();
     glUniform1i(bindings.skinned, skinned);
@@ -299,8 +325,25 @@ void Mesh::DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
     std::size_t indexCount =
         static_cast<std::size_t>(faceCount_) * kTriangleIndexCount;
     if (part) {
-        firstIndex = parts_.at(*part).firstIndex;
-        indexCount = parts_.at(*part).indexCount;
+        if (lod == 0) {
+            firstIndex = parts_.at(*part).firstIndex;
+            indexCount = parts_.at(*part).indexCount;
+        } else {
+            const IndexRange& range = lods_.at(lod - 1).parts.at(*part);
+            firstIndex = range.firstIndex;
+            indexCount = range.indexCount;
+        }
+    } else if (lod > 0) {
+        // The level's parts lie next to each other, so a whole level is one
+        // range.
+        const ModelLod& level = lods_.at(lod - 1);
+        indexCount = 0;
+        if (!level.parts.empty()) {
+            firstIndex = level.parts.front().firstIndex;
+            for (const IndexRange& range : level.parts) {
+                indexCount += range.indexCount;
+            }
+        }
     }
     // OpenGL takes the offset into the index buffer as a pointer.
     // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
@@ -309,6 +352,16 @@ void Mesh::DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
         reinterpret_cast<const void*>(firstIndex * sizeof(std::uint32_t)),
         instanceCount);
     // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
+}
+
+std::size_t Mesh::SelectLod(float allowedError) const {
+    std::size_t lod = 0;
+    for (std::size_t index = 0; index < lods_.size(); ++index) {
+        if (lods_[index].error <= allowedError) {
+            lod = index + 1;
+        }
+    }
+    return lod;
 }
 
 int Mesh::GetNumFaces() const { return faceCount_; }

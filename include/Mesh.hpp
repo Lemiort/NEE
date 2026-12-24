@@ -97,13 +97,19 @@ public:
               const MeshShaderBindings& bindings, float opacity = 1.0F,
               GLuint instanceBuffer = 0, GLsizei instanceCount = 1,
               Shader* passShader = nullptr, SkinRef skin = std::nullopt,
-              std::optional<std::size_t> part = std::nullopt) const;
+              std::optional<std::size_t> part = std::nullopt,
+              std::size_t lod = 0) const;
     // The geometry of the mesh, or of one of its parts, drawn with the
     // shader already in use and the matrices the caller has worked out.
     void DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
-                      const MeshShaderBindings& bindings, GLuint instanceBuffer,
-                      GLsizei instanceCount, SkinRef skin,
-                      std::optional<std::size_t> part) const;
+                      const MeshShaderBindings& bindings,
+                      GLuint instanceBuffer, GLsizei instanceCount,
+                      SkinRef skin,
+                      std::optional<std::size_t> part,
+                      std::size_t lod = 0) const;
+    // The last level whose error is not larger than `allowedError`, in the
+    // model's units; level 0 is the original.
+    [[nodiscard]] std::size_t SelectLod(float allowedError) const;
 
 private:
     // Validation, bounds and GPU upload shared by both constructors;
@@ -117,6 +123,10 @@ private:
     // For each joint, the box around the vertices it moves, before posing.
     std::vector<Bounds> jointBounds_;
     std::vector<ModelPart> parts_;
+    // Simpler levels over the same vertices, as BuildLods appended them to
+    // the indices; level 0, the original, is not among them.
+    std::vector<ModelLod> lods_;
+    // The triangles of level 0, the whole mesh's original detail.
     int faceCount_{};
     int vertexCount_{};
 };
