@@ -20,7 +20,6 @@ RenderStatistics MeshInstanceRenderer::Render(
     RenderStatistics counts;
     entries_.clear();
     for (const auto& command : commands) {
-        if (command.material == nullptr) continue;
         const glm::mat4 world = command.transform.ModelMatrix();
         const Bounds& bounds = command.skin ? command.skin->get().GetBounds()
                                             : command.mesh.get().GetBounds();

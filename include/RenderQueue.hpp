@@ -3,12 +3,14 @@
 
 #include <cstddef>
 #include <functional>
+#include <glm/ext/matrix_float4x4.hpp>
 #include <glm/ext/vector_float3.hpp>
 #include <memory>
 #include <optional>
 #include <span>
 #include <vector>
 
+#include "Bounds.hpp"
 #include "SkinPalette.hpp"
 #include "Text2D.hpp"
 #include "Transform.hpp"
@@ -23,7 +25,8 @@ enum class RenderLayer { Opaque, Transparent, Overlay };
 
 // Commands reference low-level render objects, never game-domain objects.
 // The queue does not own referenced meshes, skins or billboards; their owners
-// must keep them alive until the frame has been executed.
+// must keep them alive until the frame has been executed. Update a skin
+// before submitting it with a mesh: its bounds are read then.
 struct MeshRenderCommand {
     std::reference_wrapper<const Mesh> mesh;
     Transform transform;
@@ -33,6 +36,10 @@ struct MeshRenderCommand {
     SkinRef skin{};
     // Index into Mesh::GetParts; none draws the whole mesh.
     std::optional<std::size_t> part{};
+    // Work matrices and the bounds in world space, worked out at submission.
+    glm::mat4 world;
+    glm::mat4 normal;
+    Bounds worldBounds;
 };
 
 struct BillboardRenderCommand {

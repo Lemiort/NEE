@@ -4,15 +4,32 @@
 #include <stdexcept>
 #include <utility>
 
+#include "Bounds.hpp"
 #include "Mesh.hpp"
+
+namespace {
+// The work matrices and world bounds every pass reads: a skin's bounds when
+// there is a skin, else the mesh's, moved by the world matrix.
+void FillWork(MeshRenderCommand& command, const Mesh& mesh,
+              const Transform& transform, SkinRef skin) {
+    command.world = transform.ModelMatrix();
+    command.normal = transform.NormalMatrix();
+    const Bounds& bounds =
+        skin ? skin->get().GetBounds() : mesh.GetBounds();
+    command.worldBounds = bounds.Transformed(command.world);
+}
+}  // namespace
 
 void RenderQueue::SubmitOpaqueMesh(const Mesh& mesh, const Transform& transform,
                                    std::shared_ptr<const Material> material,
                                    SkinRef skin) {
+    if (material == nullptr)
+        return;
     opaqueMeshes_.push_back({.mesh = mesh,
                              .transform = transform,
                              .material = std::move(material),
                              .skin = skin});
+    FillWork(opaqueMeshes_.back(), mesh, transform, skin);
 }
 
 void RenderQueue::SubmitOpaqueMesh(
@@ -22,11 +39,14 @@ void RenderQueue::SubmitOpaqueMesh(
         throw std::invalid_argument("A mesh takes one material per part");
     }
     for (std::size_t part = 0; part < materials.size(); ++part) {
+        if (materials[part] == nullptr)
+            continue;
         opaqueMeshes_.push_back({.mesh = mesh,
                                  .transform = transform,
                                  .material = materials[part],
                                  .skin = skin,
                                  .part = part});
+        FillWork(opaqueMeshes_.back(), mesh, transform, skin);
     }
 }
 
@@ -39,6 +59,7 @@ void RenderQueue::SubmitTransparentMesh(
                                   .layer = RenderLayer::Transparent,
                                   .opacity = std::clamp(opacity, 0.0F, 1.0F),
                                   .skin = skin});
+    FillWork(transparentMeshes_.back(), mesh, transform, skin);
 }
 
 void RenderQueue::SubmitBillboard(const Billboard& billboard,
