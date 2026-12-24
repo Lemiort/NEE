@@ -34,7 +34,7 @@ ctest --test-dir build/build/Release --output-on-failure
 - [x] Step 2. LODs for all meshes
 - [x] Step 3. Baked animations and instanced skinned meshes
 - [x] Step 4. Culling and LOD choice on the GPU
-- [ ] Step 5. Dots as the last LOD
+- [x] Step 5. Dots as the last LOD
 
 ## Current state (measured 2026-12-24, RTX 5070 Ti, Release)
 
