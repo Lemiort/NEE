@@ -95,6 +95,11 @@ public:
     [[nodiscard]] std::span<const float> GetLodErrors() const noexcept {
         return lodErrors_;
     }
+    // The colour the group's dots draw with: each part's base colour times
+    // the smallest mip level of its texture, weighted by the part's area.
+    [[nodiscard]] glm::vec3 GetAverageColor() const noexcept {
+        return averageColor_;
+    }
 
     // Binds the group's buffers to their bindings; the indirect commands
     // buffer also serves as the draw's command buffer.
@@ -102,7 +107,9 @@ public:
     // Zeroes the per-level counts, ready for the next culling.
     void ResetCounts() const;
     // The buffer the culling writes the counts and the visible lists to, so
-    // tests can read them back.
+    // tests can read them back: the count of every level and of the dots,
+    // then one list per level and the dots' list, each with room for every
+    // instance.
     [[nodiscard]] GLuint GetVisibleBuffer() const noexcept {
         return visibleBuffer_;
     }
@@ -122,6 +129,7 @@ private:
     std::size_t instanceCount_{};
     glm::vec3 sphereCenter_{};
     float sphereRadius_{};
+    glm::vec3 averageColor_{};
     std::vector<float> lodErrors_;
     std::vector<std::uint32_t> zeroCounts_;
     GLuint instanceBuffer_{};

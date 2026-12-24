@@ -32,6 +32,11 @@ public:
     // a checker, a flat normal and white, and the factors make a white
     // dielectric of roughness 0.5.
     void SetBaseColorTexture(std::shared_ptr<Texture2D> _colorMap);
+    // The base color texture, as SetBaseColorTexture set it; null when
+    // none was set.
+    [[nodiscard]] std::shared_ptr<Texture2D> GetBaseColorTexture() const {
+        return colorMap;
+    }
     // Linear RGBA multiplier of the base color texture; alpha is unused.
     void SetBaseColor(const glm::vec4& color);
     // glTF layout: roughness in the green channel, metallic in the blue one.

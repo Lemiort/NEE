@@ -1,0 +1,43 @@
+#version 460 core
+
+// Dots as the last LOD: an instance too small to draw as a mesh draws as a
+// single point at the centre the culling shader put it, as wide as the mesh
+// it replaces.
+
+uniform mat4 gVC;
+// The group's bounds sphere in model space, the camera, and the view's
+// pixels per world unit, as the culling shader gets them.
+uniform vec3 sphereCenter;
+uniform float sphereRadius;
+uniform vec3 cameraPosition;
+uniform float pixelsPerUnit;
+// How many pixels wide a dot is, per pixel of the instance's height.
+uniform float dotWidthFactor;
+
+#include "instancing.glsl"
+
+out vec4 Position;  // position in world coordinates
+
+void main() {
+    const GroupInstance instance = CurrentGroupInstance();
+    // The sphere centre the culling shader drew the instance at: the
+    // group's centre turned by the instance's quaternion, scaled and moved.
+    const vec3 u = instance.rotation.xyz;
+    const vec3 axis = cross(u, sphereCenter);
+    const vec3 turned =
+        sphereCenter + 2.0 * instance.rotation.w * axis + 2.0 * cross(u, axis);
+    const vec3 center = instance.position + instance.scale * turned;
+
+    // The sphere's height on screen, as the culling shader measures it; the
+    // dot is `dotWidthFactor` of it wide, and never less than a pixel.
+    const float radius = abs(instance.scale) * sphereRadius;
+    const float distance = max(0.0, length(center - cameraPosition) - radius);
+    float width = 1.0;
+    if (distance > 0.0 && radius > 0.0) {
+        const float height = 2.0 * radius * pixelsPerUnit / distance;
+        width = max(1.0, dotWidthFactor * height);
+    }
+    gl_PointSize = width;
+    gl_Position = gVC * vec4(center, 1.0);
+    Position = vec4(center, 1.0);
+}

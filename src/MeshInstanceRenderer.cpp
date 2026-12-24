@@ -14,6 +14,7 @@
 #include "BakedClips.hpp"
 #include "InstanceGroup.hpp"
 #include "SkinPalette.hpp"
+#include "VertexArray.hpp"
 
 namespace {
 // The distance from a point to the nearest point of a box; 0 when the point
@@ -46,6 +47,11 @@ float LargestScale(const Transform& transform) {
     return std::max({std::abs(transform.scale.x), std::abs(transform.scale.y),
                      std::abs(transform.scale.z)});
 }
+
+// How many pixels wide a dot is, per pixel of the instance's height; a
+// starting value, tuned until the edge between meshes and dots cannot be
+// seen. The culling shader and the dots' vertex shader share it.
+constexpr float kDotWidthFactor = 0.55F;
 
 // The pose a command draws with: a skin palette, the baked clips, or none.
 // Commands with different pose sources never share a draw.
@@ -268,7 +274,7 @@ RenderStatistics MeshInstanceRenderer::RenderGroups(
     std::span<const InstanceGroupCommand> groups,
     const MeshShaderBindings& bindings, const Frustum& frustum,
     const LodSettings& lodSettings, Shader* passShader, Shader* partShader,
-    bool everyPart) {
+    bool everyPart, DotMode dotMode, const glm::mat4* viewProjection) {
     RenderStatistics counts;
     if (groups.empty()) return counts;
     if (cullShader_ == nullptr) {
@@ -276,6 +282,15 @@ RenderStatistics MeshInstanceRenderer::RenderGroups(
         cullShader_->AddShader(ReadShaderSource("shaders/cullInstances.csh"),
                                ShaderType::Compute);
         cullShader_->Link();
+    }
+    if (dotMode == DotMode::Dots && dotsShader_ == nullptr) {
+        dotsShader_ = std::make_unique<Shader>();
+        dotsShader_->AddShader(ReadShaderSource("shaders/DSDots.vsh"),
+                               ShaderType::Vertex);
+        dotsShader_->AddShader(ReadShaderSource("shaders/DSDots.fsh"),
+                               ShaderType::Fragment);
+        dotsShader_->Link();
+        dotsVertexArray_ = std::make_unique<VertexArray>();
     }
     for (const InstanceGroupCommand& command : groups) {
         const InstanceGroup& group = command.group.get();
@@ -285,16 +300,18 @@ RenderStatistics MeshInstanceRenderer::RenderGroups(
         }
         // Culling a group no part of this pass draws would be wasted work.
         if (!anyPart) continue;
-        CullGroup(group, frustum, lodSettings);
+        CullGroup(group, frustum, lodSettings,
+                  dotMode != DotMode::SimplestMesh);
         DrawGroup(group, command.seconds, bindings, passShader, partShader,
-                  everyPart, counts);
+                  everyPart, lodSettings, dotMode, viewProjection, counts);
     }
     return counts;
 }
 
 void MeshInstanceRenderer::CullGroup(const InstanceGroup& group,
                                      const Frustum& frustum,
-                                     const LodSettings& lodSettings) const {
+                                     const LodSettings& lodSettings,
+                                     bool dots) const {
     const std::size_t count = group.GetInstanceCount();
     const std::size_t levelCount = group.GetLevelCount();
     const std::size_t partCount = group.GetPartCount();
@@ -320,25 +337,29 @@ void MeshInstanceRenderer::CullGroup(const InstanceGroup& group,
     glUniform1f(location("errorPerUnit"), lodSettings.errorPerUnit);
     glUniform1ui(location("simplerBy"),
                  static_cast<GLuint>(lodSettings.simplerBy));
+    glUniform1f(location("pixelsPerUnit"), lodSettings.pixelsPerUnit);
+    glUniform1i(location("dots"), dots ? 1 : 0);
     if (count > 0) {
         // The shader's local_size_x is 256.
         glDispatchCompute(static_cast<GLuint>((count + 255) / 256), 1, 1);
         glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
     }
-    // Copy the levels' counts into their indirect commands.
+    // Copy the levels' and the dots' counts into their indirect commands.
     const std::size_t commandCount = levelCount * partCount;
     glUniform1i(location("copyCounts"), 1);
     glUniform1ui(location("partCount"), static_cast<GLuint>(partCount));
     glUniform1ui(location("commandCount"), static_cast<GLuint>(commandCount));
-    glDispatchCompute(static_cast<GLuint>((commandCount + 255) / 256), 1, 1);
+    // One thread per mesh command and one for the dots' command.
+    glDispatchCompute(static_cast<GLuint>((commandCount + 1 + 255) / 256), 1,
+                      1);
     glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
-void MeshInstanceRenderer::DrawGroup(const InstanceGroup& group, float seconds,
-                                     const MeshShaderBindings& bindings,
-                                     Shader* passShader, Shader* partShader,
-                                     bool everyPart,
-                                     RenderStatistics& counts) const {
+void MeshInstanceRenderer::DrawGroup(
+    const InstanceGroup& group, float seconds,
+    const MeshShaderBindings& bindings, Shader* passShader, Shader* partShader,
+    bool everyPart, const LodSettings& lodSettings, DotMode dotMode,
+    const glm::mat4* viewProjection, RenderStatistics& counts) const {
     group.Bind();
     const Mesh& mesh = group.GetMesh();
     const BakedClips* clips = group.GetClips();
@@ -371,6 +392,41 @@ void MeshInstanceRenderer::DrawGroup(const InstanceGroup& group, float seconds,
         mesh.DrawGeometry(glm::mat4(1.0F), glm::mat4(1.0F), bindings, 0, 1,
                           std::nullopt, std::nullopt, 0, clips != nullptr,
                           &draw);
+        ++counts.drawCalls;
+    }
+    // Dots: the instances too small for a mesh draw as one point each at
+    // the centre the culling put them, lit like everything else by the
+    // geometry pass's five outputs.
+    if (dotMode == DotMode::Dots && viewProjection != nullptr) {
+        group.Bind();
+        dotsVertexArray_->Bind();
+        dotsShader_->Use();
+        const auto location = [this](const std::string& name) {
+            return dotsShader_->GetUniformLocation(name);
+        };
+        glUniformMatrix4fv(location("gVC"), 1, GL_FALSE,
+                           glm::value_ptr(*viewProjection));
+        const glm::vec3& center = group.GetSphereCenter();
+        glUniform3f(location("sphereCenter"), center.x, center.y, center.z);
+        glUniform1f(location("sphereRadius"), group.GetSphereRadius());
+        const glm::vec3& camera = lodSettings.cameraPosition;
+        glUniform3f(location("cameraPosition"), camera.x, camera.y, camera.z);
+        glUniform1f(location("pixelsPerUnit"), lodSettings.pixelsPerUnit);
+        glUniform1f(location("dotWidthFactor"), kDotWidthFactor);
+        const glm::vec3 color = group.GetAverageColor();
+        glUniform3f(location("dotColor"), color.x, color.y, color.z);
+        // The dot's width comes from the shader, for this draw only.
+        glEnable(GL_PROGRAM_POINT_SIZE);
+        // The dots' command sits after the mesh commands in the same
+        // stride.
+        // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
+        glDrawArraysIndirect(
+            GL_POINTS,
+            reinterpret_cast<const void*>(
+                static_cast<GLintptr>(group.GetLevelCount() * partCount) *
+                commandWords));
+        // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
+        glDisable(GL_PROGRAM_POINT_SIZE);
         ++counts.drawCalls;
     }
 }

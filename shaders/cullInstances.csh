@@ -2,9 +2,10 @@
 
 // Culls one instance group's instances for one view: each thread decides
 // for one instance whether its bounding sphere lies in the view volume, at
-// which level it draws, and where in that level's part of the visible list
-// it goes. A second mode copies the levels' counts into the indirect draw
-// commands, one command per thread.
+// which level it draws — or, too small for a mesh, whether it goes to the
+// dots' list — and where in that list's part of the visible data it goes.
+// A second mode copies the levels' and the dots' counts into the indirect
+// draw commands, one command per thread.
 
 // Only 65,535 work groups are guaranteed, so with 64 the limit would be 4
 // million instances; with 256 it is 16 million.
@@ -18,16 +19,18 @@ layout(std430, binding = 3) readonly buffer GroupInstances {
     uint groupInstanceData[];
 };
 
-// The visible instances, by level: the count of each level, then one list
-// per level with room for every instance.
+// The visible instances: the count of each level and of the dots, then one
+// list per level and the dots' list, each with room for every instance.
 layout(std430, binding = 4) buffer VisibleInstances {
     uint visibleData[];
 };
 
-// The glDrawElementsIndirect commands, five words each: count,
-// instanceCount, firstIndex, baseVertex, baseInstance. One per level and
-// part; the group owns everything but the instance count, which the GPU
-// copies in after each culling.
+// The indirect draw commands, five words each: count, instanceCount,
+// firstIndex, baseVertex, baseInstance. One per level and part, then the
+// dots' glDrawArraysIndirect command — count, instanceCount, first,
+// baseInstance — in the same stride, its fifth word unused. The group owns
+// everything but the instance counts, which the GPU copies in after each
+// culling.
 layout(std430, binding = 5) buffer IndirectCommands {
     uint indirectData[];
 };
@@ -47,6 +50,13 @@ uniform vec3 sphereCenter;
 uniform float sphereRadius;
 uniform float errorPerUnit;
 uniform uint simplerBy;
+// The pixels a world unit covers at one unit of distance, as LodSettings
+// carries it.
+uniform float pixelsPerUnit;
+// Whether this view draws the dots: an instance too small for a mesh — its
+// sphere covering less than four pixels on screen — goes to the dots' list
+// when it does, and draws as the simplest mesh when it does not.
+uniform bool dots;
 
 // The count copy's shape.
 uniform bool copyCounts;
@@ -56,8 +66,10 @@ uniform uint commandCount;
 void main() {
     if (copyCounts) {
         const uint command = gl_GlobalInvocationID.x;
-        if (command >= commandCount) return;
-        // All parts of a level share its count.
+        // The mesh commands, then the dots' command.
+        if (command > commandCount) return;
+        // All parts of a level share its count; the dots' command takes the
+        // dots' count, which the same division lands on.
         const uint count = visibleData[command / partCount];
         indirectData[command * 5u + 1u] = count;
         return;
@@ -102,20 +114,33 @@ void main() {
     // out from the screen error the view allows, then `simplerBy` levels
     // simpler. At distance 0, or without a scale to speak of, the full mesh
     // draws.
+    const float distance = max(0.0, length(center - cameraPosition) - radius);
     uint level = 0u;
-    if (scale > 0.0) {
-        const float distance =
-            max(0.0, length(center - cameraPosition) - radius);
-        if (distance > 0.0) {
-            const float allowed = errorPerUnit * distance / scale;
-            for (uint l = 0u; l + 1u < levelCount; ++l) {
-                if (lodErrors[l] <= allowed) level = l + 1u;
-            }
+    if (scale > 0.0 && distance > 0.0) {
+        const float allowed = errorPerUnit * distance / scale;
+        for (uint l = 0u; l + 1u < levelCount; ++l) {
+            if (lodErrors[l] <= allowed) level = l + 1u;
         }
     }
     level = min(level + simplerBy, levelCount - 1u);
 
+    // Dots: an instance whose sphere covers less than four pixels on screen
+    // is too small for a mesh. This view's dots draw it as a point; a view
+    // without dots draws it as the simplest mesh.
+    if (radius > 0.0 && distance > 0.0) {
+        const float height = 2.0 * radius * pixelsPerUnit / distance;
+        if (height < 4.0) {
+            if (dots) {
+                const uint slot = atomicAdd(visibleData[levelCount], 1u);
+                visibleData[(levelCount + 1) + levelCount * instanceCount +
+                            slot] = instance;
+                return;
+            }
+            level = levelCount - 1u;
+        }
+    }
+
     // Add the instance to its level's list, which has room for every one.
     const uint slot = atomicAdd(visibleData[level], 1u);
-    visibleData[levelCount + level * instanceCount + slot] = instance;
+    visibleData[(levelCount + 1) + level * instanceCount + slot] = instance;
 }

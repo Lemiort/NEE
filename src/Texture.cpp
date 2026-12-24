@@ -393,3 +393,74 @@ bool Texture2D::Load(const std::string& path, ColorSpace colorSpace) {
     del = true;
     return true;
 }
+
+std::optional<glm::vec3> Texture2D::AverageColor() const {
+    if (texBufferID == 0) return std::nullopt;
+    GLint width = 0;
+    GLint height = 0;
+    glGetTextureLevelParameteriv(texBufferID, 0, GL_TEXTURE_WIDTH, &width);
+    glGetTextureLevelParameteriv(texBufferID, 0, GL_TEXTURE_HEIGHT, &height);
+    if (width <= 0 || height <= 0) return std::nullopt;
+    // UploadDecodedImage stores bit_width of the larger edge's many levels,
+    // and the chain ends at a single texel.
+    const GLint level =
+        std::bit_width(static_cast<unsigned int>(std::max(width, height))) - 1;
+    glGetTextureLevelParameteriv(texBufferID, level, GL_TEXTURE_WIDTH, &width);
+    glGetTextureLevelParameteriv(texBufferID, level, GL_TEXTURE_HEIGHT,
+                                 &height);
+    GLint internalFormat = 0;
+    glGetTextureLevelParameteriv(texBufferID, level, GL_TEXTURE_INTERNAL_FORMAT,
+                                 &internalFormat);
+    GLenum format;
+    GLint channels;
+    bool srgb;
+    switch (internalFormat) {
+        case GL_SRGB8_ALPHA8:
+            format = GL_RGBA;
+            channels = 4;
+            srgb = true;
+            break;
+        case GL_RGBA8:
+            format = GL_RGBA;
+            channels = 4;
+            srgb = false;
+            break;
+        case GL_RGB8:
+            format = GL_RGB;
+            channels = 3;
+            srgb = false;
+            break;
+        case GL_RG8:
+            format = GL_RG;
+            channels = 2;
+            srgb = false;
+            break;
+        case GL_R8:
+            format = GL_RED;
+            channels = 1;
+            srgb = false;
+            break;
+        default:
+            return std::nullopt;
+    }
+    const std::size_t pixels =
+        static_cast<std::size_t>(width) * height * channels;
+    std::vector<std::uint8_t> data(pixels);
+    glGetTextureSubImage(texBufferID, level, 0, 0, 0, width, height, 1, format,
+                         GL_UNSIGNED_BYTE, static_cast<GLsizei>(pixels),
+                         data.data());
+    // The retrieval hands back the stored bytes; an sRGB texture stores
+    // them encoded, so they decode to linear light like a sample would.
+    const std::size_t texels = pixels / static_cast<std::size_t>(channels);
+    std::array<double, 4> sums{0.0, 0.0, 0.0, 0.0};
+    for (std::size_t index = 0; index < pixels; ++index) {
+        sums[index % static_cast<std::size_t>(channels)] += data[index];
+    }
+    glm::vec3 average{};
+    for (int channel = 0; channel < 3 && channel < channels; ++channel) {
+        const float value = static_cast<float>(
+            sums[channel] / static_cast<double>(texels) / 255.0);
+        average[channel] = srgb ? SrgbToLinear(value) : value;
+    }
+    return average;
+}

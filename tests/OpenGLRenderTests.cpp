@@ -4238,7 +4238,7 @@ TEST_F(OpenGLRender, GroupCullingCountsEachVisibleInstanceOnce) {
 
     const std::size_t levelCount = group.GetLevelCount();
     const std::size_t count = instances.size();
-    std::vector<std::uint32_t> visible(levelCount * (count + 1));
+    std::vector<std::uint32_t> visible((levelCount + 1) * (count + 1));
     glGetNamedBufferSubData(
         group.GetVisibleBuffer(), 0,
         static_cast<GLsizeiptr>(visible.size() * sizeof(std::uint32_t)),
@@ -4254,7 +4254,7 @@ TEST_F(OpenGLRender, GroupCullingCountsEachVisibleInstanceOnce) {
         for (std::size_t slot = 0; slot < std::min<std::size_t>(listed, count);
              ++slot) {
             const std::uint32_t index =
-                visible[levelCount + level * count + slot];
+                visible[levelCount + 1 + level * count + slot];
             if (index >= count) {
                 ++invalid;
                 continue;
@@ -4268,6 +4268,8 @@ TEST_F(OpenGLRender, GroupCullingCountsEachVisibleInstanceOnce) {
     EXPECT_EQ(duplicates, 0U);
     EXPECT_EQ(behind, 0U);
     EXPECT_EQ(total, 5U);
+    // None of them is small enough to draw as a dot.
+    EXPECT_EQ(visible[levelCount], 0U);
     for (std::size_t index = 0; index < 5; ++index) {
         EXPECT_TRUE(seen[index]);
     }
@@ -4298,7 +4300,7 @@ TEST_F(OpenGLRender, EmptyGroupsAndGroupsWithMoreThan256InstancesWork) {
         EXPECT_EQ(glGetError(), GL_NO_ERROR);
     };
     const auto readCounts = [&group]() {
-        std::vector<std::uint32_t> visible(group.GetLevelCount() *
+        std::vector<std::uint32_t> visible((group.GetLevelCount() + 1) *
                                            (group.GetInstanceCount() + 1));
         glGetNamedBufferSubData(
             group.GetVisibleBuffer(), 0,
@@ -4347,7 +4349,7 @@ TEST_F(OpenGLRender, EmptyGroupsAndGroupsWithMoreThan256InstancesWork) {
         total += visible[level];
         for (std::size_t slot = 0; slot < listed; ++slot) {
             const std::uint32_t index =
-                visible[levelCount + level * kCount + slot];
+                visible[levelCount + 1 + level * kCount + slot];
             if (index >= kCount) {
                 ++invalid;
                 continue;

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <glm/geometric.hpp>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -74,7 +75,27 @@ void InstanceGroup::Init(
     }
     sphereCenter_ = (bounds.min + bounds.max) * 0.5F;
     sphereRadius_ = glm::length((bounds.max - bounds.min) * 0.5F);
-    zeroCounts_.assign(levelCount_, 0);
+    zeroCounts_.assign(levelCount_ + 1, 0);
+
+    // The average colour the dots draw with: each part's base colour times
+    // the smallest mip level of its texture, weighted by the part's area —
+    // its share of the mesh's triangles.
+    float areaTotal = 0.0F;
+    glm::vec3 colorSum{};
+    for (std::size_t part = 0; part < partCount_; ++part) {
+        const Material& material = *materials_[part];
+        const float area = static_cast<float>(mesh_.get().GetNumFaces(0, part));
+        glm::vec3 partColor(material.GetBaseColor());
+        if (const std::shared_ptr<Texture2D> texture =
+                material.GetBaseColorTexture()) {
+            if (const std::optional<glm::vec3> average =
+                    texture->AverageColor())
+                partColor *= *average;
+        }
+        colorSum += partColor * area;
+        areaTotal += area;
+    }
+    averageColor_ = areaTotal > 0.0F ? colorSum / areaTotal : glm::vec3(1.0F);
 
     glCreateBuffers(1, &instanceBuffer_);
     glCreateBuffers(1, &visibleBuffer_);
@@ -99,6 +120,7 @@ InstanceGroup::InstanceGroup(InstanceGroup&& other) noexcept
       instanceCount_(std::exchange(other.instanceCount_, 0)),
       sphereCenter_(other.sphereCenter_),
       sphereRadius_(std::exchange(other.sphereRadius_, 0.0F)),
+      averageColor_(other.averageColor_),
       lodErrors_(std::move(other.lodErrors_)),
       zeroCounts_(std::move(other.zeroCounts_)),
       instanceBuffer_(std::exchange(other.instanceBuffer_, 0)),
@@ -119,6 +141,7 @@ InstanceGroup& InstanceGroup::operator=(InstanceGroup&& other) noexcept {
         instanceCount_ = std::exchange(other.instanceCount_, 0);
         sphereCenter_ = other.sphereCenter_;
         sphereRadius_ = std::exchange(other.sphereRadius_, 0.0F);
+        averageColor_ = other.averageColor_;
         lodErrors_ = std::move(other.lodErrors_);
         zeroCounts_ = std::move(other.zeroCounts_);
         instanceBuffer_ = std::exchange(other.instanceBuffer_, 0);
@@ -135,7 +158,7 @@ void InstanceGroup::Update(std::span<const GroupInstance> instances) {
     glGetIntegerv(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &maxStorage);
     const auto maxBytes = static_cast<std::size_t>(maxStorage);
     if (count > maxBytes / sizeof(GroupInstance) ||
-        levelCount_ * (count + 1) > maxBytes / sizeof(std::uint32_t)) {
+        (levelCount_ + 1) * (count + 1) > maxBytes / sizeof(std::uint32_t)) {
         throw std::length_error(
             "Instance group exceeds the shader storage limits");
     }
@@ -151,9 +174,10 @@ void InstanceGroup::Update(std::span<const GroupInstance> instances) {
     glNamedBufferData(instanceBuffer_,
                       static_cast<GLsizeiptr>(count * sizeof(GroupInstance)),
                       instances.data(), GL_DYNAMIC_DRAW);
-    // The counts, then room for every instance at every level.
+    // The counts of the levels and of the dots, then room for every
+    // instance at every level and in the dots.
     const std::size_t visibleBytes =
-        levelCount_ * (count + 1) * sizeof(std::uint32_t);
+        (levelCount_ + 1) * (count + 1) * sizeof(std::uint32_t);
     if (visibleCapacity_ < visibleBytes) {
         glNamedBufferData(visibleBuffer_, static_cast<GLsizeiptr>(visibleBytes),
                           nullptr, GL_DYNAMIC_DRAW);
@@ -167,7 +191,7 @@ const Material& InstanceGroup::GetPartMaterial(std::size_t part) const {
 }
 
 void InstanceGroup::FillIndirectCommands() const {
-    std::vector<std::uint32_t> commands(levelCount_ * partCount_ *
+    std::vector<std::uint32_t> commands((levelCount_ * partCount_ + 1) *
                                         kIndirectCommandWords);
     for (std::size_t level = 0; level < levelCount_; ++level) {
         for (std::size_t part = 0; part < partCount_; ++part) {
@@ -182,10 +206,19 @@ void InstanceGroup::FillIndirectCommands() const {
                 mesh_.get().GetPartFirstIndex(level, part));
             // Where the level's part of the visible list starts, past the
             // counts and the levels' shares before it.
-            command[4] = static_cast<std::uint32_t>(levelCount_ +
+            command[4] = static_cast<std::uint32_t>(levelCount_ + 1 +
                                                     level * instanceCount_);
         }
     }
+    // The dots' glDrawArraysIndirect command, after the mesh commands in
+    // the same stride: one vertex, the dots' visible count which the GPU
+    // copies in, no first vertex, and the dots' share of the visible list.
+    // Its fifth word is unused.
+    std::uint32_t* dots =
+        &commands[levelCount_ * partCount_ * kIndirectCommandWords];
+    dots[0] = 1;
+    dots[3] = static_cast<std::uint32_t>(levelCount_ + 1 +
+                                         levelCount_ * instanceCount_);
     glNamedBufferData(
         indirectBuffer_,
         static_cast<GLsizeiptr>(commands.size() * sizeof(std::uint32_t)),
@@ -204,6 +237,6 @@ void InstanceGroup::Bind() const {
 void InstanceGroup::ResetCounts() const {
     glNamedBufferSubData(
         visibleBuffer_, 0,
-        static_cast<GLsizeiptr>(levelCount_ * sizeof(std::uint32_t)),
+        static_cast<GLsizeiptr>((levelCount_ + 1) * sizeof(std::uint32_t)),
         zeroCounts_.data());
 }
