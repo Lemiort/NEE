@@ -25,6 +25,7 @@
 
 #include "Animation.hpp"
 #include "AsyncAssetLoader.hpp"
+#include "BakedClips.hpp"
 #include "Billboard.hpp"
 #include "BloomPass.hpp"
 #include "ColorSpace.hpp"
@@ -3740,6 +3741,303 @@ TEST_F(OpenGLRender, DISABLED_BenchmarkStaticMeshes) {
             std::ranges::sort(milliseconds);
             std::printf(
                 "%7u spheres with shadows %d: median %.2f ms over %d frames\n",
+                static_cast<unsigned>(count), shadows ? 1 : 0,
+                milliseconds[kFrames / 2], kFrames);
+        }
+    }
+}
+
+// The mannequin with the demo's clips, as the baked tests and benchmark
+// load it.
+SkinnedModelData BakedTestMannequin() {
+    SkinnedModelData mannequin =
+        LoadSkinnedModelData(Asset("models/Mannequin.glb").string());
+    AnimationSet& animations = mannequin.animations;
+    animations.clips = LoadAnimationClipData(
+        Asset("models/MannequinClips.glb").string(), animations.skeleton);
+    EXPECT_FALSE(animations.clips.empty());
+    return mannequin;
+}
+
+// The time of frame `frame` of `clip`, as BakeAnimationSet samples it.
+float FrameSeconds(const AnimationClip& clip, std::size_t frame) {
+    const std::size_t frames = std::max<std::size_t>(
+        1, static_cast<std::size_t>(std::ceil(clip.durationSeconds * 30.0F)));
+    return static_cast<float>(frame % frames) * clip.durationSeconds /
+           static_cast<float>(frames);
+}
+
+TEST_F(OpenGLRender, BakedClipsMatchTheClipSamplesAndWrapAround) {
+    SkinnedModelData mannequin = BakedTestMannequin();
+    const AnimationSet& animations = mannequin.animations;
+    const Skeleton& skeleton = animations.skeleton;
+    const std::size_t jointCount = skeleton.joints.size();
+    ASSERT_GT(jointCount, 0U);
+
+    std::vector<BakedClip> baked;
+    const std::vector<glm::mat4> matrices = BakeAnimationSet(animations, baked);
+    ASSERT_EQ(baked.size(), animations.clips.size());
+
+    std::size_t framesSoFar = 0;
+    for (std::size_t clip = 0; clip < baked.size(); ++clip) {
+        SCOPED_TRACE(animations.clips[clip].name);
+        const AnimationClip& source = animations.clips[clip];
+        const BakedClip& info = baked[clip];
+        EXPECT_EQ(info.firstFrame, framesSoFar);
+        EXPECT_EQ(
+            info.frameCount,
+            std::max<std::size_t>(1, static_cast<std::size_t>(std::ceil(
+                                         source.durationSeconds * 30.0F))));
+        EXPECT_EQ(info.durationSeconds, source.durationSeconds);
+        framesSoFar += info.frameCount;
+        for (const std::size_t frame :
+             {std::size_t{0}, info.frameCount / 2, info.frameCount - 1}) {
+            const std::vector<glm::mat4> expected = ComputeJointMatrices(
+                skeleton,
+                SampleClip(skeleton, source, FrameSeconds(source, frame)));
+            const std::size_t first = (info.firstFrame + frame) * jointCount;
+            ASSERT_LE(first + expected.size(), matrices.size());
+            for (std::size_t joint = 0; joint < expected.size(); ++joint)
+                EXPECT_EQ(matrices[first + joint], expected[joint]);
+        }
+    }
+    EXPECT_EQ(matrices.size(), framesSoFar * jointCount);
+
+    // Time wraps around at the end of a clip, and the last frame blends
+    // into the first. The times sit mid-frame, far from a frame's edge, so
+    // the frame the time falls in cannot shift on rounding.
+    const auto shader =
+        LoadShader("shaders/vertexShader.vsh", "shaders/fragmentShader.fsh");
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{shader});
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(mannequin.mesh));
+    const BakedClips clips(animations, mesh);
+    ASSERT_EQ(clips.GetClipCount(), baked.size());
+    const std::size_t last = baked.size() - 1;
+    ASSERT_GT(baked[last].durationSeconds, 0.0F);
+    const std::size_t middle = baked[last].frameCount / 2;
+    const float midSeconds = FrameSeconds(animations.clips[last], middle) +
+                             0.5F * baked[last].durationSeconds /
+                                 static_cast<float>(baked[last].frameCount);
+    const InstancePose start = clips.SamplePose(last, midSeconds);
+    EXPECT_EQ(start.firstJoint, (baked[last].firstFrame + middle) * jointCount);
+    EXPECT_NEAR(start.blend, 0.5F, 1e-4F);
+    const InstancePose wrapped =
+        clips.SamplePose(last, baked[last].durationSeconds + midSeconds);
+    EXPECT_EQ(wrapped.firstJoint, start.firstJoint);
+    EXPECT_EQ(wrapped.secondJoint, start.secondJoint);
+    EXPECT_NEAR(wrapped.blend, start.blend, 1e-4F);
+    const InstancePose twice =
+        clips.SamplePose(last, 2.0F * baked[last].durationSeconds + midSeconds);
+    EXPECT_EQ(twice.firstJoint, start.firstJoint);
+    const float endOfClip =
+        (static_cast<float>(baked[last].frameCount) - 0.5F) *
+        baked[last].durationSeconds /
+        static_cast<float>(baked[last].frameCount);
+    const InstancePose nearEnd = clips.SamplePose(last, endOfClip);
+    EXPECT_EQ(nearEnd.secondJoint, baked[last].firstFrame * jointCount);
+    EXPECT_NEAR(nearEnd.blend, 0.5F, 1e-4F);
+}
+
+TEST_F(OpenGLRender, BakedCharactersDrawLikeTheSameSkinPalettes) {
+    Pipelines pipelines = MakePipelines();
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({255, 255, 255, 255}));
+    SkinnedModelData mannequin = BakedTestMannequin();
+    const AnimationSet& animations = mannequin.animations;
+    ASSERT_GE(animations.clips.size(), 2U);
+    const Skeleton& skeleton = animations.skeleton;
+
+    // Exact frame times, so a baked pose is the clip's sample at that time.
+    const float leftSeconds = FrameSeconds(animations.clips[0], 3);
+    const float rightSeconds = FrameSeconds(animations.clips[1], 5);
+
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(mannequin.mesh));
+    const BakedClips clips(animations, mesh);
+    const auto jointsAt = [&](std::size_t clip, float seconds) {
+        return ComputeJointMatrices(
+            skeleton, SampleClip(skeleton, animations.clips[clip], seconds));
+    };
+    SkinPalette left;
+    left.Update(mesh, jointsAt(0, leftSeconds));
+    SkinPalette right;
+    right.Update(mesh, jointsAt(1, rightSeconds));
+
+    const Transform leftTransform{.position = {-0.6F, -1.1F, -2.5F},
+                                  .rotationDegrees = {0.0F, 60.0F, 0.0F}};
+    const Transform rightTransform{.position = {0.6F, -1.1F, -2.5F},
+                                   .rotationDegrees = {0.0F, -60.0F, 0.0F}};
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    const std::array<DirectionalLight, 1> suns{
+        DirectionalLight(-0.6F, -0.2F, -1.0F, 1.0F, 1.0F, 1.0F, 4.0_lx)};
+    const auto render = [&](const RenderQueue& queue, bool forward) {
+        const SceneView view{
+            .camera = camera, .directionalLights = suns, .queue = queue};
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (forward)
+            pipelines.forward->Render(view, *pipelines.gBuffer,
+                                      *pipelines.postProcess);
+        else
+            pipelines.deferred->Render(view, *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize,
+                                kSize);
+    };
+
+    RenderQueue bakedQueue;
+    bakedQueue.SubmitOpaqueMesh(mesh, leftTransform, material,
+                                BakedPose{clips, 0, leftSeconds});
+    bakedQueue.SubmitOpaqueMesh(mesh, rightTransform, material,
+                                BakedPose{clips, 1, rightSeconds});
+    RenderQueue paletteQueue;
+    paletteQueue.SubmitOpaqueMesh(mesh, leftTransform, material, left);
+    paletteQueue.SubmitOpaqueMesh(mesh, rightTransform, material, right);
+
+    for (const bool forward : {false, true}) {
+        SCOPED_TRACE(forward ? "forward" : "deferred");
+        const auto bakedImage = render(bakedQueue, forward);
+        const std::size_t bakedCalls =
+            forward ? pipelines.forward->GetStatistics().drawCalls
+                    : pipelines.deferred->GetStatistics().drawCalls;
+        const auto paletteImage = render(paletteQueue, forward);
+        const std::size_t paletteCalls =
+            forward ? pipelines.forward->GetStatistics().drawCalls
+                    : pipelines.deferred->GetStatistics().drawCalls;
+        // The two characters share one draw with baked clips, whatever
+        // clips they play, and draw one by one with palettes.
+        EXPECT_EQ(bakedCalls, 1U);
+        EXPECT_EQ(paletteCalls, 2U);
+        // Rounding may move a few pixels on the outlines.
+        std::size_t differing = 0;
+        for (std::size_t pixel = 0; pixel < bakedImage.size(); pixel += 4)
+            differing +=
+                std::abs(bakedImage[pixel] - paletteImage[pixel]) > 0.02F ? 1
+                                                                          : 0;
+        EXPECT_LE(differing, 20U);
+    }
+}
+
+TEST_F(OpenGLRender, ATousandMannequinsInOneMaterialDrawOneCallPerLevel) {
+    Pipelines pipelines = MakePipelines();
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetEmissiveColor({0.3F, 0.7F, 0.9F});
+    SkinnedModelData mannequin = BakedTestMannequin();
+    const AnimationSet& animations = mannequin.animations;
+    ModelData model = std::move(mannequin.mesh);
+    BuildLods(model);
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(model));
+    ASSERT_GT(mesh.GetNumLods(), 0U);
+    const BakedClips clips(animations, mesh);
+
+    const auto render = [&](const RenderQueue& queue) {
+        const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+        glClear(GL_COLOR_BUFFER_BIT);
+        pipelines.deferred->Render({.camera = camera, .queue = queue},
+                                   *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+    };
+    const auto fill = [&](RenderQueue& queue, const Transform& transform,
+                          std::size_t count) {
+        for (std::size_t index = 0; index < count; ++index) {
+            const std::size_t clip = index % animations.clips.size();
+            queue.SubmitOpaqueMesh(
+                mesh, transform, material,
+                BakedPose{clips, clip,
+                          animations.clips[clip].durationSeconds *
+                              SphereHash(index, 6.3F)});
+        }
+    };
+
+    // One thousand characters in one material and in all the clips: one
+    // draw call at their level, and the mannequin shows.
+    const Bounds bounds = mesh.GetBounds();
+    RenderQueue near;
+    fill(near, FacingCamera(bounds, 0.5F), 1000);
+    render(near);
+    EXPECT_EQ(pipelines.deferred->GetStatistics().drawCalls, 1U);
+    EXPECT_GT(RenderAndRead(pipelines, near, kSize / 2, kSize / 2)[1], 0);
+
+    // The far characters draw a simpler level, so near and far take one
+    // draw call each.
+    RenderQueue mixed;
+    fill(mixed, FacingCamera(bounds, 0.5F), 500);
+    fill(mixed, FacingCamera(bounds, 10.0F), 500);
+    render(mixed);
+    EXPECT_EQ(pipelines.deferred->GetStatistics().drawCalls, 2U);
+}
+
+TEST_F(OpenGLRender, DISABLED_BenchmarkSkinnedMeshes) {
+    // Submits and renders mannequins in all the clips with different times,
+    // with and without sun shadows, and prints the median CPU time over 30
+    // frames. Submitting is included; the GPU idles before every timed
+    // frame, so the time is the CPU's own work. Run with
+    // --gtest_also_run_disabled_tests.
+    Pipelines pipelines = MakePipelines();
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    SkinnedModelData mannequin = BakedTestMannequin();
+    const AnimationSet& animations = mannequin.animations;
+    ModelData model = std::move(mannequin.mesh);
+    BuildLods(model);
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(model));
+    const BakedClips clips(animations, mesh);
+
+    // Every mannequin lies inside the camera's view volume, so culling
+    // keeps the same share whatever the drawing costs.
+    std::vector<Transform> transforms;
+    const auto fillTransforms = [&](std::size_t count) {
+        transforms.resize(count);
+        for (std::size_t index = 0; index < count; ++index) {
+            transforms[index] = Transform{
+                .position = {-15.0F + 30.0F * SphereHash(index, 1.3F),
+                             -15.0F + 30.0F * SphereHash(index, 7.9F),
+                             -50.0F + 20.0F * SphereHash(index, 3.1F)},
+                .rotationDegrees = {0.0F, 360.0F * SphereHash(index, 5.2F),
+                                    0.0F}};
+        }
+    };
+    DirectionalLight sun(1.0F, 0.0F, -1.0F, 1.0F, 1.0F, 1.0F, 4.0_lx);
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    RenderQueue queue;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    constexpr int kFrames = 30;
+    for (const std::size_t count : {1000U, 10000U}) {
+        fillTransforms(count);
+        for (const bool shadows : {false, true}) {
+            sun.SetShadowsEnabled(shadows);
+            const std::array<DirectionalLight, 1> directionals{sun};
+            const SceneView view{.camera = camera,
+                                 .directionalLights = directionals,
+                                 .queue = queue};
+            std::vector<double> milliseconds;
+            milliseconds.reserve(kFrames);
+            for (int frame = 0; frame < kFrames; ++frame) {
+                glFinish();
+                const auto start = std::chrono::steady_clock::now();
+                queue.Clear();
+                for (std::size_t index = 0; index < count; ++index) {
+                    const std::size_t clip = index % animations.clips.size();
+                    queue.SubmitOpaqueMesh(
+                        mesh, transforms[index], material,
+                        BakedPose{clips, clip,
+                                  animations.clips[clip].durationSeconds *
+                                      SphereHash(index, 6.3F)});
+                }
+                pipelines.deferred->Render(view, *pipelines.forward);
+                const auto stop = std::chrono::steady_clock::now();
+                milliseconds.push_back(
+                    std::chrono::duration<double, std::milli>(stop - start)
+                        .count());
+            }
+            glFinish();
+            std::ranges::sort(milliseconds);
+            std::printf(
+                "%7u mannequins with shadows %d: median %.2f ms over %d "
+                "frames\n",
                 static_cast<unsigned>(count), shadows ? 1 : 0,
                 milliseconds[kFrames / 2], kFrames);
         }
