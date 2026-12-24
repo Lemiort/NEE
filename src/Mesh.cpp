@@ -102,7 +102,8 @@ MeshShaderBindings MeshShaderBindings::FromShader(const Shader& shader) {
             .instanceWorld = shader.GetAttribLocation("instanceWorld"),
             .instanceRotation = shader.GetAttribLocation("instanceRotation"),
             .instanced = shader.GetUniformLocation("instanced"),
-            .skinned = shader.GetUniformLocation("skinned")};
+            .skinned = shader.GetUniformLocation("skinned"),
+            .grouped = shader.GetUniformLocation("grouped")};
 }
 
 void Mesh::SetMaterial(std::shared_ptr<Material> material) {
@@ -264,8 +265,10 @@ void Mesh::DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
                         const MeshShaderBindings& bindings,
                         GLuint instanceBuffer, GLsizei instanceCount,
                         SkinRef skin, std::optional<std::size_t> part,
-                        std::size_t lod, bool baked) const {
+                        std::size_t lod, bool baked,
+                        const IndirectDraw* indirect) const {
     glUniform1i(bindings.instanced, instanceBuffer != 0);
+    glUniform1i(bindings.grouped, indirect != nullptr);
     const bool skinned = (skin || baked) && !jointBounds_.empty();
     glUniform1i(bindings.skinned, skinned);
     if (skin && skinned) {
@@ -319,6 +322,18 @@ void Mesh::DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
 
     glUniformMatrix4fv(bindings.world, 1, GL_FALSE, glm::value_ptr(world));
     glUniformMatrix4fv(bindings.rotation, 1, GL_FALSE, glm::value_ptr(normal));
+
+    if (indirect != nullptr) {
+        // The commands name the index ranges and the share of the visible
+        // list each draw reads; the group binds its command buffer.
+        // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
+        glMultiDrawElementsIndirect(
+            GL_TRIANGLES, GL_UNSIGNED_INT,
+            reinterpret_cast<const void*>(indirect->offset),
+            indirect->drawCount, indirect->stride);
+        // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
+        return;
+    }
 
     std::size_t firstIndex = 0;
     std::size_t indexCount =

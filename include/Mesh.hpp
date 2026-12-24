@@ -45,8 +45,19 @@ struct MeshShaderBindings {
     GLint instanceRotation{-1};
     GLint instanced{-1};
     GLint skinned{-1};
+    GLint grouped{-1};
 
     [[nodiscard]] static MeshShaderBindings FromShader(const Shader& shader);
+};
+
+// An indirect draw of geometry the GPU's culling pass prepared: the
+// glDrawElementsIndirect commands the caller has bound, `drawCount` of
+// them from byte offset `offset`, `stride` bytes apart. Each command names
+// the level, part and share of the visible list it draws.
+struct IndirectDraw {
+    GLintptr offset{};
+    GLsizei drawCount{};
+    GLintptr stride{};
 };
 
 // Imports the model at `path` on the calling thread: pure CPU, no GL, so an
@@ -109,12 +120,15 @@ public:
     // The geometry of the mesh, or of one of its parts, drawn with the
     // shader already in use and the matrices the caller has worked out. With
     // `baked`, the pose comes from the baked joint matrices and instance
-    // poses the caller has bound.
+    // poses the caller has bound. With `indirect`, the geometry the
+    // commands describe draws instead, grouped: the shader reads the
+    // instance's matrices and pose from the group's buffers.
     void DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
                       const MeshShaderBindings& bindings, GLuint instanceBuffer,
                       GLsizei instanceCount, SkinRef skin,
                       std::optional<std::size_t> part, std::size_t lod = 0,
-                      bool baked = false) const;
+                      bool baked = false,
+                      const IndirectDraw* indirect = nullptr) const;
     // The last level whose error is not larger than `allowedError`, in the
     // model's units; level 0 is the original.
     [[nodiscard]] std::size_t SelectLod(float allowedError) const;

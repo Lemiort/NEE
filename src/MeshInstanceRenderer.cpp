@@ -2,13 +2,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <glm/geometric.hpp>
+#include <glm/gtc/type_ptr.hpp>
 #include <limits>
 #include <optional>
 #include <stdexcept>
+#include <string>
 
 #include "BakedClips.hpp"
+#include "InstanceGroup.hpp"
 #include "SkinPalette.hpp"
 
 namespace {
@@ -61,6 +65,43 @@ InstancePose BakedPoseOf(const MeshRenderCommand& command, std::size_t lod) {
         clips.SamplePose(command.baked->clip, command.baked->seconds);
     if (lod >= 2) pose.blend = 0.0F;
     return pose;
+}
+
+// Whether the group's `part` draws in this pass: every part when the pass
+// has no geometry-pass-shader rule, else the parts whose material's
+// geometry-pass shader is `partShader` (null, the pass's own).
+bool DrawsPart(const InstanceGroup& group, std::size_t part, Shader* partShader,
+               bool everyPart) {
+    return everyPart ||
+           group.GetPartMaterial(part).GetGeometryPassShader().get() ==
+               partShader;
+}
+
+// Sets the group's clip data and the frame's time on `shader`, for the
+// group pose path in shaders/skinning.glsl.
+void SetGroupPoseUniforms(const Shader& shader, const InstanceGroup& group,
+                          float seconds) {
+    const BakedClips& clips = *group.GetClips();
+    const std::size_t clipCount = clips.GetClipCount();
+    const std::size_t jointCount = clips.GetJointCount();
+    std::vector<GLuint> firstJoint(clipCount);
+    std::vector<GLuint> frameCount(clipCount);
+    std::vector<GLfloat> duration(clipCount);
+    for (std::size_t clip = 0; clip < clipCount; ++clip) {
+        const BakedClip& info = clips.GetClips()[clip];
+        firstJoint[clip] = static_cast<GLuint>(info.firstFrame * jointCount);
+        frameCount[clip] = static_cast<GLuint>(info.frameCount);
+        duration[clip] = info.durationSeconds;
+    }
+    glUniform1ui(shader.GetUniformLocation("groupJointCount"),
+                 static_cast<GLuint>(jointCount));
+    glUniform1f(shader.GetUniformLocation("groupSeconds"), seconds);
+    glUniform1uiv(shader.GetUniformLocation("groupClipFirstJoint[0]"),
+                  static_cast<GLsizei>(clipCount), firstJoint.data());
+    glUniform1uiv(shader.GetUniformLocation("groupClipFrameCount[0]"),
+                  static_cast<GLsizei>(clipCount), frameCount.data());
+    glUniform1fv(shader.GetUniformLocation("groupClipDuration[0]"),
+                 static_cast<GLsizei>(clipCount), duration.data());
 }
 }  // namespace
 
@@ -221,4 +262,115 @@ RenderStatistics MeshInstanceRenderer::RenderBatches(
             batch.GetMesh().GetNumFaces(lod) * batch.GetCount();
     }
     return counts;
+}
+
+RenderStatistics MeshInstanceRenderer::RenderGroups(
+    std::span<const InstanceGroupCommand> groups,
+    const MeshShaderBindings& bindings, const Frustum& frustum,
+    const LodSettings& lodSettings, Shader* passShader, Shader* partShader,
+    bool everyPart) {
+    RenderStatistics counts;
+    if (groups.empty()) return counts;
+    if (cullShader_ == nullptr) {
+        cullShader_ = std::make_unique<Shader>();
+        cullShader_->AddShader(ReadShaderSource("shaders/cullInstances.csh"),
+                               ShaderType::Compute);
+        cullShader_->Link();
+    }
+    for (const InstanceGroupCommand& command : groups) {
+        const InstanceGroup& group = command.group.get();
+        bool anyPart = false;
+        for (std::size_t part = 0; part < group.GetPartCount(); ++part) {
+            anyPart |= DrawsPart(group, part, partShader, everyPart);
+        }
+        // Culling a group no part of this pass draws would be wasted work.
+        if (!anyPart) continue;
+        CullGroup(group, frustum, lodSettings);
+        DrawGroup(group, command.seconds, bindings, passShader, partShader,
+                  everyPart, counts);
+    }
+    return counts;
+}
+
+void MeshInstanceRenderer::CullGroup(const InstanceGroup& group,
+                                     const Frustum& frustum,
+                                     const LodSettings& lodSettings) const {
+    const std::size_t count = group.GetInstanceCount();
+    const std::size_t levelCount = group.GetLevelCount();
+    const std::size_t partCount = group.GetPartCount();
+    group.Bind();
+    group.ResetCounts();
+    cullShader_->Use();
+    const auto location = [this](const std::string& name) {
+        return cullShader_->GetUniformLocation(name);
+    };
+    glUniform1i(location("copyCounts"), 0);
+    glUniform1ui(location("instanceCount"), static_cast<GLuint>(count));
+    glUniform1ui(location("levelCount"), static_cast<GLuint>(levelCount));
+    const std::span<const float> errors = group.GetLodErrors();
+    glUniform1fv(location("lodErrors[0]"), static_cast<GLsizei>(errors.size()),
+                 errors.data());
+    glUniform4fv(location("frustumPlanes[0]"), 6,
+                 glm::value_ptr(frustum.GetPlanes()[0]));
+    const glm::vec3& center = group.GetSphereCenter();
+    glUniform3f(location("sphereCenter"), center.x, center.y, center.z);
+    glUniform1f(location("sphereRadius"), group.GetSphereRadius());
+    const glm::vec3& camera = lodSettings.cameraPosition;
+    glUniform3f(location("cameraPosition"), camera.x, camera.y, camera.z);
+    glUniform1f(location("errorPerUnit"), lodSettings.errorPerUnit);
+    glUniform1ui(location("simplerBy"),
+                 static_cast<GLuint>(lodSettings.simplerBy));
+    if (count > 0) {
+        // The shader's local_size_x is 256.
+        glDispatchCompute(static_cast<GLuint>((count + 255) / 256), 1, 1);
+        glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+    }
+    // Copy the levels' counts into their indirect commands.
+    const std::size_t commandCount = levelCount * partCount;
+    glUniform1i(location("copyCounts"), 1);
+    glUniform1ui(location("partCount"), static_cast<GLuint>(partCount));
+    glUniform1ui(location("commandCount"), static_cast<GLuint>(commandCount));
+    glDispatchCompute(static_cast<GLuint>((commandCount + 255) / 256), 1, 1);
+    glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+}
+
+void MeshInstanceRenderer::DrawGroup(const InstanceGroup& group, float seconds,
+                                     const MeshShaderBindings& bindings,
+                                     Shader* passShader, Shader* partShader,
+                                     bool everyPart,
+                                     RenderStatistics& counts) const {
+    group.Bind();
+    const Mesh& mesh = group.GetMesh();
+    const BakedClips* clips = group.GetClips();
+    // The group's joint matrices; the grouped pose path in
+    // shaders/skinning.glsl reads the instances, not the pose buffer.
+    if (clips != nullptr) clips->Bind();
+    const std::size_t partCount = group.GetPartCount();
+    // One command per level for the part; the glDrawElementsIndirect
+    // command is five words, and the commands run `partCount` apart.
+    constexpr std::size_t commandWords = 5 * sizeof(std::uint32_t);
+    for (std::size_t part = 0; part < partCount; ++part) {
+        if (!DrawsPart(group, part, partShader, everyPart)) continue;
+        const Material& material = group.GetPartMaterial(part);
+        // A pass shader overrides the material's shader while the material
+        // keeps its textures, as Render does.
+        if (passShader != nullptr) {
+            material.UseWithShader(*passShader, 1.0F);
+        } else {
+            material.Use(1.0F);
+        }
+        if (clips != nullptr) {
+            SetGroupPoseUniforms(
+                passShader != nullptr ? *passShader : *material.GetShader(),
+                group, seconds);
+        }
+        const IndirectDraw draw{
+            .offset = static_cast<GLintptr>(part * commandWords),
+            .drawCount = static_cast<GLsizei>(group.GetLevelCount()),
+            .stride = static_cast<GLintptr>(partCount * commandWords)};
+        mesh.DrawGeometry(glm::mat4(1.0F), glm::mat4(1.0F), bindings, 0, 1,
+                          std::nullopt, std::nullopt, 0, clips != nullptr,
+                          &draw);
+        ++counts.drawCalls;
+    }
 }

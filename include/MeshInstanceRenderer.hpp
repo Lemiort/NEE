@@ -1,6 +1,7 @@
 #ifndef MESH_INSTANCE_RENDERER_HPP_INCLUDED
 #define MESH_INSTANCE_RENDERER_HPP_INCLUDED
 
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -10,6 +11,8 @@
 #include "MeshBatch.hpp"
 #include "RenderQueue.hpp"
 #include "RenderStatistics.hpp"
+
+class InstanceGroup;
 
 // What a pass needs to choose each object's level: where the camera is, and
 // the allowed on-screen error per world unit, lodPixelError / pixelsPerUnit,
@@ -54,6 +57,20 @@ public:
         std::span<const std::reference_wrapper<const MeshBatch>> batches,
         const MeshShaderBindings& bindings, const Frustum& frustum,
         const LodSettings& lodSettings, Shader* passShader = nullptr);
+    // Draws the instance groups for one view: culls each group that has a
+    // part to draw here, then draws those parts with `passShader` in use,
+    // each retaining its material and textures. A part draws when
+    // `everyPart`, or when its material's geometry-pass shader is
+    // `partShader` — null, the pass's own shader, included — the rule the
+    // deferred geometry pass applies to meshes and batches. The counts
+    // stay on the GPU: only the draw calls are reported.
+    RenderStatistics RenderGroups(std::span<const InstanceGroupCommand> groups,
+                                  const MeshShaderBindings& bindings,
+                                  const Frustum& frustum,
+                                  const LodSettings& lodSettings,
+                                  Shader* passShader,
+                                  Shader* partShader = nullptr,
+                                  bool everyPart = false);
 
 private:
     struct InstanceData {
@@ -68,9 +85,20 @@ private:
     // Uploads poses_ and binds it, with the clips' joint matrices, for the
     // instances of one baked group.
     void BindPoses(const BakedClips& clips);
+    // Culls one group for one view and copies the levels' counts into its
+    // indirect commands.
+    void CullGroup(const InstanceGroup& group, const Frustum& frustum,
+                   const LodSettings& lodSettings) const;
+    // Draws the group's parts this pass draws, adding their draw calls to
+    // `counts`.
+    void DrawGroup(const InstanceGroup& group, float seconds,
+                   const MeshShaderBindings& bindings, Shader* passShader,
+                   Shader* partShader, bool everyPart,
+                   RenderStatistics& counts) const;
     GLuint buffer_{};
     // Holds the poses of the instances, in the same order.
     GLuint poseBuffer_{};
+    std::unique_ptr<Shader> cullShader_;
     std::vector<VisibleCommand> visible_;
     std::vector<InstanceData> instances_;
     std::vector<InstancePose> poses_;
