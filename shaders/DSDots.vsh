@@ -16,9 +16,23 @@ uniform float boundsHeight;
 // How many pixels wide a dot is, per pixel of the instance's height.
 uniform float dotWidthFactor;
 
+#include "hash.glsl"
 #include "instancing.glsl"
 
 out vec4 Position;  // position in world coordinates
+flat out vec3 dotNormal;
+
+// The normal of a random visible point on a ball, so dots are on average lit
+// like the bodies they stand for. Each instance keeps its own.
+vec3 NormalFacing(vec3 toCamera, uint index) {
+    const float r = sqrt(IntegerHash(2u * index + 1u));
+    const float angle = 6.2831853 * IntegerHash(~index);
+    const vec3 side = normalize(abs(toCamera.y) < 0.9
+                                    ? cross(toCamera, vec3(0.0, 1.0, 0.0))
+                                    : cross(toCamera, vec3(1.0, 0.0, 0.0)));
+    return r * cos(angle) * side + r * sin(angle) * cross(side, toCamera) +
+           sqrt(1.0 - r * r) * toCamera;
+}
 
 void main() {
     const GroupInstance instance = CurrentGroupInstance();
@@ -45,4 +59,6 @@ void main() {
     gl_PointSize = width;
     gl_Position = gVC * vec4(center, 1.0);
     Position = vec4(center, 1.0);
+    dotNormal = NormalFacing(normalize(cameraPosition - center),
+                             visibleInstances[gl_BaseInstance + gl_InstanceID]);
 }

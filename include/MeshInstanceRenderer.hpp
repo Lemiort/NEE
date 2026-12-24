@@ -18,8 +18,9 @@ class VertexArray;
 
 // How many pixels wide a dot is, per pixel of the instance's height; the
 // culling shader and the dots' vertex shader draw them with it. Tuned so a
-// crowd of dots covers about as much as the simplest mesh it replaces.
-inline constexpr float kDotWidthFactor = 0.18F;
+// crowd of dots looks as dense and bright as the simplest mesh it replaces;
+// it fits people, not boxy shapes, which cover more of their height.
+inline constexpr float kDotWidthFactor = 0.24F;
 
 // What a pass needs to choose each object's level: where the camera is, and
 // the allowed on-screen error per world unit, lodPixelError / pixelsPerUnit,
