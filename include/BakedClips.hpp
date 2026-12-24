@@ -53,7 +53,8 @@ inline constexpr GLuint kPoseBinding = 2;
 class BakedClips {
 public:
     // Bakes every clip and uploads it. `mesh` gives the box around the posed
-    // mesh of each of the clip's frames.
+    // mesh of each of the clip's frames. Throws std::length_error when the
+    // matrices would exceed GL_MAX_SHADER_STORAGE_BLOCK_SIZE.
     BakedClips(const AnimationSet& animations, const Mesh& mesh);
     ~BakedClips();
     BakedClips(const BakedClips&) = delete;

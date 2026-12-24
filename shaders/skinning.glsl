@@ -5,6 +5,10 @@
 in uvec4 s_vJoints;
 in vec4 s_vWeights;
 uniform bool skinned;
+// Set for a group's draws: the pose comes from the group's instances.
+uniform bool groupPosed;
+
+#include "groupInstances.glsl"
 
 layout(std430, binding = 1) readonly buffer SkinJoints {
     mat4 jointMatrices[];
@@ -31,7 +35,7 @@ uniform float groupClipDuration[16];
 
 mat4 SkinMatrix() {
     InstancePose pose;
-    if (grouped) {
+    if (groupPosed) {
         // As BakedClips::SamplePose works the time out: the frames the
         // instance's time falls between and how far into the first.
         const GroupInstance instance = CurrentGroupInstance();
@@ -42,8 +46,9 @@ mat4 SkinMatrix() {
             const float frames = float(groupClipFrameCount[clip]);
             float across = (instance.startSeconds + groupSeconds) * frames /
                            groupClipDuration[clip];
-            across = mod(across, frames);
-            frame = uint(floor(across));
+            // Rounding can land mod() just outside the clip.
+            across = clamp(mod(across, frames), 0.0, frames);
+            frame = min(uint(across), groupClipFrameCount[clip] - 1u);
             pose.blend = across - float(frame);
         }
         pose.firstJoint = groupClipFirstJoint[clip] + frame * groupJointCount;

@@ -46,6 +46,7 @@ struct MeshShaderBindings {
     GLint instanced{-1};
     GLint skinned{-1};
     GLint grouped{-1};
+    GLint groupPosed{-1};
 
     [[nodiscard]] static MeshShaderBindings FromShader(const Shader& shader);
 };

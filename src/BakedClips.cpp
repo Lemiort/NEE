@@ -51,6 +51,12 @@ BakedClips::BakedClips(const AnimationSet& animations, const Mesh& mesh) {
     }
     clips_ = std::move(clips);
 
+    GLint maxStorage = 0;
+    glGetIntegerv(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &maxStorage);
+    if (matrices.size() >
+        static_cast<std::size_t>(maxStorage) / sizeof(glm::mat4)) {
+        throw std::length_error("Baked clips exceed the shader storage limit");
+    }
     glCreateBuffers(1, &buffer_);
     if (buffer_ == 0) {
         throw std::runtime_error("Cannot create baked clips buffer");
@@ -103,7 +109,8 @@ InstancePose BakedClips::SamplePose(std::size_t clip, float seconds) const {
         if (across < 0.0F) {
             across += frames;
         }
-        frame = static_cast<std::size_t>(std::floor(across));
+        // Rounding can land the sum above on the frame past the last.
+        frame = std::min(static_cast<std::size_t>(across), info.frameCount - 1);
         pose.blend = across - static_cast<float>(frame);
     }
     pose.firstJoint =

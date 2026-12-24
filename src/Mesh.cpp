@@ -120,7 +120,8 @@ MeshShaderBindings MeshShaderBindings::FromShader(const Shader& shader) {
             .instanceRotation = shader.GetAttribLocation("instanceRotation"),
             .instanced = shader.GetUniformLocation("instanced"),
             .skinned = shader.GetUniformLocation("skinned"),
-            .grouped = shader.GetUniformLocation("grouped")};
+            .grouped = shader.GetUniformLocation("grouped"),
+            .groupPosed = shader.GetUniformLocation("groupPosed")};
 }
 
 void Mesh::SetMaterial(std::shared_ptr<Material> material) {
@@ -289,6 +290,7 @@ void Mesh::DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
                         std::optional<IndirectDraw> indirect) const {
     glUniform1i(bindings.instanced, instanceBuffer != 0);
     glUniform1i(bindings.grouped, indirect.has_value());
+    glUniform1i(bindings.groupPosed, indirect.has_value());
     const bool skinned = (skin || baked) && !jointBounds_.empty();
     glUniform1i(bindings.skinned, skinned);
     if (skin && skinned) {

@@ -133,7 +133,8 @@ queue.SubmitOpaqueMesh(mesh, transform, material, palette);
 - Each vertex follows up to four joints. Cubic spline keys are interpolated
   linearly, and morph targets are not supported.
 - A material's own geometry-pass shader poses meshes only if its vertex shader
-  uses `shaders/skinning.glsl`, as `DSGeometryPass.vsh` does.
+  uses `shaders/skinning.glsl`, as `DSGeometryPass.vsh` does. It draws an
+  `InstanceGroup` only if it also uses `shaders/instancing.glsl`.
 
 ## Sky
 

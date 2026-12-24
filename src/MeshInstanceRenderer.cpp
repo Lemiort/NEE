@@ -265,7 +265,9 @@ RenderStatistics MeshInstanceRenderer::RenderGroups(
     const LodSettings& lodSettings, Shader* passShader,
     const PartFilter& drawsPart, const SmallInstances& small) {
     RenderStatistics counts;
-    if (groups.empty()) return counts;
+    // A shader that does not read the instances would draw them all in one
+    // place.
+    if (groups.empty() || bindings.grouped < 0) return counts;
     if (cullShader_ == nullptr) {
         cullShader_ = std::make_unique<Shader>();
         cullShader_->AddShader(ReadShaderSource("shaders/cullInstances.csh"),
@@ -305,6 +307,9 @@ void MeshInstanceRenderer::CullGroup(const InstanceGroup& group,
     const std::size_t levelCount = group.GetLevelCount();
     const std::size_t partCount = group.GetPartCount();
     group.Bind();
+    // The view before may still be reading the lists this one overwrites.
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT |
+                    GL_BUFFER_UPDATE_BARRIER_BIT);
     group.ResetCounts();
     cullShader_->Use();
     const auto location = [this](const std::string& name) {
@@ -331,8 +336,9 @@ void MeshInstanceRenderer::CullGroup(const InstanceGroup& group,
     glUniform1i(location("dots"), dots ? 1 : 0);
     glUniform1f(location("dotWidthFactor"), kDotWidthFactor);
     if (count > 0) {
-        // The shader's local_size_x is 256.
-        glDispatchCompute(static_cast<GLuint>((count + 255) / 256), 1, 1);
+        glDispatchCompute(static_cast<GLuint>((count + kCullWorkGroupSize - 1) /
+                                              kCullWorkGroupSize),
+                          1, 1);
         glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
     }
     // Copy the levels' and the dots' counts into their indirect commands.
@@ -341,8 +347,9 @@ void MeshInstanceRenderer::CullGroup(const InstanceGroup& group,
     glUniform1ui(location("partCount"), static_cast<GLuint>(partCount));
     glUniform1ui(location("commandCount"), static_cast<GLuint>(commandCount));
     // One thread per mesh command and one for the dots' command.
-    glDispatchCompute(static_cast<GLuint>((commandCount + 1 + 255) / 256), 1,
-                      1);
+    glDispatchCompute(static_cast<GLuint>((commandCount + kCullWorkGroupSize) /
+                                          kCullWorkGroupSize),
+                      1, 1);
     glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
 }
 

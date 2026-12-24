@@ -151,6 +151,11 @@ void InstanceGroup::Update(std::span<const GroupInstance> instances) {
         throw std::length_error(
             "Instance group exceeds the shader storage limits");
     }
+    GLint maxWorkGroups = 0;
+    glGetIntegeri_v(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 0, &maxWorkGroups);
+    if (count > static_cast<std::size_t>(maxWorkGroups) * kCullWorkGroupSize) {
+        throw std::length_error("Instance group exceeds the culling's limit");
+    }
     if (clips_) {
         const std::size_t clipCount = clips_->get().GetClipCount();
         for (const GroupInstance& instance : instances) {

@@ -17,8 +17,8 @@ uniform float boundsHeight;
 uniform float dotWidthFactor;
 
 #include "dotMaterials.glsl"
+#include "groupInstances.glsl"
 #include "hash.glsl"
-#include "instancing.glsl"
 
 out vec4 Position;  // position in world coordinates
 flat out vec3 dotNormal;

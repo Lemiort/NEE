@@ -24,7 +24,8 @@ using BakedClipsRef = std::optional<std::reference_wrapper<const BakedClips>>;
 struct GroupInstance {
     glm::vec3 position;
     float scale;
-    std::array<std::int16_t, 4> rotation;  // quaternion, xyzw, 32767 is 1
+    // A quaternion, xyzw, where 32767 is 1; the default does not turn.
+    std::array<std::int16_t, 4> rotation{0, 0, 0, 32767};
     std::uint32_t clip;
     float startSeconds;
 };
@@ -42,6 +43,9 @@ inline constexpr GLuint kDotMaterialBinding = 6;
 // uniforms; a group may not go past these.
 inline constexpr std::size_t kMaxGroupLods = 8;
 inline constexpr std::size_t kMaxGroupClips = 16;
+
+// The culling shader's local_size_x.
+inline constexpr std::size_t kCullWorkGroupSize = 256;
 
 // Many copies of one mesh in one material per part, submitted as a single
 // item with RenderQueue::SubmitInstances: a compute shader culls the
@@ -64,8 +68,9 @@ public:
     InstanceGroup(InstanceGroup&& other) noexcept;
     InstanceGroup& operator=(InstanceGroup&& other) noexcept;
 
-    // Replaces all instances. Throws std::length_error when a buffer would
-    // exceed GL_MAX_SHADER_STORAGE_BLOCK_SIZE and std::out_of_range when an
+    // Replaces all instances. Throws std::length_error when there are more
+    // than a buffer (GL_MAX_SHADER_STORAGE_BLOCK_SIZE) or the culling
+    // (GL_MAX_COMPUTE_WORK_GROUP_COUNT) can take and std::out_of_range when an
     // instance plays a clip the group does not have.
     void Update(std::span<const GroupInstance> instances);
 

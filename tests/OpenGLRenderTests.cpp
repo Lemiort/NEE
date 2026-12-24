@@ -1257,6 +1257,74 @@ void main() {
     EXPECT_EQ(glGetError(), GL_NO_ERROR);
 }
 
+TEST_F(OpenGLRender, GroupsTheirShaderCannotInstanceAreNotDrawn) {
+    // A geometry-pass shader that poses meshes with skinning.glsl but has its
+    // own matrices compiles, and draws none of a group's instances rather than
+    // all of them at the origin.
+    Pipelines pipelines = MakePipelines();
+    const auto own =
+        TintGeometryShader(ExpandShaderIncludes(R"(#version 460 core
+uniform mat4 gWorld;
+uniform mat4 gVC;
+uniform mat4 mRotate;
+in vec3 s_vPosition;
+in vec4 s_vNormal;
+in vec2 s_vUV;
+in vec3 s_vTangent;
+#include "skinning.glsl"
+out vec3 Tangent;
+out vec2 UV;
+out vec3 fN;
+out vec4 Position;
+void main() {
+    vec3 normal = s_vNormal.xyz;
+    vec3 tangent = s_vTangent;
+    SkinNormalAndTangent(normal, tangent);
+    Position = gWorld * vec4(SkinPosition(s_vPosition), 1.0);
+    gl_Position = gVC * Position;
+    fN = (mRotate * vec4(normal, 0.0)).xyz;
+    UV = s_vUV;
+    Tangent = normalize((gWorld * vec4(tangent, 0.0)).xyz);
+})",
+                                                "shaders"));
+    const auto custom =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    custom->SetGeometryPassShader(own);
+    custom->SetVector("tint", {1.0F, 0.5F, 0.0F, 1.0F});
+    const Mesh mesh(gsl_lite::not_null{custom},
+                    Asset("models/cube2x2x2.obj").string());
+    const std::vector<std::shared_ptr<const Material>> materials{custom};
+    InstanceGroup group(mesh, materials);
+    group.Update(std::array{
+        GroupInstance{.position = {0.8F, 0.0F, -3.0F}, .scale = 0.35F}});
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(
+        mesh,
+        Transform{.position = {-0.8F, 0.0F, -3.0F}, .scale = glm::vec3(0.35F)},
+        custom);
+    queue.SubmitInstances(group, 0.0F);
+
+    const auto drawn = RenderAndRead(pipelines, queue, 34, kSize / 2);
+    EXPECT_NEAR(Linear8(drawn[0]), 187, 3);
+    EXPECT_EQ(pipelines.deferred->GetStatistics().drawCalls, 1U);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
+TEST_F(OpenGLRender, AverageColorReadsTexturesWithoutMipmaps) {
+    const std::array<std::uint8_t, 8> pixels{255, 0, 0, 255, 255, 255, 0, 255};
+    GLuint id = 0;
+    glCreateTextures(GL_TEXTURE_2D, 1, &id);
+    glTextureStorage2D(id, 1, GL_SRGB8_ALPHA8, 2, 1);
+    glTextureSubImage2D(id, 0, 0, 0, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                        pixels.data());
+    const std::optional<glm::vec3> average = Texture2D(id).AverageColor();
+    ASSERT_TRUE(average);
+    EXPECT_NEAR(average->r, 1.0F, 1e-4F);
+    EXPECT_NEAR(average->g, 0.5F, 1e-4F);
+    EXPECT_NEAR(average->b, 0.0F, 1e-4F);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
 TEST_F(OpenGLRender, LightAboveOneSurvivesUntilToneMapping) {
     // An emissive color of 2 is stored as 2. An EV correction of -1 stop
     // (factor 1/2) brings it back to full brightness instead of the half a
@@ -3843,6 +3911,11 @@ TEST_F(OpenGLRender, BakedClipsMatchTheClipSamplesAndWrapAround) {
     const InstancePose nearEnd = clips.SamplePose(last, endOfClip);
     EXPECT_EQ(nearEnd.secondJoint, baked[last].firstFrame * jointCount);
     EXPECT_NEAR(nearEnd.blend, 0.5F, 1e-4F);
+    // A hair before the start is the end, not the frame past it.
+    const InstancePose before = clips.SamplePose(last, -1e-7F);
+    EXPECT_EQ(
+        before.firstJoint,
+        (baked[last].firstFrame + baked[last].frameCount - 1) * jointCount);
 }
 
 TEST_F(OpenGLRender, BakedCharactersDrawLikeTheSameSkinPalettes) {
@@ -4527,7 +4600,7 @@ TEST_F(OpenGLRender, DotsTakeTheMaterialsOfTheMeshsParts) {
                                                                  glowing};
     InstanceGroup group(mesh, materials);
 
-    // Far enough to be dots, near enough for none to be left out.
+    // Far enough to be dots. The instances keep the default rotation.
     const Camera camera(kSize, kSize, 60.0F, 0.1F, 2000.0F);
     const float pixelsPerUnit =
         0.5F * camera.GetHeight() * camera.GetProjectionMatrix()[1][1];
@@ -4541,8 +4614,7 @@ TEST_F(OpenGLRender, DotsTakeTheMaterialsOfTheMeshsParts) {
             expected += DotKept(instances.size(), kDotWidthFactor * 3.0F);
             instances.push_back({.position = {(column - 7.5F) * 3.0F,
                                               (row - 7.5F) * 3.0F, -depth},
-                                 .scale = 1.0F,
-                                 .rotation = {0, 0, 0, 32767}});
+                                 .scale = 1.0F});
         }
     }
     group.Update(instances);
