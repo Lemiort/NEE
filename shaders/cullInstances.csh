@@ -53,9 +53,11 @@ uniform uint simplerBy;
 // The pixels a world unit covers at one unit of distance, as LodSettings
 // carries it.
 uniform float pixelsPerUnit;
-// Whether this view draws the dots: an instance too small for a mesh — its
-// sphere covering less than four pixels on screen — goes to the dots' list
-// when it does, and draws as the simplest mesh when it does not.
+// The vertical extent of the group's bounds, in model units.
+uniform float boundsHeight;
+// Whether this view draws the dots: an instance too small for a mesh — less
+// than four pixels high — goes to the dots' list when it does, and draws as
+// the simplest mesh when it does not.
 uniform bool dots;
 // How many pixels wide a dot is, per pixel of the instance's height; the
 // dots' vertex shader draws them with the same value.
@@ -137,11 +139,13 @@ void main() {
     }
     level = min(level + simplerBy, levelCount - 1u);
 
-    // Dots: an instance whose sphere covers less than four pixels on screen
-    // is too small for a mesh. This view's dots draw it as a point; a view
-    // without dots draws it as the simplest mesh.
+    // Dots: an instance less than four pixels high is too small for a mesh.
+    // This view's dots draw it as a point; a view without dots draws it as
+    // the simplest mesh. The height is the group's bounds extent, scaled and
+    // divided by the distance to the sphere's nearest point, in pixels.
     if (radius > 0.0 && distance > 0.0) {
-        const float height = 2.0 * radius * pixelsPerUnit / distance;
+        const float height =
+            abs(scale) * boundsHeight * pixelsPerUnit / distance;
         if (height < 4.0) {
             if (dots) {
                 // The dot is `dotWidthFactor` of the height wide; below one

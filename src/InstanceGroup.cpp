@@ -75,6 +75,7 @@ void InstanceGroup::Init(
     }
     sphereCenter_ = (bounds.min + bounds.max) * 0.5F;
     sphereRadius_ = glm::length((bounds.max - bounds.min) * 0.5F);
+    boundsHeight_ = bounds.max.y - bounds.min.y;
     zeroCounts_.assign(levelCount_ + 1, 0);
 
     // The average colour the dots draw with: each part's base colour times
@@ -120,6 +121,7 @@ InstanceGroup::InstanceGroup(InstanceGroup&& other) noexcept
       instanceCount_(std::exchange(other.instanceCount_, 0)),
       sphereCenter_(other.sphereCenter_),
       sphereRadius_(std::exchange(other.sphereRadius_, 0.0F)),
+      boundsHeight_(std::exchange(other.boundsHeight_, 0.0F)),
       averageColor_(other.averageColor_),
       lodErrors_(std::move(other.lodErrors_)),
       zeroCounts_(std::move(other.zeroCounts_)),
@@ -141,6 +143,7 @@ InstanceGroup& InstanceGroup::operator=(InstanceGroup&& other) noexcept {
         instanceCount_ = std::exchange(other.instanceCount_, 0);
         sphereCenter_ = other.sphereCenter_;
         sphereRadius_ = std::exchange(other.sphereRadius_, 0.0F);
+        boundsHeight_ = std::exchange(other.boundsHeight_, 0.0F);
         averageColor_ = other.averageColor_;
         lodErrors_ = std::move(other.lodErrors_);
         zeroCounts_ = std::move(other.zeroCounts_);

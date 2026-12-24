@@ -15,6 +15,11 @@
 class InstanceGroup;
 class VertexArray;
 
+// How many pixels wide a dot is, per pixel of the instance's height; the
+// culling shader and the dots' vertex shader draw them with it. Tuned so a
+// crowd of dots covers about as much as the simplest mesh it replaces.
+inline constexpr float kDotWidthFactor = 0.18F;
+
 // What a pass needs to choose each object's level: where the camera is, and
 // the allowed on-screen error per world unit, lodPixelError / pixelsPerUnit,
 // where pixelsPerUnit is 0.5 * viewportHeight * projection[1][1], the pixels

@@ -90,6 +90,11 @@ public:
     [[nodiscard]] float GetSphereRadius() const noexcept {
         return sphereRadius_;
     }
+    // The vertical extent of the group's bounds, in model units: an
+    // instance's dots are sized by it times the instance's scale.
+    [[nodiscard]] float GetBoundsHeight() const noexcept {
+        return boundsHeight_;
+    }
     // How far each simpler level strays from the original, in the model's
     // units; one entry per level past the first.
     [[nodiscard]] std::span<const float> GetLodErrors() const noexcept {
@@ -129,6 +134,7 @@ private:
     std::size_t instanceCount_{};
     glm::vec3 sphereCenter_{};
     float sphereRadius_{};
+    float boundsHeight_{};
     glm::vec3 averageColor_{};
     std::vector<float> lodErrors_;
     std::vector<std::uint32_t> zeroCounts_;

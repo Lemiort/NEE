@@ -4321,14 +4321,15 @@ TEST_F(OpenGLRender, EmptyGroupsAndGroupsWithMoreThan256InstancesWork) {
     std::vector<GroupInstance> instances(kCount);
     for (std::size_t index = 0; index < kCount; ++index) {
         // In front of the camera, clear of the view volume's edges at
-        // their depth, however the sphere straddles them.
+        // their depth, however the sphere straddles them, and high enough
+        // to stay above the dots' threshold, so every one is counted.
         const float depth = -2.0F - 16.0F * SphereHash(index, 3.1F);
         const float spread = 0.4F * -depth;
         instances[index] = {
             .position = {spread * (2.0F * SphereHash(index, 1.3F) - 1.0F),
                          spread * (2.0F * SphereHash(index, 7.9F) - 1.0F),
                          depth},
-            .scale = 0.3F,
+            .scale = 0.5F,
             .rotation = {0, 0, 0, 32767},
             .clip = 0,
             .startSeconds = 0.0F};
@@ -4363,14 +4364,364 @@ TEST_F(OpenGLRender, EmptyGroupsAndGroupsWithMoreThan256InstancesWork) {
     EXPECT_EQ(total, kCount);
 }
 
+// Reads the geometry pass's base colour target back: the meshes write their
+// texture's colour and the dots the group's average, both sRGB-encoded on
+// the way in, so they compare directly.
+std::vector<std::uint8_t> ReadBaseColour(Pipelines& pipelines) {
+    std::vector<std::uint8_t> pixels(kSize * kSize * 4);
+    glGetTextureImage(
+        pipelines.gBuffer->GetTexture(GBuffer::GBUFFER_TEXTURE_TYPE_BASECOLOR),
+        0, GL_RGBA, GL_UNSIGNED_BYTE, static_cast<GLsizei>(pixels.size()),
+        pixels.data());
+    return pixels;
+}
+
+// The pixels the geometry pass covered with something, and the sum of their
+// encoded base colours.
+struct BaseColourCoverage {
+    std::size_t pixels{};
+    std::array<double, 3> colourSum{0.0, 0.0, 0.0};
+};
+
+BaseColourCoverage MeasureBaseColour(const std::vector<std::uint8_t>& pixels) {
+    BaseColourCoverage coverage;
+    for (std::size_t pixel = 0; pixel < pixels.size(); pixel += 4) {
+        if (pixels[pixel] + pixels[pixel + 1] + pixels[pixel + 2] > 24) {
+            ++coverage.pixels;
+            for (int channel = 0; channel < 3; ++channel)
+                coverage.colourSum[channel] += pixels[pixel + channel];
+        }
+    }
+    return coverage;
+}
+
+// The distance at which the group's bounds cover `height` pixels: the
+// culling shader measures an instance's height the same way, the bounds'
+// vertical extent scaled and divided by the distance to the sphere's
+// nearest point.
+float DepthForHeight(float radius, float boundsHeight, float pixelsPerUnit,
+                     float height) {
+    return radius + boundsHeight * pixelsPerUnit / height;
+}
+
+// The culling shader's keep share: below one pixel wide, a dot is kept
+// when its hash lands under the share that fits. Mirrors IntegerHash and
+// the keep test in shaders/cullInstances.csh.
+bool DotKept(std::size_t index, float width) {
+    if (width >= 1.0F) return true;
+    std::uint32_t state =
+        static_cast<std::uint32_t>(index) * 747796405u + 2891336453u;
+    std::uint32_t word =
+        ((state >> ((state >> 28u) + 4u)) ^ state) * 277802213u;
+    word = (word >> 22u) ^ word;
+    return static_cast<double>(word) / 4294967296.0 <
+           static_cast<double>(width) * static_cast<double>(width);
+}
+
+TEST_F(OpenGLRender, FarGroupsCoverAboutAsManyPixelsAsTheirSimplestMesh) {
+    // A group far away draws its instances as dots; the same instances
+    // submitted one by one draw their simplest mesh at that distance. The
+    // dots must cover about as many pixels, in about the same colour, or
+    // the edge between meshes and dots shows.
+    ModelData data = LodTestModel();
+    ASSERT_FALSE(data.lods.empty());
+    Pipelines pipelines = MakePipelines();
+    auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({200, 120, 80, 255}));
+    const std::shared_ptr<const Material> constMaterial = material;
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(data));
+    const std::vector<std::shared_ptr<const Material>> groupMaterials(
+        mesh.GetParts().size(), constMaterial);
+    InstanceGroup group(mesh, groupMaterials);
+
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 200.0F);
+    const float pixelsPerUnit =
+        0.5F * camera.GetHeight() * camera.GetProjectionMatrix()[1][1];
+    // Three pixels high: in the dots' region.
+    const float radius = group.GetSphereRadius();
+    const float boundsHeight = group.GetBoundsHeight();
+    const float depth =
+        DepthForHeight(radius, boundsHeight, pixelsPerUnit, 3.0F);
+    const float height = boundsHeight * pixelsPerUnit / (depth - radius);
+    ASSERT_LT(height, 4.0F);
+
+    // An 8x8 grid, spaced so nothing overlaps on screen.
+    std::vector<GroupInstance> instances;
+    std::vector<Transform> transforms;
+    for (int row = 0; row < 8; ++row) {
+        for (int column = 0; column < 8; ++column) {
+            const Transform transform{
+                .position = {(column - 3.5F) * 2.0F - group.GetSphereCenter().x,
+                             (row - 3.5F) * 2.0F - group.GetSphereCenter().y,
+                             -depth - group.GetSphereCenter().z},
+                .scale = glm::vec3(1.0F)};
+            transforms.push_back(transform);
+            instances.push_back({.position = transform.position,
+                                 .scale = 1.0F,
+                                 .rotation = {0, 0, 0, 32767},
+                                 .clip = 0,
+                                 .startSeconds = 0.0F});
+        }
+    }
+    group.Update(instances);
+
+    RenderQueue grouped;
+    grouped.SubmitInstances(group, 0.0F);
+    RenderQueue individual;
+    for (const Transform& transform : transforms) {
+        individual.SubmitOpaqueMesh(mesh, transform, constMaterial);
+    }
+    const auto render = [&](const RenderQueue& queue) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+        pipelines.deferred->Render({.camera = camera, .queue = queue},
+                                   *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return MeasureBaseColour(ReadBaseColour(pipelines));
+    };
+    const BaseColourCoverage dots = render(grouped);
+    const BaseColourCoverage meshes = render(individual);
+
+    const double ratio =
+        static_cast<double>(dots.pixels) / static_cast<double>(meshes.pixels);
+    std::printf("dots cover %zu px, simplest meshes %zu px (ratio %.2f)\n",
+                dots.pixels, meshes.pixels, ratio);
+    // Loose bounds: the dots are sub-pixel here and rasterising them is
+    // coarse, but their coverage should stay on the order of the meshes'
+    // silhouettes.
+    EXPECT_GT(dots.pixels, 0U);
+    EXPECT_GT(meshes.pixels, 0U);
+    EXPECT_GE(ratio, 0.25);
+    EXPECT_LE(ratio, 4.0);
+    // The dots' colour is the texture's colour, which is what the meshes
+    // show.
+    for (int channel = 0; channel < 3; ++channel) {
+        EXPECT_NEAR(
+            dots.colourSum[channel] / static_cast<double>(dots.pixels),
+            meshes.colourSum[channel] / static_cast<double>(meshes.pixels),
+            12.0);
+    }
+}
+
+TEST_F(OpenGLRender, GroupInstancesDrawEitherAsMeshOrAsDot) {
+    // Instances too small for a mesh go to the dots' list and no mesh
+    // level; instances large enough go to a mesh level and not to the
+    // dots. A still camera keeps the same image from frame to frame, so
+    // nothing flickers at the threshold.
+    ModelData data = LodTestModel();
+    ASSERT_FALSE(data.lods.empty());
+    Pipelines pipelines = MakePipelines();
+    auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(data));
+    const std::vector<std::shared_ptr<const Material>> groupMaterials(
+        mesh.GetParts().size(), std::shared_ptr<const Material>(material));
+    InstanceGroup group(mesh, groupMaterials);
+
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 200.0F);
+    const float pixelsPerUnit =
+        0.5F * camera.GetHeight() * camera.GetProjectionMatrix()[1][1];
+    const float radius = group.GetSphereRadius();
+    const float boundsHeight = group.GetBoundsHeight();
+    // Two far instances three and a half pixels high — dots, kept or
+    // dropped by the keep share; two near ones forty, meshes.
+    constexpr float kFarHeight = 3.5F;
+    const float farDepth =
+        DepthForHeight(radius, boundsHeight, pixelsPerUnit, kFarHeight);
+    const float nearDepth =
+        DepthForHeight(radius, boundsHeight, pixelsPerUnit, 40.0F);
+    const std::array<glm::vec3, 4> positions{
+        glm::vec3{-1.5F, 0.0F, -nearDepth}, glm::vec3{1.5F, 0.0F, -nearDepth},
+        glm::vec3{-3.0F, 0.0F, -farDepth}, glm::vec3{3.0F, 0.0F, -farDepth}};
+    std::vector<GroupInstance> instances;
+    for (const glm::vec3& position : positions) {
+        instances.push_back({.position = position - group.GetSphereCenter(),
+                             .scale = 1.0F,
+                             .rotation = {0, 0, 0, 32767},
+                             .clip = 0,
+                             .startSeconds = 0.0F});
+    }
+    group.Update(instances);
+
+    RenderQueue queue;
+    queue.SubmitInstances(group, 0.0F);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+    // The geometry pass inherits the culling state: a fresh context starts
+    // with it off and the pipeline turns it on, so the first frame draws
+    // back faces too. A warm-up frame puts the comparison below in the
+    // steady state.
+    pipelines.deferred->Render({.camera = camera, .queue = queue},
+                               *pipelines.forward);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+
+    // Which list each instance went to: -1 for none, a level for a mesh,
+    // levelCount for the dots.
+    const std::size_t levelCount = group.GetLevelCount();
+    const std::size_t count = instances.size();
+    std::vector<std::uint32_t> visible((levelCount + 1) * (count + 1));
+    glGetNamedBufferSubData(
+        group.GetVisibleBuffer(), 0,
+        static_cast<GLsizeiptr>(visible.size() * sizeof(std::uint32_t)),
+        visible.data());
+    std::vector<int> where(count, -1);
+    std::size_t duplicates = 0, invalid = 0;
+    for (std::size_t list = 0; list <= levelCount; ++list) {
+        const std::uint32_t listed =
+            std::min(visible[list], static_cast<std::uint32_t>(count));
+        for (std::size_t slot = 0; slot < listed; ++slot) {
+            const std::uint32_t index =
+                visible[(levelCount + 1) + list * count + slot];
+            if (index >= count) {
+                ++invalid;
+                continue;
+            }
+            if (where[index] >= 0) ++duplicates;
+            where[index] = static_cast<int>(list);
+        }
+    }
+    EXPECT_EQ(invalid, 0U);
+    EXPECT_EQ(duplicates, 0U);
+    // The two near ones draw as meshes; the two far ones are dots when the
+    // keep share keeps them, and drawn as nothing at all when it does not.
+    for (std::size_t index = 0; index < 2; ++index) {
+        EXPECT_GE(where[index], 0);
+        EXPECT_LT(where[index], static_cast<int>(levelCount));
+    }
+    const auto heightAt = [&](const glm::vec3& position) {
+        const float distance =
+            std::max(0.0F, glm::length(position - camera.GetPos()) - radius);
+        return boundsHeight * pixelsPerUnit / distance;
+    };
+    for (std::size_t index = 2; index < 4; ++index) {
+        const float width = kDotWidthFactor * heightAt(positions[index]);
+        if (DotKept(index, width)) {
+            EXPECT_EQ(where[index], static_cast<int>(levelCount));
+        } else {
+            EXPECT_EQ(where[index], -1);
+        }
+    }
+
+    // A still camera: the same frame twice, byte for byte.
+    const auto render = [&]() {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+        pipelines.deferred->Render({.camera = camera, .queue = queue},
+                                   *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return ReadBaseColour(pipelines);
+    };
+    const std::vector<std::uint8_t> first = render();
+    const std::vector<std::uint8_t> second = render();
+    std::size_t differing = 0;
+    for (std::size_t index = 0; index < first.size(); ++index)
+        differing += first[index] != second[index] ? 1 : 0;
+    EXPECT_EQ(differing, 0U);
+}
+
+TEST_F(OpenGLRender, DotScreenshotsShowTheMeshDotEdge) {
+    // Saves the frames a human checks for a visible line where the dots
+    // begin: a crowd above the threshold (meshes), one below (dots), and
+    // one crossing it. It also prints the coverage per instance across the
+    // threshold, where a mis-sized dot would show as a step; the numbers
+    // are for reading, not asserting, as rasterising small points is
+    // coarse.
+    ModelData data = LodTestModel();
+    ASSERT_FALSE(data.lods.empty());
+    Pipelines pipelines = MakePipelines();
+    auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    material->SetBaseColorTexture(SolidSrgbTexture({200, 120, 80, 255}));
+    const Mesh mesh(gsl_lite::not_null{material}, std::move(data));
+    const std::vector<std::shared_ptr<const Material>> groupMaterials(
+        mesh.GetParts().size(), std::shared_ptr<const Material>(material));
+    InstanceGroup group(mesh, groupMaterials);
+
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 200.0F);
+    const float pixelsPerUnit =
+        0.5F * camera.GetHeight() * camera.GetProjectionMatrix()[1][1];
+    const float radius = group.GetSphereRadius();
+    const float boundsHeight = group.GetBoundsHeight();
+    const glm::vec3 centre = group.GetSphereCenter();
+    const std::array<DirectionalLight, 1> suns{
+        DirectionalLight(0.4F, -1.0F, -0.3F, 1.0F, 1.0F, 1.0F, 4.0_lx)};
+
+    // A crowd of `rows` x `columns` instances, one row per height in
+    // `heights`, rendered and measured.
+    const auto renderRows = [&](const std::vector<float>& heights,
+                                int columns) {
+        std::vector<GroupInstance> instances;
+        for (std::size_t row = 0; row < heights.size(); ++row) {
+            const float depth = DepthForHeight(radius, boundsHeight,
+                                               pixelsPerUnit, heights[row]);
+            for (int column = 0; column < columns; ++column) {
+                instances.push_back(
+                    {.position =
+                         {(column - (columns - 1) * 0.5F) * 2.5F - centre.x,
+                          (static_cast<float>(row) -
+                           (static_cast<float>(heights.size()) - 1.0F) * 0.5F) *
+                                  2.5F -
+                              centre.y,
+                          -depth - centre.z},
+                     .scale = 1.0F,
+                     .rotation = {0, 0, 0, 32767},
+                     .clip = 0,
+                     .startSeconds = 0.0F});
+            }
+        }
+        group.Update(instances);
+        RenderQueue queue;
+        queue.SubmitInstances(group, 0.0F);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glClearColor(0.0F, 0.0F, 0.0F, 1.0F);
+        pipelines.deferred->Render(
+            {.camera = camera, .directionalLights = suns, .queue = queue},
+            *pipelines.forward);
+        EXPECT_EQ(glGetError(), GL_NO_ERROR);
+        return MeasureBaseColour(ReadBaseColour(pipelines));
+    };
+
+    // The coverage per instance across the threshold, where a mis-sized
+    // dot would show as a step.
+    for (const float height : {8.0F, 6.0F, 5.0F, 4.5F, 4.2F, 3.9F, 3.6F, 3.2F,
+                               2.8F, 2.4F, 2.0F, 1.7F}) {
+        const std::vector<float> heights(6, height);
+        const BaseColourCoverage coverage = renderRows(heights, 6);
+        std::printf(
+            "%.1f px: %.2f px covered per instance\n", height,
+            static_cast<double>(coverage.pixels) / (heights.size() * 6));
+    }
+
+    // The screenshots: save the window after each render.
+    const std::filesystem::path directory =
+        std::filesystem::path(NEE_TEST_ARTIFACT_ROOT) / "dots";
+    std::filesystem::create_directories(directory);
+    glReadBuffer(GL_BACK);
+    const auto save = [&](const std::string& name) {
+        const auto path = directory / (name + ".png");
+        EXPECT_TRUE(SaveScreenshot(path, kSize, kSize));
+        EXPECT_GT(std::filesystem::file_size(path), 0U);
+    };
+    const std::vector<float> above(6, 8.0F);
+    renderRows(above, 6);
+    save("meshes");
+    const std::vector<float> below(6, 2.4F);
+    renderRows(below, 6);
+    save("dots");
+    renderRows({6.0F, 5.0F, 4.2F, 3.8F, 3.0F, 2.2F, 1.7F}, 6);
+    save("threshold");
+}
+
 TEST_F(OpenGLRender, DISABLED_BenchmarkInstanceGroups) {
-    // Submits 100,000 and 1,000,000 mannequins as one instance group in
-    // one material and renders them at 1080p from the ground and from
-    // above, with sun shadows, timing the GPU with GL_TIMESTAMP queries:
-    // the median GPU time per frame over 30 frames and the FPS it means.
-    // Shadows off gives the frame without the shadow pass, whose
-    // difference is the pass's own. Run with
-    // --gtest_also_run_disabled_tests.
+    // Submits 100,000, 1,000,000 and 10,000,000 mannequins as one instance
+    // group in one material and renders them at 1080p from the ground and
+    // from above, with sun shadows, timing the GPU with GL_TIMESTAMP
+    // queries: the median GPU time per frame over 30 frames and the FPS it
+    // means. The ten million are seen from above only, from high enough
+    // for the instances to be dots — the view the dots carry. Shadows off
+    // gives the frame without the shadow pass, whose difference is the
+    // pass's own. Run with --gtest_also_run_disabled_tests.
     Pipelines pipelines = MakePipelines();
     ASSERT_TRUE(pipelines.gBuffer->Resize(1920, 1080));
     auto material =
@@ -4400,9 +4751,14 @@ TEST_F(OpenGLRender, DISABLED_BenchmarkInstanceGroups) {
     glGenQueries(2, queries);
     ASSERT_NE(queries[0], 0U);
     ASSERT_NE(queries[1], 0U);
+    // The pixels a world unit covers at one unit of distance, at 1080p and
+    // a 60° field of view; the ten million's altitude works it out.
+    const Camera probe(kWidth, kHeight, 60.0F, 0.1F, 200.0F);
+    const float pixelsPerUnit =
+        0.5F * probe.GetHeight() * probe.GetProjectionMatrix()[1][1];
 
     constexpr int kFrames = 30;
-    for (const std::size_t count : {100000U, 1000000U}) {
+    for (const std::size_t count : {100000U, 1000000U, 10000000U}) {
         // A crowd on the ground in front of both views, each playing a
         // clip at a different time.
         std::vector<GroupInstance> instances(count);
@@ -4418,10 +4774,28 @@ TEST_F(OpenGLRender, DISABLED_BenchmarkInstanceGroups) {
                 .startSeconds = animations.clips[clip].durationSeconds *
                                 SphereHash(index, 6.3F)};
         }
-        group.Update(instances);
+        try {
+            group.Update(instances);
+        } catch (const std::length_error& error) {
+            // The group's buffers would not fit the shader storage limits.
+            std::printf("%7u instances exceed the shader storage limits: %s\n",
+                        static_cast<unsigned>(count), error.what());
+            continue;
+        }
         for (const bool fromAbove : {false, true}) {
-            const Camera camera(kWidth, kHeight, 60.0F, 0.1F, 200.0F,
-                                fromAbove ? glm::vec3(0.0F, 90.0F, -25.0F)
+            const bool tenMillion = count >= 10000000U;
+            // The ten million are seen from above only.
+            if (tenMillion && !fromAbove) continue;
+            // From above: the ten million's camera sits high enough for
+            // the instances to be dots, three pixels tall; the smaller
+            // counts keep their 90 m view.
+            const float altitude =
+                tenMillion ? group.GetSphereRadius() +
+                                 group.GetBoundsHeight() * pixelsPerUnit / 3.0F
+                           : 90.0F;
+            const Camera camera(kWidth, kHeight, 60.0F, 0.1F,
+                                tenMillion ? altitude + 100.0F : 200.0F,
+                                fromAbove ? glm::vec3(0.0F, altitude, -25.0F)
                                           : glm::vec3(0.0F, 1.7F, 12.0F),
                                 fromAbove ? glm::vec3(0.0F, -1.0F, 0.0F)
                                           : glm::vec3(0.0F, 0.0F, -1.0F),

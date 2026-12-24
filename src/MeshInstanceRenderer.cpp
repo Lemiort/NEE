@@ -48,11 +48,6 @@ float LargestScale(const Transform& transform) {
                      std::abs(transform.scale.z)});
 }
 
-// How many pixels wide a dot is, per pixel of the instance's height; a
-// starting value, tuned until the edge between meshes and dots cannot be
-// seen. The culling shader and the dots' vertex shader share it.
-constexpr float kDotWidthFactor = 0.55F;
-
 // The pose a command draws with: a skin palette, the baked clips, or none.
 // Commands with different pose sources never share a draw.
 const void* PoseSource(const MeshRenderCommand& command) {
@@ -338,6 +333,7 @@ void MeshInstanceRenderer::CullGroup(const InstanceGroup& group,
     glUniform1ui(location("simplerBy"),
                  static_cast<GLuint>(lodSettings.simplerBy));
     glUniform1f(location("pixelsPerUnit"), lodSettings.pixelsPerUnit);
+    glUniform1f(location("boundsHeight"), group.GetBoundsHeight());
     glUniform1i(location("dots"), dots ? 1 : 0);
     glUniform1f(location("dotWidthFactor"), kDotWidthFactor);
     if (count > 0) {
@@ -413,6 +409,7 @@ void MeshInstanceRenderer::DrawGroup(
         const glm::vec3& camera = lodSettings.cameraPosition;
         glUniform3f(location("cameraPosition"), camera.x, camera.y, camera.z);
         glUniform1f(location("pixelsPerUnit"), lodSettings.pixelsPerUnit);
+        glUniform1f(location("boundsHeight"), group.GetBoundsHeight());
         glUniform1f(location("dotWidthFactor"), kDotWidthFactor);
         const glm::vec3 color = group.GetAverageColor();
         glUniform3f(location("dotColor"), color.x, color.y, color.z);

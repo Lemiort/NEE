@@ -11,6 +11,8 @@ uniform vec3 sphereCenter;
 uniform float sphereRadius;
 uniform vec3 cameraPosition;
 uniform float pixelsPerUnit;
+// The vertical extent of the group's bounds, in model units.
+uniform float boundsHeight;
 // How many pixels wide a dot is, per pixel of the instance's height.
 uniform float dotWidthFactor;
 
@@ -28,13 +30,16 @@ void main() {
         sphereCenter + 2.0 * instance.rotation.w * axis + 2.0 * cross(u, axis);
     const vec3 center = instance.position + instance.scale * turned;
 
-    // The sphere's height on screen, as the culling shader measures it; the
-    // dot is `dotWidthFactor` of it wide, and never less than a pixel.
+    // The instance's height on screen, as the culling shader measures it:
+    // the group's bounds extent, scaled and divided by the distance to the
+    // sphere's nearest point, in pixels. The dot is `dotWidthFactor` of it
+    // wide, and never less than a pixel.
     const float radius = abs(instance.scale) * sphereRadius;
     const float distance = max(0.0, length(center - cameraPosition) - radius);
     float width = 1.0;
     if (distance > 0.0 && radius > 0.0) {
-        const float height = 2.0 * radius * pixelsPerUnit / distance;
+        const float height =
+            abs(instance.scale) * boundsHeight * pixelsPerUnit / distance;
         width = max(1.0, dotWidthFactor * height);
     }
     gl_PointSize = width;
