@@ -57,11 +57,24 @@ uniform float pixelsPerUnit;
 // sphere covering less than four pixels on screen — goes to the dots' list
 // when it does, and draws as the simplest mesh when it does not.
 uniform bool dots;
+// How many pixels wide a dot is, per pixel of the instance's height; the
+// dots' vertex shader draws them with the same value.
+uniform float dotWidthFactor;
 
 // The count copy's shape.
 uniform bool copyCounts;
 uniform uint partCount;
 uniform uint commandCount;
+
+// A stable, well-distributed hash of an integer in [0, 1): the PCG family's
+// multiplier and output mixing. A float hash of the index would degrade
+// past a few million instances and vary across drivers.
+float IntegerHash(uint value) {
+    uint state = value * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277802213u;
+    word = (word >> 22u) ^ word;
+    return float(word) * (1.0 / 4294967296.0);
+}
 
 void main() {
     if (copyCounts) {
@@ -131,9 +144,18 @@ void main() {
         const float height = 2.0 * radius * pixelsPerUnit / distance;
         if (height < 4.0) {
             if (dots) {
-                const uint slot = atomicAdd(visibleData[levelCount], 1u);
-                visibleData[(levelCount + 1) + levelCount * instanceCount +
-                            slot] = instance;
+                // The dot is `dotWidthFactor` of the height wide; below one
+                // pixel wide, keep only the share of the dots that fits,
+                // chosen by the instance's hash, so the crowd keeps its
+                // brightness and the same dots stay visible from frame to
+                // frame. The dots' vertex shader draws them a pixel wide.
+                const float width = dotWidthFactor * height;
+                if (width >= 1.0 ||
+                    IntegerHash(instance) < width * width) {
+                    const uint slot = atomicAdd(visibleData[levelCount], 1u);
+                    visibleData[(levelCount + 1) +
+                                levelCount * instanceCount + slot] = instance;
+                }
                 return;
             }
             level = levelCount - 1u;

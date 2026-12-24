@@ -339,6 +339,7 @@ void MeshInstanceRenderer::CullGroup(const InstanceGroup& group,
                  static_cast<GLuint>(lodSettings.simplerBy));
     glUniform1f(location("pixelsPerUnit"), lodSettings.pixelsPerUnit);
     glUniform1i(location("dots"), dots ? 1 : 0);
+    glUniform1f(location("dotWidthFactor"), kDotWidthFactor);
     if (count > 0) {
         // The shader's local_size_x is 256.
         glDispatchCompute(static_cast<GLuint>((count + 255) / 256), 1, 1);
