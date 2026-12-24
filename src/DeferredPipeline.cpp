@@ -338,6 +338,8 @@ void DeferredPipeline::GeometryPass(const SceneView& scene) {
     }
 
     statistics_ = {};
+    // Each of `shaders` with its bindings, for the groups below.
+    std::vector<GroupShader> groupShaders;
     std::vector<MeshRenderCommand> shaderMeshes;
     std::vector<std::reference_wrapper<const MeshBatch>> shaderBatches;
     for (Shader* materialShader : shaders) {
@@ -347,6 +349,7 @@ void DeferredPipeline::GeometryPass(const SceneView& scene) {
             materialShader != nullptr
                 ? MeshShaderBindings::FromShader(*materialShader)
                 : geometryBindings_;
+        groupShaders.push_back({shader, bindings});
         shader.Use();
         glUniformMatrix4fv(shader.GetUniformLocation("gVC"), 1, GL_FALSE,
                            glm::value_ptr(viewProjection));
@@ -386,13 +389,17 @@ void DeferredPipeline::GeometryPass(const SceneView& scene) {
                                                 lod, &shader);
         statistics_ += MeshInstanceRenderer::RenderBatches(
             drawBatches, bindings, frustum, lod, &shader);
-        statistics_ += instanceRenderer_.RenderGroups(
-            instances, bindings, frustum, lod, &shader,
-            [materialShader](const Material& material) {
-                return GeometryPassShaderOf(&material) == materialShader;
-            },
-            DrawDots{viewProjection, ExposureScale(scene.camera)});
     }
+    // The loop above set the uniforms of every shader the groups use.
+    statistics_ += instanceRenderer_.RenderGroups(
+        instances, frustum, lod,
+        [&shaders, &groupShaders](const Material& material) {
+            const auto found =
+                std::ranges::find(shaders, GeometryPassShaderOf(&material));
+            return groupShaders.at(
+                static_cast<std::size_t>(found - shaders.begin()));
+        },
+        DrawDots{viewProjection, ExposureScale(scene.camera)});
     glDisable(GL_FRAMEBUFFER_SRGB);
     glDepthMask(GL_FALSE);
     glDisable(GL_DEPTH_TEST);

@@ -22,7 +22,7 @@ Shader::Shader() = default;
 Shader::~Shader() = default;
 void Shader::Use() {}
 void Shader::Link() {}
-GLint Shader::GetUniformLocation(const std::string&) const { return 0; }
+GLint Shader::GetUniformLocation(std::string_view) const { return 0; }
 void Shader::SetMaterialVectors(
     std::span<const std::pair<std::string, glm::vec4>>) {}
 

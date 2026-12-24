@@ -68,9 +68,9 @@ InstancePose BakedPoseOf(const MeshRenderCommand& command, std::size_t lod) {
     return pose;
 }
 
-bool DrawsPart(const InstanceGroup& group, std::size_t part,
-               const PartFilter& drawsPart) {
-    return !drawsPart || drawsPart(group.GetPartMaterial(part));
+// A shader that does not read the instances would draw them all in one place.
+bool ReadsInstances(const GroupShader& shader) {
+    return shader.bindings.grouped >= 0;
 }
 
 // Sets the group's clip data and the frame's time on `shader`, for the
@@ -260,14 +260,11 @@ RenderStatistics MeshInstanceRenderer::RenderBatches(
 }
 
 RenderStatistics MeshInstanceRenderer::RenderGroups(
-    std::span<const InstanceGroupCommand> groups,
-    const MeshShaderBindings& bindings, const Frustum& frustum,
-    const LodSettings& lodSettings, Shader* passShader,
-    const PartFilter& drawsPart, const SmallInstances& small) {
+    std::span<const InstanceGroupCommand> groups, const Frustum& frustum,
+    const LodSettings& lodSettings, const GroupShaderOf& shaderOf,
+    const SmallInstances& small) {
     RenderStatistics counts;
-    // A shader that does not read the instances would draw them all in one
-    // place.
-    if (groups.empty() || bindings.grouped < 0) return counts;
+    if (groups.empty()) return counts;
     if (cullShader_ == nullptr) {
         cullShader_ = std::make_unique<Shader>();
         cullShader_->AddShader(ReadShaderSource("shaders/cullInstances.csh"),
@@ -287,14 +284,12 @@ RenderStatistics MeshInstanceRenderer::RenderGroups(
         const InstanceGroup& group = command.group.get();
         bool anyPart = false;
         for (std::size_t part = 0; part < group.GetPartCount(); ++part) {
-            anyPart |= DrawsPart(group, part, drawsPart);
+            anyPart |= ReadsInstances(shaderOf(group.GetPartMaterial(part)));
         }
-        // Culling a group no part of this pass draws would be wasted work.
         if (!anyPart) continue;
         CullGroup(group, frustum, lodSettings,
                   !std::holds_alternative<DrawSimplestMesh>(small));
-        DrawGroup(group, command.seconds, bindings, passShader, drawsPart,
-                  lodSettings, small, counts);
+        DrawGroup(group, command.seconds, shaderOf, lodSettings, small, counts);
     }
     return counts;
 }
@@ -354,9 +349,7 @@ void MeshInstanceRenderer::CullGroup(const InstanceGroup& group,
 }
 
 void MeshInstanceRenderer::DrawGroup(const InstanceGroup& group, float seconds,
-                                     const MeshShaderBindings& bindings,
-                                     Shader* passShader,
-                                     const PartFilter& drawsPart,
+                                     const GroupShaderOf& shaderOf,
                                      const LodSettings& lodSettings,
                                      const SmallInstances& small,
                                      RenderStatistics& counts) const {
@@ -371,26 +364,17 @@ void MeshInstanceRenderer::DrawGroup(const InstanceGroup& group, float seconds,
     // command is five words, and the commands run `partCount` apart.
     constexpr std::size_t commandWords = 5 * sizeof(std::uint32_t);
     for (std::size_t part = 0; part < partCount; ++part) {
-        if (!DrawsPart(group, part, drawsPart)) continue;
         const Material& material = group.GetPartMaterial(part);
-        // A pass shader overrides the material's shader while the material
-        // keeps its textures, as Render does.
-        if (passShader != nullptr) {
-            material.UseWithShader(*passShader, 1.0F);
-        } else {
-            material.Use(1.0F);
-        }
-        if (clips) {
-            SetGroupPoseUniforms(
-                passShader != nullptr ? *passShader : *material.GetShader(),
-                *clips, seconds);
-        }
+        const GroupShader shader = shaderOf(material);
+        if (!ReadsInstances(shader)) continue;
+        material.UseWithShader(shader.shader, 1.0F);
+        if (clips) SetGroupPoseUniforms(shader.shader, *clips, seconds);
         const IndirectDraw draw{
             .offset = static_cast<GLintptr>(part * commandWords),
             .drawCount = static_cast<GLsizei>(group.GetLevelCount()),
             .stride = static_cast<GLintptr>(partCount * commandWords)};
-        mesh.DrawGeometry(glm::mat4(1.0F), glm::mat4(1.0F), bindings, 0, 1,
-                          std::nullopt, std::nullopt, 0, clips.has_value(),
+        mesh.DrawGeometry(glm::mat4(1.0F), glm::mat4(1.0F), shader.bindings, 0,
+                          1, std::nullopt, std::nullopt, 0, clips.has_value(),
                           draw);
         ++counts.drawCalls;
     }

@@ -4,7 +4,9 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <glm/ext/vector_float4.hpp>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
@@ -46,12 +48,8 @@ public:
         return glGetAttribLocation(shaderProgramID, attribute);
     }
     [[nodiscard]] GLint GetAttribLocation(const std::string& attribute) const;
-    template <std::size_t Size>
-    [[nodiscard]] GLint GetUniformLocation(
-        const char (&attribute)[Size]) const {
-        return glGetUniformLocation(shaderProgramID, attribute);
-    }
-    [[nodiscard]] GLint GetUniformLocation(const std::string& attribute) const;
+    // Asks OpenGL once per name; -1 when the program has no such uniform.
+    [[nodiscard]] GLint GetUniformLocation(std::string_view name) const;
 
     [[nodiscard]] GLuint GetShaderProgramId() const { return shaderProgramID; };
 
@@ -78,6 +76,7 @@ private:
     std::string fragmentSource_;
     std::string computeSource_;
     bool initialized{false};
+    mutable std::map<std::string, GLint, std::less<>> uniformLocations_;
     struct MaterialVector {
         std::string name;
         GLint location;

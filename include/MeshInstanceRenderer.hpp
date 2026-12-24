@@ -1,6 +1,7 @@
 #ifndef MESH_INSTANCE_RENDERER_HPP_INCLUDED
 #define MESH_INSTANCE_RENDERER_HPP_INCLUDED
 
+#include <functional>
 #include <memory>
 #include <span>
 #include <variant>
@@ -57,8 +58,13 @@ struct DrawDots {
 };
 using SmallInstances = std::variant<DrawSimplestMesh, DrawNothing, DrawDots>;
 
-// Picks the parts a pass draws by their material; an empty one picks all.
-using PartFilter = std::function<bool(const Material&)>;
+// The shader a pass draws a group's part with, and its bindings.
+struct GroupShader {
+    std::reference_wrapper<Shader> shader;
+    MeshShaderBindings bindings;
+};
+// Picks it by the part's material.
+using GroupShaderOf = std::function<GroupShader(const Material&)>;
 
 // Owns streaming GPU storage; scene commands and meshes remain borrowed for a
 // frame.
@@ -83,16 +89,13 @@ public:
         std::span<const std::reference_wrapper<const MeshBatch>> batches,
         const MeshShaderBindings& bindings, const Frustum& frustum,
         const LodSettings& lodSettings, Shader* passShader = nullptr);
-    // Draws the instance groups for one view: culls each group that has a
-    // part to draw here, then draws those parts. A pass shader overrides
-    // shader selection while each part retains its material and textures.
-    // The counts stay on the GPU: only the draw calls are reported.
+    // Draws the instance groups for one view: culls each group once, then
+    // draws its parts. Parts whose shader does not read the instances are left
+    // out. The counts stay on the GPU: only the draw calls are reported.
     RenderStatistics RenderGroups(std::span<const InstanceGroupCommand> groups,
-                                  const MeshShaderBindings& bindings,
                                   const Frustum& frustum,
                                   const LodSettings& lodSettings,
-                                  Shader* passShader = nullptr,
-                                  const PartFilter& drawsPart = {},
+                                  const GroupShaderOf& shaderOf,
                                   const SmallInstances& small = {});
 
 private:
@@ -113,12 +116,12 @@ private:
     // the dots' list; false draws them as the simplest mesh instead.
     void CullGroup(const InstanceGroup& group, const Frustum& frustum,
                    const LodSettings& lodSettings, bool dots) const;
-    // Draws the group's parts this pass draws, adding their draw calls to
-    // `counts`, and the dots when `small` asks for them.
+    // Draws the group's parts, adding their draw calls to `counts`, and the
+    // dots when `small` asks for them.
     void DrawGroup(const InstanceGroup& group, float seconds,
-                   const MeshShaderBindings& bindings, Shader* passShader,
-                   const PartFilter& drawsPart, const LodSettings& lodSettings,
-                   const SmallInstances& small, RenderStatistics& counts) const;
+                   const GroupShaderOf& shaderOf,
+                   const LodSettings& lodSettings, const SmallInstances& small,
+                   RenderStatistics& counts) const;
     GLuint buffer_{};
     // Holds the poses of the instances, in the same order.
     GLuint poseBuffer_{};
