@@ -388,7 +388,7 @@ void ForwardPipeline::RenderMeshes(std::span<const MeshRenderCommand> commands,
             command.mesh.get().Draw(command.transform, *command.material,
                                     meshBindings_,
                                     applyOpacity ? command.opacity : 1.0F, 0, 1,
-                                    nullptr, command.part);
+                                    nullptr, command.skin, command.part);
         }
     }
 }

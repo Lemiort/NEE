@@ -75,6 +75,51 @@ paths of its glTF metallic-roughness material; textures stored inside the file
 are not supported. `RenderQueue::SubmitOpaqueMesh` takes one `Material` per part,
 or a single one for the whole mesh.
 
+## Skeletal animation
+
+`LoadSkinnedModelData` (`include/Mesh.hpp`) imports a model with its skeleton
+and the animation clips its file has, if any, from glTF or any other format
+assimp reads. `LoadAnimationClipData` reads clips for that skeleton from another
+file, which needs no mesh. Neither makes GL calls, so both can run on a loader
+thread. Animation runs on the CPU (`include/Animation.hpp`), skinning in the
+vertex shader, in both pipelines and in every shadow map.
+
+```cpp
+SkinnedModelData model = LoadSkinnedModelData("models/Mannequin.glb");
+// Only for clips in a file of their own.
+model.animations.clips = LoadAnimationClipData("models/MannequinClips.glb",
+                                               model.animations.skeleton);
+Mesh mesh(material, std::move(model.mesh));
+auto animations =
+    std::make_shared<const AnimationSet>(std::move(model.animations));
+
+// One of each per character; mesh and animations are shared.
+Animator animator(animations);
+SkinPalette palette;
+animator.Play(animations->FindClip("Dance_Loop").value());
+
+// Every frame:
+animator.Advance(seconds);
+palette.Update(mesh, ComputeJointMatrices(animations->skeleton,
+                                          animator.GetPose()));
+queue.SubmitOpaqueMesh(mesh, transform, material, &palette);
+```
+
+- Clips from another file find their bones by name and are not retargeted:
+  export both files from the same rig, in the same format and with the same
+  settings. A model without clips stays in its rest pose.
+- Empty nodes under a bone are kept as nodes of the skeleton.
+- `Animator::Play` takes a fade time to blend over from the clip before it, and
+  whether the clip loops.
+- With a simulation thread, publish the `Pose` in a `SnapshotBuffer` and mix the
+  two snapshots with `BlendPoses`.
+- The queue borrows the palette, so keep it alive until the frame is drawn. The
+  mesh is culled by the box around its current pose.
+- Each vertex follows up to four joints. Cubic spline keys are interpolated
+  linearly, and morph targets are not supported.
+- A material's own geometry-pass shader poses meshes only if its vertex shader
+  uses `shaders/skinning.glsl`, as `DSGeometryPass.vsh` does.
+
 ## Sky
 
 `PostProcess::SetSky` draws a procedural sky wherever no opaque mesh covers

@@ -45,8 +45,15 @@ Context creation failures fail the tests rather than silently skipping them.
   and skips those behind the camera, and reports both in its statistics.
 - A mesh with two parts draws each in its own material, in both pipelines, alone
   and instanced, and leaves out a part without a material.
+- A skinned mesh is lit and casts shadows like the same mesh posed on the CPU,
+  in both pipelines, is culled by the box around its pose, and keeps its pose
+  apart from other characters sharing the mesh.
 - `model_loader_tests` checks the parts and materials read from the mannequin's
   glTF file.
+- `skeletal_animation_tests` checks the import of skeletons and clips against
+  `tests/assets/bending_bar.gltf`, whose poses are known by hand, of clips from
+  a file of their own (`bar_clips.gltf`), and the `Animator`'s looping and
+  fading.
 - `bounds_tests` checks boxes growing and moving, and the view frustum
   keeping boxes ahead and dropping those behind, beside and too far.
 - DSA texture uploads, queries, random textures, and framebuffer resizing preserve

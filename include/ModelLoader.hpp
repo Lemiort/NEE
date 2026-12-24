@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "Animation.hpp"
+
 struct ModelVertex {
     std::array<float, 3> position{};
     std::array<float, 3> normal{};
@@ -15,6 +17,12 @@ struct ModelVertex {
     // As in glTF: w is the sign of the bitangent, cross(normal, tangent) * w,
     // which is -1 where the texture is mirrored.
     std::array<float, 4> tangent{0.0F, 0.0F, 0.0F, 1.0F};
+};
+
+// The joints that move a vertex; the weights add up to 1.
+struct VertexSkin {
+    std::array<std::uint16_t, 4> joints{};
+    std::array<float, 4> weights{};
 };
 
 // A material as its file describes it: glTF's metallic-roughness model.
@@ -44,11 +52,33 @@ struct ModelPart {
 struct ModelData {
     std::vector<ModelVertex> vertices;
     std::vector<std::uint32_t> indices;
+    // One per vertex, or empty for a mesh without a skeleton.
+    std::vector<VertexSkin> skin;
     // Together they cover all indices. Leave it empty in hand-made data to
     // draw everything as one part.
     std::vector<ModelPart> parts;
 };
 
+struct SkinnedModelData {
+    ModelData mesh;
+    AnimationSet animations;
+};
+
+// Flattens the file into one static mesh, in its rest pose.
 bool LoadModel(const std::string& path, ModelData& model);
+
+// Keeps the file's node hierarchy as a skeleton, empty nodes included, and
+// loads its animation clips, if it has any. Meshes without bones follow the
+// node they hang from, so models animated node by node work too. Cubic spline
+// keys are interpolated linearly.
+bool LoadSkinnedModel(const std::string& path, SkinnedModelData& model);
+
+// Loads only the clips of a file, which needs no mesh, for a skeleton loaded
+// from another. Nodes are matched by name and take the file's transforms
+// unchanged, so both files must be exported alike from one rig; what moves
+// nodes the skeleton lacks is left out. False when nothing in the file moves
+// the skeleton.
+bool LoadAnimationClips(const std::string& path, const Skeleton& skeleton,
+                        std::vector<AnimationClip>& clips);
 
 #endif  // MODEL_LOADER_H_INCLUDED

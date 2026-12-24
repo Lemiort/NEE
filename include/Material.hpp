@@ -78,7 +78,8 @@ public:
     // pass's. It reads what DSGeometryPass.vsh reads (the vertex attributes,
     // gVC, the instance matrices) and writes the same G-buffer outputs; the
     // pass also sets its cameraPosition. Batches are drawn only if it has
-    // the instanceWorld, instanceRotation and instanced inputs. The forward
+    // the instanceWorld, instanceRotation and instanced inputs, and skinned
+    // meshes are posed only if it uses shaders/skinning.glsl. The forward
     // pipeline ignores it.
     void SetGeometryPassShader(std::shared_ptr<Shader> shader) {
         geometryPassShader_ = std::move(shader);

@@ -17,18 +17,21 @@ class Material;
 class Mesh;
 class MeshBatch;
 class ParticleSystem;
+class SkinPalette;
 
 enum class RenderLayer { Opaque, Transparent, Overlay };
 
 // Commands reference low-level render objects, never game-domain objects.
-// The queue does not own referenced meshes or billboards; their owners must
-// keep them alive until the frame has been executed.
+// The queue does not own referenced meshes, skins or billboards; their owners
+// must keep them alive until the frame has been executed.
 struct MeshRenderCommand {
     std::reference_wrapper<const Mesh> mesh;
     Transform transform;
     std::shared_ptr<const Material> material;
     RenderLayer layer{RenderLayer::Opaque};
     float opacity{1.0F};
+    // Poses a mesh with a skeleton; null draws it as stored.
+    const SkinPalette* skin{nullptr};
     // Index into Mesh::GetParts; none draws the whole mesh.
     std::optional<std::size_t> part{};
 };
@@ -59,17 +62,20 @@ struct DebugLineRenderCommand {
 class RenderQueue {
 public:
     void SubmitOpaqueMesh(const Mesh& mesh, const Transform& transform,
-                          std::shared_ptr<const Material> material);
+                          std::shared_ptr<const Material> material,
+                          const SkinPalette* skin = nullptr);
     // Each part of the mesh in its own material, in the order of
     // Mesh::GetParts; a null material leaves its part out. Every part is a
     // mesh of its own in RenderStatistics. Throws std::invalid_argument
     // unless there is one material per part.
     void SubmitOpaqueMesh(
         const Mesh& mesh, const Transform& transform,
-        std::span<const std::shared_ptr<const Material>> materials);
+        std::span<const std::shared_ptr<const Material>> materials,
+        const SkinPalette* skin = nullptr);
     void SubmitTransparentMesh(const Mesh& mesh, const Transform& transform,
                                std::shared_ptr<const Material> material,
-                               float opacity);
+                               float opacity,
+                               const SkinPalette* skin = nullptr);
     void SubmitBillboard(const Billboard& billboard, const glm::vec3& position);
     // A batch of static instances, drawn opaque. The queue borrows it.
     void SubmitOpaqueBatch(const MeshBatch& batch);

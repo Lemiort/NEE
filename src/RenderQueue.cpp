@@ -7,15 +7,18 @@
 #include "Mesh.hpp"
 
 void RenderQueue::SubmitOpaqueMesh(const Mesh& mesh, const Transform& transform,
-                                   std::shared_ptr<const Material> material) {
+                                   std::shared_ptr<const Material> material,
+                                   const SkinPalette* skin) {
     opaqueMeshes_.push_back({.mesh = mesh,
                              .transform = transform,
-                             .material = std::move(material)});
+                             .material = std::move(material),
+                             .skin = skin});
 }
 
 void RenderQueue::SubmitOpaqueMesh(
     const Mesh& mesh, const Transform& transform,
-    std::span<const std::shared_ptr<const Material>> materials) {
+    std::span<const std::shared_ptr<const Material>> materials,
+    const SkinPalette* skin) {
     if (materials.size() != mesh.GetParts().size()) {
         throw std::invalid_argument("A mesh takes one material per part");
     }
@@ -23,18 +26,21 @@ void RenderQueue::SubmitOpaqueMesh(
         opaqueMeshes_.push_back({.mesh = mesh,
                                  .transform = transform,
                                  .material = materials[part],
+                                 .skin = skin,
                                  .part = part});
     }
 }
 
 void RenderQueue::SubmitTransparentMesh(
     const Mesh& mesh, const Transform& transform,
-    std::shared_ptr<const Material> material, float opacity) {
+    std::shared_ptr<const Material> material, float opacity,
+    const SkinPalette* skin) {
     transparentMeshes_.push_back({.mesh = mesh,
                                   .transform = transform,
                                   .material = std::move(material),
                                   .layer = RenderLayer::Transparent,
-                                  .opacity = std::clamp(opacity, 0.0F, 1.0F)});
+                                  .opacity = std::clamp(opacity, 0.0F, 1.0F),
+                                  .skin = skin});
 }
 
 void RenderQueue::SubmitBillboard(const Billboard& billboard,

@@ -19,6 +19,7 @@
 #include "Camera.hpp"
 #include "Material.hpp"
 #include "ModelLoader.hpp"
+#include "SkinPalette.hpp"
 #include "Transform.hpp"
 #include "spdlog/spdlog.h"
 
@@ -31,12 +32,51 @@ constexpr std::size_t kTriangleIndexCount = 3;
     return source.empty() ? std::string{} : ": " + source;
 }
 
+template <typename Data>
+Data LoadOrThrow(const std::string& path, const auto& load) {
+    if (path.empty()) {
+        spdlog::error("Cannot construct mesh without a model");
+        throw std::invalid_argument("Mesh model path must not be empty");
+    }
+    Data data;
+    try {
+        if (!load(path, data)) {
+            throw std::runtime_error("Unable to load mesh model: " + path);
+        }
+    } catch (const std::bad_alloc&) {
+        spdlog::error("Unable to allocate data for mesh model '{}'", path);
+        throw;
+    }
+    return data;
+}
+
 bool AreValid(const std::vector<ModelPart>& parts, std::size_t indexCount) {
     return std::ranges::all_of(parts, [indexCount](const ModelPart& part) {
         return part.firstIndex <= indexCount &&
                part.indexCount <= indexCount - part.firstIndex &&
                part.indexCount % kTriangleIndexCount == 0;
     });
+}
+
+// For each joint, the box around the vertices it moves.
+std::vector<Bounds> JointBounds(const ModelData& model) {
+    std::vector<Bounds> bounds;
+    for (std::size_t index = 0; index < model.skin.size(); ++index) {
+        const auto& position = model.vertices[index].position;
+        const VertexSkin& skin = model.skin[index];
+        for (std::size_t slot = 0; slot < skin.joints.size(); ++slot) {
+            // Listed joints count even at weight 0: the shader reads them.
+            const std::size_t joint = skin.joints[slot];
+            if (joint >= bounds.size()) {
+                bounds.resize(joint + 1);
+            }
+            if (skin.weights[slot] > 0.0F) {
+                bounds[joint].Grow(
+                    glm::vec3(position[0], position[1], position[2]));
+            }
+        }
+    }
+    return bounds;
 }
 }  // namespace
 
@@ -47,11 +87,14 @@ MeshShaderBindings MeshShaderBindings::FromShader(const Shader& shader) {
             .normal = shader.GetAttribLocation("s_vNormal"),
             .uv = shader.GetAttribLocation("s_vUV"),
             .tangent = shader.GetAttribLocation("s_vTangent"),
+            .joints = shader.GetAttribLocation("s_vJoints"),
+            .weights = shader.GetAttribLocation("s_vWeights"),
             .world = shader.GetUniformLocation("gWorld"),
             .rotation = shader.GetUniformLocation("mRotate"),
             .instanceWorld = shader.GetAttribLocation("instanceWorld"),
             .instanceRotation = shader.GetAttribLocation("instanceRotation"),
-            .instanced = shader.GetUniformLocation("instanced")};
+            .instanced = shader.GetUniformLocation("instanced"),
+            .skinned = shader.GetUniformLocation("skinned")};
 }
 
 void Mesh::SetMaterial(std::shared_ptr<Material> material) {
@@ -60,20 +103,20 @@ void Mesh::SetMaterial(std::shared_ptr<Material> material) {
 }
 
 ModelData LoadModelData(const std::string& path) {
-    if (path.empty()) {
-        spdlog::error("Cannot construct mesh without a model");
-        throw std::invalid_argument("Mesh model path must not be empty");
-    }
-    ModelData modelData;
-    try {
-        if (!LoadModel(path, modelData)) {
-            throw std::runtime_error("Unable to load mesh model: " + path);
-        }
-    } catch (const std::bad_alloc&) {
-        spdlog::error("Unable to allocate data for mesh model '{}'", path);
-        throw;
-    }
-    return modelData;
+    return LoadOrThrow<ModelData>(path, LoadModel);
+}
+
+SkinnedModelData LoadSkinnedModelData(const std::string& path) {
+    return LoadOrThrow<SkinnedModelData>(path, LoadSkinnedModel);
+}
+
+std::vector<AnimationClip> LoadAnimationClipData(const std::string& path,
+                                                 const Skeleton& skeleton) {
+    return LoadOrThrow<std::vector<AnimationClip>>(
+        path, [&skeleton](const std::string& file,
+                          std::vector<AnimationClip>& clips) {
+            return LoadAnimationClips(file, skeleton, clips);
+        });
 }
 
 Mesh::Mesh(gsl_lite::not_null<std::shared_ptr<Material>> material,
@@ -100,7 +143,8 @@ void Mesh::InitFromModelData(ModelData&& modelData,
             static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
         indexCount >
             static_cast<std::size_t>(std::numeric_limits<GLsizei>::max()) ||
-        vertexCount > maxBufferSize / sizeof(ModelVertex) ||
+        vertexCount >
+            maxBufferSize / (sizeof(ModelVertex) + sizeof(VertexSkin)) ||
         indexCount > maxBufferSize / sizeof(std::uint32_t) ||
         indexCount % kTriangleIndexCount != 0) {
         spdlog::error("Model '{}' exceeds supported mesh limits", source);
@@ -108,6 +152,10 @@ void Mesh::InitFromModelData(ModelData&& modelData,
                                 SourceSuffix(source));
     }
 
+    if (!modelData.skin.empty() && modelData.skin.size() != vertexCount) {
+        throw std::invalid_argument("Mesh skin must cover every vertex" +
+                                    SourceSuffix(source));
+    }
     if (!AreValid(modelData.parts, indexCount)) {
         throw std::invalid_argument("Mesh parts must lie within its indices" +
                                     SourceSuffix(source));
@@ -118,6 +166,7 @@ void Mesh::InitFromModelData(ModelData&& modelData,
         bounds_.Grow(glm::vec3(vertex.position[0], vertex.position[1],
                                vertex.position[2]));
     }
+    jointBounds_ = JointBounds(modelData);
     faceCount_ = static_cast<int>(indexCount / kTriangleIndexCount);
     parts_ = std::move(modelData.parts);
     if (parts_.empty()) {
@@ -133,15 +182,43 @@ void Mesh::InitFromModelData(ModelData&& modelData,
         throw std::runtime_error("Unable to create mesh GPU buffers" +
                                  SourceSuffix(source));
     }
-    glNamedBufferStorage(
-        VBO, static_cast<GLsizeiptr>(vertexCount * sizeof(ModelVertex)),
-        modelData.vertices.data(), 0);
+    const auto vertexBytes =
+        static_cast<GLsizeiptr>(vertexCount * sizeof(ModelVertex));
+    if (modelData.skin.empty()) {
+        glNamedBufferStorage(VBO, vertexBytes, modelData.vertices.data(), 0);
+    } else {
+        // The skin follows the vertices in the same buffer.
+        const auto skinBytes =
+            static_cast<GLsizeiptr>(vertexCount * sizeof(VertexSkin));
+        glNamedBufferStorage(VBO, vertexBytes + skinBytes, nullptr,
+                             GL_DYNAMIC_STORAGE_BIT);
+        glNamedBufferSubData(VBO, 0, vertexBytes, modelData.vertices.data());
+        glNamedBufferSubData(VBO, vertexBytes, skinBytes,
+                             modelData.skin.data());
+    }
     glNamedBufferStorage(
         IBO, static_cast<GLsizeiptr>(indexCount * sizeof(std::uint32_t)),
         modelData.indices.data(), 0);
 
     transform_ = Transform{};
 }
+
+Bounds Mesh::GetPosedBounds(std::span<const glm::mat4> jointMatrices) const {
+    if (jointBounds_.empty()) {
+        return bounds_;
+    }
+    if (jointMatrices.size() < jointBounds_.size()) {
+        throw std::invalid_argument("The mesh uses more joints than given");
+    }
+    // A skinned vertex is a weighted average of where its joints would put
+    // it, so it stays inside the box around their boxes.
+    Bounds posed;
+    for (std::size_t joint = 0; joint < jointBounds_.size(); ++joint) {
+        posed.Grow(jointBounds_[joint].Transformed(jointMatrices[joint]));
+    }
+    return posed;
+}
+
 void Mesh::Render(const Camera& /*cam*/) {
     Draw(transform_, *mat, MeshShaderBindings::FromShader(*mat->GetShader()));
 }
@@ -149,7 +226,7 @@ void Mesh::Render(const Camera& /*cam*/) {
 void Mesh::Draw(const Transform& transform, const Material& material,
                 const MeshShaderBindings& bindings, float opacity,
                 GLuint instanceBuffer, GLsizei instanceCount,
-                Shader* passShader,
+                Shader* passShader, const SkinPalette* skin,
                 std::optional<std::size_t> part) const {
     const glm::mat4 modelMatrix = transform.ModelMatrix();
     const glm::mat4 normalMatrix = transform.NormalMatrix();
@@ -159,12 +236,19 @@ void Mesh::Draw(const Transform& transform, const Material& material,
     else
         material.Use(opacity);
     glUniform1i(bindings.instanced, instanceBuffer != 0);
+    const bool skinned = skin != nullptr && !jointBounds_.empty();
+    glUniform1i(bindings.skinned, skinned);
+    if (skinned) {
+        skin->Bind();
+    }
 
-    const std::array<GLint, 6> layout{
+    const std::array<GLint, 8> layout{
         bindings.position,
         bindings.normal,
         bindings.uv,
         bindings.tangent,
+        bindings.joints,
+        bindings.weights,
         instanceBuffer != 0 ? bindings.instanceWorld : -1,
         instanceBuffer != 0 ? bindings.instanceRotation : -1};
     auto [entry, created] = vertexArrays_.try_emplace(layout);
@@ -178,6 +262,16 @@ void Mesh::Draw(const Transform& transform, const Material& material,
         vao.SetAttribute(bindings.uv, 0, 2, offsetof(ModelVertex, uv));
         vao.SetAttribute(bindings.tangent, 0, 4,
                          offsetof(ModelVertex, tangent));
+        if (!jointBounds_.empty()) {
+            vao.SetBuffer(2, VBO, sizeof(VertexSkin),
+                          static_cast<GLintptr>(
+                              static_cast<std::size_t>(vertexCount_) *
+                              sizeof(ModelVertex)));
+            vao.SetIntegerAttribute(bindings.joints, 2, 4, GL_UNSIGNED_SHORT,
+                                    offsetof(VertexSkin, joints));
+            vao.SetAttribute(bindings.weights, 2, 4,
+                             offsetof(VertexSkin, weights));
+        }
         if (instanceBuffer != 0) {
             for (GLint column = 0; column < 4; ++column) {
                 vao.SetAttribute(bindings.instanceWorld + column, 1, 4,

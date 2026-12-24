@@ -43,6 +43,16 @@ public:
         glVertexArrayAttribBinding(id_, attribute, binding);
         glEnableVertexArrayAttrib(id_, attribute);
     }
+    // For integer shader inputs (uvec4); `type` is the components' GL type.
+    void SetIntegerAttribute(GLint location, GLuint binding, GLint components,
+                             GLenum type, GLuint relativeOffset = 0) const {
+        if (location < 0) return;
+        const auto attribute = static_cast<GLuint>(location);
+        glVertexArrayAttribIFormat(id_, attribute, components, type,
+                                   relativeOffset);
+        glVertexArrayAttribBinding(id_, attribute, binding);
+        glEnableVertexArrayAttrib(id_, attribute);
+    }
     void SetDivisor(GLuint binding, GLuint divisor) const {
         glVertexArrayBindingDivisor(id_, binding, divisor);
     }

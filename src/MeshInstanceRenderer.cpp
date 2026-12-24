@@ -5,6 +5,8 @@
 #include <limits>
 #include <stdexcept>
 
+#include "SkinPalette.hpp"
+
 MeshInstanceRenderer::~MeshInstanceRenderer() {
     if (buffer_ != 0) glDeleteBuffers(1, &buffer_);
 }
@@ -19,8 +21,10 @@ RenderStatistics MeshInstanceRenderer::Render(
     for (const auto& command : commands) {
         if (command.material == nullptr) continue;
         const glm::mat4 world = command.transform.ModelMatrix();
-        if (!frustum.Intersects(
-                command.mesh.get().GetBounds().Transformed(world))) {
+        const Bounds& bounds = command.skin != nullptr
+                                   ? command.skin->GetBounds()
+                                   : command.mesh.get().GetBounds();
+        if (!frustum.Intersects(bounds.Transformed(world))) {
             ++counts.meshesCulled;
             continue;
         }
@@ -40,7 +44,9 @@ RenderStatistics MeshInstanceRenderer::Render(
     for (std::size_t begin = 0; begin < entries_.size();) {
         std::size_t end = begin + 1;
         const auto& first = *entries_[begin].command;
-        while (end < entries_.size() &&
+        // Each skinned mesh has a pose of its own, so they draw one by one.
+        while (first.skin == nullptr && end < entries_.size() &&
+               entries_[end].command->skin == nullptr &&
                &entries_[end].command->mesh.get() == &first.mesh.get() &&
                entries_[end].command->material == first.material &&
                entries_[end].command->part == first.part)
@@ -51,7 +57,9 @@ RenderStatistics MeshInstanceRenderer::Render(
             for (std::size_t index = begin; index < end; ++index) {
                 first.mesh.get().Draw(entries_[index].command->transform,
                                       material, bindings, 1.0F, 0, 1,
-                                      passShader, first.part);
+                                      passShader,
+                                      entries_[index].command->skin,
+                                      first.part);
                 ++counts.drawCalls;
             }
         } else {
@@ -81,7 +89,7 @@ RenderStatistics MeshInstanceRenderer::Render(
                               instances_.data(), GL_STREAM_DRAW);
             first.mesh.get().Draw(
                 first.transform, material, bindings, 1.0F, buffer_,
-                static_cast<GLsizei>(instances_.size()), passShader,
+                static_cast<GLsizei>(instances_.size()), passShader, nullptr,
                 first.part);
             ++counts.drawCalls;
         }
