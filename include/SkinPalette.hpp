@@ -3,7 +3,9 @@
 
 #include <glad/gl.h>
 
+#include <functional>
 #include <glm/ext/matrix_float4x4.hpp>
+#include <optional>
 #include <span>
 
 #include "Bounds.hpp"
@@ -37,5 +39,8 @@ private:
     GLuint buffer_{};
     Bounds bounds_;
 };
+
+// The palette that poses a mesh; none draws the mesh as stored.
+using SkinRef = std::optional<std::reference_wrapper<const SkinPalette>>;
 
 #endif  // SKIN_PALETTE_HPP_INCLUDED

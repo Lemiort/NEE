@@ -226,7 +226,7 @@ void Mesh::Render(const Camera& /*cam*/) {
 void Mesh::Draw(const Transform& transform, const Material& material,
                 const MeshShaderBindings& bindings, float opacity,
                 GLuint instanceBuffer, GLsizei instanceCount,
-                Shader* passShader, const SkinPalette* skin,
+                Shader* passShader, SkinRef skin,
                 std::optional<std::size_t> part) const {
     const glm::mat4 modelMatrix = transform.ModelMatrix();
     const glm::mat4 normalMatrix = transform.NormalMatrix();
@@ -236,10 +236,10 @@ void Mesh::Draw(const Transform& transform, const Material& material,
     else
         material.Use(opacity);
     glUniform1i(bindings.instanced, instanceBuffer != 0);
-    const bool skinned = skin != nullptr && !jointBounds_.empty();
+    const bool skinned = skin && !jointBounds_.empty();
     glUniform1i(bindings.skinned, skinned);
     if (skinned) {
-        skin->Bind();
+        skin->get().Bind();
     }
 
     const std::array<GLint, 8> layout{

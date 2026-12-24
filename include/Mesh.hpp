@@ -18,6 +18,7 @@
 #include "Material.hpp"
 #include "MaterialObject.hpp"
 #include "ModelLoader.hpp"
+#include "SkinPalette.hpp"
 #include "Transformable.hpp"
 #include "VertexArray.hpp"
 
@@ -62,8 +63,6 @@ SkinnedModelData LoadSkinnedModelData(const std::string& path);
 std::vector<AnimationClip> LoadAnimationClipData(const std::string& path,
                                                  const Skeleton& skeleton);
 
-class SkinPalette;
-
 class Mesh : public MaterialObject, public Transformable {
 public:
     Mesh(gsl_lite::not_null<std::shared_ptr<Material>> material,
@@ -97,8 +96,7 @@ public:
     void Draw(const Transform& transform, const Material& material,
               const MeshShaderBindings& bindings, float opacity = 1.0F,
               GLuint instanceBuffer = 0, GLsizei instanceCount = 1,
-              Shader* passShader = nullptr,
-              const SkinPalette* skin = nullptr,
+              Shader* passShader = nullptr, SkinRef skin = std::nullopt,
               std::optional<std::size_t> part = std::nullopt) const;
 
 private:
