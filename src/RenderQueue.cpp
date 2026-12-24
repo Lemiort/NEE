@@ -16,8 +16,7 @@ void FillWork(MeshRenderCommand& command, const Mesh& mesh,
     const glm::mat4 rotation = transform.RotationMatrix();
     command.world = transform.ModelMatrix(rotation);
     command.normal = transform.NormalMatrix(rotation);
-    const Bounds& bounds =
-        skin ? skin->get().GetBounds() : mesh.GetBounds();
+    const Bounds& bounds = skin ? skin->get().GetBounds() : mesh.GetBounds();
     command.worldBounds = bounds.Transformed(command.world);
 }
 }  // namespace
@@ -25,8 +24,7 @@ void FillWork(MeshRenderCommand& command, const Mesh& mesh,
 void RenderQueue::SubmitOpaqueMesh(const Mesh& mesh, const Transform& transform,
                                    std::shared_ptr<const Material> material,
                                    SkinRef skin) {
-    if (material == nullptr)
-        return;
+    if (material == nullptr) return;
     opaqueMeshes_.push_back({.mesh = mesh,
                              .transform = transform,
                              .material = std::move(material),
@@ -69,8 +67,7 @@ void RenderQueue::SubmitOpaqueMesh(
     } else {
         std::size_t opaque = opaqueFirst;
         for (std::size_t part = 0; part < materials.size(); ++part) {
-            if (materials[part] == nullptr)
-                continue;
+            if (materials[part] == nullptr) continue;
             depthMeshes_.push_back(opaqueMeshes_[opaque++]);
             depthMeshes_.back().material = nullptr;
         }

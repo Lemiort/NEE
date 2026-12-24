@@ -239,8 +239,7 @@ void Mesh::Draw(const Transform& transform, const Material& material,
 void Mesh::DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
                         const MeshShaderBindings& bindings,
                         GLuint instanceBuffer, GLsizei instanceCount,
-                        SkinRef skin,
-                        std::optional<std::size_t> part) const {
+                        SkinRef skin, std::optional<std::size_t> part) const {
     glUniform1i(bindings.instanced, instanceBuffer != 0);
     const bool skinned = skin && !jointBounds_.empty();
     glUniform1i(bindings.skinned, skinned);
@@ -294,8 +293,7 @@ void Mesh::DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
     vao.Bind();
 
     glUniformMatrix4fv(bindings.world, 1, GL_FALSE, glm::value_ptr(world));
-    glUniformMatrix4fv(bindings.rotation, 1, GL_FALSE,
-                       glm::value_ptr(normal));
+    glUniformMatrix4fv(bindings.rotation, 1, GL_FALSE, glm::value_ptr(normal));
 
     std::size_t firstIndex = 0;
     std::size_t indexCount =

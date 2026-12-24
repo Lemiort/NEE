@@ -101,9 +101,8 @@ public:
     // The geometry of the mesh, or of one of its parts, drawn with the
     // shader already in use and the matrices the caller has worked out.
     void DrawGeometry(const glm::mat4& world, const glm::mat4& normal,
-                      const MeshShaderBindings& bindings,
-                      GLuint instanceBuffer, GLsizei instanceCount,
-                      SkinRef skin,
+                      const MeshShaderBindings& bindings, GLuint instanceBuffer,
+                      GLsizei instanceCount, SkinRef skin,
                       std::optional<std::size_t> part) const;
 
 private:

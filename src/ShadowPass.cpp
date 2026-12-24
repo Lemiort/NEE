@@ -237,8 +237,8 @@ void ShadowPass::RenderDepthScene(const SceneView& scene,
                        glm::value_ptr(lightViewProjection));
     // Cull against the light's own view volume.
     const Frustum frustum = Frustum::FromViewProjection(lightViewProjection);
-    instanceRenderer_.Render(scene.queue.GetDepthMeshes(), bindings_,
-                             frustum, shader_.get());
+    instanceRenderer_.Render(scene.queue.GetDepthMeshes(), bindings_, frustum,
+                             shader_.get());
     MeshInstanceRenderer::RenderBatches(scene.queue.GetOpaqueBatches(),
                                         bindings_, frustum, shader_.get());
 

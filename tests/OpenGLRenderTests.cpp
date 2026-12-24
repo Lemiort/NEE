@@ -3538,8 +3538,8 @@ TEST_F(OpenGLRender, EachPartOfAMeshDrawsInItsOwnMaterial) {
 }
 
 TEST_F(OpenGLRender, DepthCommandsFollowTheSubmittedParts) {
-    const auto shader = LoadShader("shaders/vertexShader.vsh",
-                                   "shaders/fragmentShader.fsh");
+    const auto shader =
+        LoadShader("shaders/vertexShader.vsh", "shaders/fragmentShader.fsh");
     const auto material =
         std::make_shared<Material>(gsl_lite::not_null{shader});
     const Mesh mesh(gsl_lite::not_null{material}, TwoPartModel());
@@ -3663,9 +3663,10 @@ TEST_F(OpenGLRender, DISABLED_BenchmarkStaticMeshes) {
             }
             glFinish();
             std::ranges::sort(milliseconds);
-            std::printf("%7u spheres with shadows %d: median %.2f ms over %d frames\n",
-                        static_cast<unsigned>(count), shadows ? 1 : 0,
-                        milliseconds[kFrames / 2], kFrames);
+            std::printf(
+                "%7u spheres with shadows %d: median %.2f ms over %d frames\n",
+                static_cast<unsigned>(count), shadows ? 1 : 0,
+                milliseconds[kFrames / 2], kFrames);
         }
     }
 }

@@ -41,8 +41,7 @@ RenderStatistics MeshInstanceRenderer::Render(
         std::size_t end = begin + 1;
         const MeshRenderCommand& first = *visible_[begin];
         // Each skinned mesh has a pose of its own, so they draw one by one.
-        while (!first.skin && end < visible_.size() &&
-               !visible_[end]->skin &&
+        while (!first.skin && end < visible_.size() && !visible_[end]->skin &&
                &visible_[end]->mesh.get() == &first.mesh.get() &&
                visible_[end]->material == first.material &&
                visible_[end]->part == first.part)
@@ -60,16 +59,16 @@ RenderStatistics MeshInstanceRenderer::Render(
             bindings.instanceRotation < 0 || bindings.instanced < 0) {
             for (std::size_t index = begin; index < end; ++index) {
                 const MeshRenderCommand& command = *visible_[index];
-                first.mesh.get().DrawGeometry(
-                    command.world, command.normal, bindings, 0, 1,
-                    command.skin, first.part);
+                first.mesh.get().DrawGeometry(command.world, command.normal,
+                                              bindings, 0, 1, command.skin,
+                                              first.part);
                 ++counts.drawCalls;
             }
         } else {
             instances_.clear();
             for (std::size_t index = begin; index < end; ++index) {
-                instances_.push_back({visible_[index]->world,
-                                      visible_[index]->normal});
+                instances_.push_back(
+                    {visible_[index]->world, visible_[index]->normal});
             }
             if (instances_.size() > static_cast<std::size_t>(
                                         std::numeric_limits<GLsizei>::max()) ||
