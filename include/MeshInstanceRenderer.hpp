@@ -3,6 +3,7 @@
 
 #include <memory>
 #include <span>
+#include <variant>
 #include <vector>
 
 #include "BakedClips.hpp"
@@ -13,6 +14,13 @@
 #include "RenderStatistics.hpp"
 
 class InstanceGroup;
+class VertexArray;
+
+// How many pixels wide a dot is, per pixel of the instance's height; the
+// culling shader and the dots' vertex shader draw them with it. Tuned so a
+// crowd of dots looks as dense and bright as the simplest mesh it replaces;
+// it fits people, not boxy shapes, which cover more of their height.
+inline constexpr float kDotWidthFactor = 0.24F;
 
 // What a pass needs to choose each object's level: where the camera is, and
 // the allowed on-screen error per world unit, lodPixelError / pixelsPerUnit,
@@ -24,7 +32,8 @@ struct LodSettings {
         const float pixelsPerUnit =
             0.5F * camera.GetHeight() * camera.GetProjectionMatrix()[1][1];
         return {.cameraPosition = camera.GetPos(),
-                .errorPerUnit = lodPixelError / pixelsPerUnit};
+                .errorPerUnit = lodPixelError / pixelsPerUnit,
+                .pixelsPerUnit = pixelsPerUnit};
     }
 
     glm::vec3 cameraPosition;
@@ -32,7 +41,21 @@ struct LodSettings {
     // Levels simpler than the chosen one, never past the simplest; shadow
     // maps that see an object smaller than the camera set it to 1.
     std::size_t simplerBy{};
+    // The pixels a world unit covers at one unit of distance, as above; the
+    // dot threshold and width are worked out from it.
+    float pixelsPerUnit{};
 };
+
+// What a view does with the instances too small to draw as a mesh, those less
+// than four pixels high: draws the simplest mesh anyway, leaves them out, or
+// draws each as a dot.
+struct DrawSimplestMesh {};
+struct DrawNothing {};
+struct DrawDots {
+    glm::mat4 viewProjection;
+    float exposureScale;  // of the light they give off
+};
+using SmallInstances = std::variant<DrawSimplestMesh, DrawNothing, DrawDots>;
 
 // Picks the parts a pass draws by their material; an empty one picks all.
 using PartFilter = std::function<bool(const Material&)>;
@@ -69,7 +92,8 @@ public:
                                   const Frustum& frustum,
                                   const LodSettings& lodSettings,
                                   Shader* passShader = nullptr,
-                                  const PartFilter& drawsPart = {});
+                                  const PartFilter& drawsPart = {},
+                                  const SmallInstances& small = {});
 
 private:
     struct InstanceData {
@@ -85,18 +109,24 @@ private:
     // instances of one baked group.
     void BindPoses(const BakedClips& clips);
     // Culls one group for one view and copies the levels' counts into its
-    // indirect commands.
+    // indirect commands. `dots` sends the instances too small for a mesh to
+    // the dots' list; false draws them as the simplest mesh instead.
     void CullGroup(const InstanceGroup& group, const Frustum& frustum,
-                   const LodSettings& lodSettings) const;
+                   const LodSettings& lodSettings, bool dots) const;
     // Draws the group's parts this pass draws, adding their draw calls to
-    // `counts`.
+    // `counts`, and the dots when `small` asks for them.
     void DrawGroup(const InstanceGroup& group, float seconds,
                    const MeshShaderBindings& bindings, Shader* passShader,
-                   const PartFilter& drawsPart, RenderStatistics& counts) const;
+                   const PartFilter& drawsPart, const LodSettings& lodSettings,
+                   const SmallInstances& small, RenderStatistics& counts) const;
     GLuint buffer_{};
     // Holds the poses of the instances, in the same order.
     GLuint poseBuffer_{};
     std::unique_ptr<Shader> cullShader_;
+    // Draws the dots; its vertex array holds no attributes, the instances
+    // coming from the group's buffers.
+    std::unique_ptr<Shader> dotsShader_;
+    std::unique_ptr<VertexArray> dotsVertexArray_;
     std::vector<VisibleCommand> visible_;
     std::vector<InstanceData> instances_;
     std::vector<InstancePose> poses_;

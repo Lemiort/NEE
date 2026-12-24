@@ -390,7 +390,8 @@ void DeferredPipeline::GeometryPass(const SceneView& scene) {
             instances, bindings, frustum, lod, &shader,
             [materialShader](const Material& material) {
                 return GeometryPassShaderOf(&material) == materialShader;
-            });
+            },
+            DrawDots{viewProjection, ExposureScale(scene.camera)});
     }
     glDisable(GL_FRAMEBUFFER_SRGB);
     glDepthMask(GL_FALSE);

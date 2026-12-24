@@ -491,23 +491,27 @@ above took 1.4 ms of GPU time with `GL_POINTS`.
 - In the culling shader, instances less than 4 pixels high go to one more list,
   drawn by `glDrawArraysIndirect` with `GL_POINTS`.
 - New `shaders/DSDots.vsh` and `shaders/DSDots.fsh`. They write the same five
-  outputs as `DSGeometryPass.fsh`, so dots are lit like everything else: world
-  position, average color with occlusion 1, normal straight up, metal 0 and
-  roughness 1, no emission.
+  outputs as `DSGeometryPass.fsh`, so dots are lit like everything else. The
+  normal is that of a random point on a ball, on the side that faces halfway
+  between the camera and up, fixed per instance: a crowd shows mostly heads and
+  shoulders. With one normal for all, dots are lit brighter than bodies.
 - Enable `GL_PROGRAM_POINT_SIZE` for the draw and disable it after.
 - Dots cast no shadows. The forward pipeline has none: there the simplest mesh
   is used instead.
 
 ### 5.2 Match the meshes they replace
 
-- The average color is worked out once per group: each part's base color times
-  the smallest mip level of its texture, weighted by the part's area.
-- With `h` as the height in pixels, the dot is `s = 0.55 * h` pixels wide.
+- Each dot takes the material of one part of the mesh, as often as the part's
+  share of the surface, chosen by a hash of the instance's index. Averaging the
+  parts instead turns metal and glowing ones into matte paint. A part's material
+  is its factors times the smallest mip levels of its textures.
+- With `h` as the height in pixels, the dot is `s = 0.24 * h` pixels wide.
   Below one pixel, draw it 1 pixel wide but keep only the share `s * s` of the
   dots, chosen by a hash of the instance's index. The crowd then keeps its
   brightness, and the same dots stay visible from frame to frame.
-- 0.55 is a starting value. Adjust it until the edge between meshes and dots
-  cannot be seen in a screenshot.
+- 0.24 fits the mannequin, seen from the side and from above. After changing the
+  simplest level, adjust it until the edge between meshes and dots cannot be
+  seen in a screenshot of a crowd that crosses it.
 
 ### 5.3 Tests
 

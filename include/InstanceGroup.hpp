@@ -31,10 +31,12 @@ struct GroupInstance {
 static_assert(sizeof(GroupInstance) == 32);
 
 // The shader storage bindings the group's buffers ride: the instances, the
-// visible lists and counts, and the indirect draw commands.
+// visible lists and counts, the indirect draw commands, and the materials of
+// the dots.
 inline constexpr GLuint kInstanceBinding = 3;
 inline constexpr GLuint kVisibleBinding = 4;
 inline constexpr GLuint kIndirectBinding = 5;
+inline constexpr GLuint kDotMaterialBinding = 6;
 
 // The culling shader carries the levels' errors and the clips' data as
 // uniforms; a group may not go past these.
@@ -89,6 +91,11 @@ public:
     [[nodiscard]] float GetSphereRadius() const noexcept {
         return sphereRadius_;
     }
+    // The vertical extent of the group's bounds, in model units: an
+    // instance's dots are sized by it times the instance's scale.
+    [[nodiscard]] float GetBoundsHeight() const noexcept {
+        return boundsHeight_;
+    }
     // How far each simpler level strays from the original, in the model's
     // units; one entry per level past the first.
     [[nodiscard]] std::span<const float> GetLodErrors() const noexcept {
@@ -101,7 +108,9 @@ public:
     // Zeroes the per-level counts, ready for the next culling.
     void ResetCounts() const;
     // The buffer the culling writes the counts and the visible lists to, so
-    // tests can read them back.
+    // tests can read them back: the count of every level and of the dots,
+    // then one list per level and the dots' list, each with room for every
+    // instance.
     [[nodiscard]] GLuint GetVisibleBuffer() const noexcept {
         return visibleBuffer_;
     }
@@ -110,6 +119,10 @@ private:
     // (Re)fills the indirect commands with everything but the counts, which
     // the GPU copies in after each culling.
     void FillIndirectCommands() const;
+    // Fills the dots' materials: each part's, its textures averaged. A dot
+    // takes one of them, as often as the part's share of the surface, so
+    // metal and glowing parts are not averaged away.
+    void FillDotMaterials() const;
 
     std::reference_wrapper<const Mesh> mesh_;
     std::vector<std::shared_ptr<const Material>> materials_;
@@ -119,11 +132,13 @@ private:
     std::size_t instanceCount_{};
     glm::vec3 sphereCenter_{};
     float sphereRadius_{};
+    float boundsHeight_{};
     std::vector<float> lodErrors_;
     std::vector<std::uint32_t> zeroCounts_;
     GLuint instanceBuffer_{};
     GLuint visibleBuffer_{};
     GLuint indirectBuffer_{};
+    GLuint dotMaterialBuffer_{};
     std::size_t visibleCapacity_{};
 };
 
