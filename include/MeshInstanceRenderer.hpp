@@ -62,7 +62,7 @@ private:
     };
     // A visible command and the level it draws at.
     struct VisibleCommand {
-        const MeshRenderCommand* command;
+        std::reference_wrapper<const MeshRenderCommand> command;
         std::size_t lod;
     };
     // Uploads poses_ and binds it, with the clips' joint matrices, for the

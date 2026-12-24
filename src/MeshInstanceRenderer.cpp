@@ -53,13 +53,13 @@ const void* PoseSource(const MeshRenderCommand& command) {
 }
 
 // The pose of one baked command: the two frames its time falls between and
-// how far in. From level 2 on the mesh is small enough that the frames need
+// how far in. From level 4 on the mesh is small enough that the frames need
 // not blend.
 InstancePose BakedPoseOf(const MeshRenderCommand& command, std::size_t lod) {
     const BakedClips& clips = command.baked->clips.get();
     InstancePose pose =
         clips.SamplePose(command.baked->clip, command.baked->seconds);
-    if (lod >= 2) pose.blend = 0.0F;
+    if (lod >= 4) pose.blend = 0.0F;
     return pose;
 }
 }  // namespace
@@ -82,35 +82,35 @@ RenderStatistics MeshInstanceRenderer::Render(
             continue;
         }
         visible_.push_back(
-            {&command, PickLod(command.mesh.get(), command.worldBounds,
-                               LargestScale(command.transform), lodSettings)});
+            {command, PickLod(command.mesh.get(), command.worldBounds,
+                              LargestScale(command.transform), lodSettings)});
     }
     counts.meshesDrawn = visible_.size();
     std::ranges::stable_sort(visible_, [](const auto& a, const auto& b) {
-        const auto* meshA = &a.command->mesh.get();
-        const auto* meshB = &b.command->mesh.get();
+        const auto* meshA = &a.command.get().mesh.get();
+        const auto* meshB = &b.command.get().mesh.get();
         if (meshA != meshB) return std::less<const Mesh*>{}(meshA, meshB);
-        const auto* materialA = a.command->material.get();
-        const auto* materialB = b.command->material.get();
+        const auto* materialA = a.command.get().material.get();
+        const auto* materialB = b.command.get().material.get();
         if (materialA != materialB)
             return std::less<const Material*>{}(materialA, materialB);
-        if (a.command->part != b.command->part)
-            return a.command->part < b.command->part;
+        if (a.command.get().part != b.command.get().part)
+            return a.command.get().part < b.command.get().part;
         return a.lod < b.lod;
     });
     for (std::size_t begin = 0; begin < visible_.size();) {
         std::size_t end = begin + 1;
         const VisibleCommand& first = visible_[begin];
-        const MeshRenderCommand& command = *first.command;
+        const MeshRenderCommand& command = first.command;
         const void* poseSource = PoseSource(command);
         // A skin palette holds one character's matrices, so palette commands
         // draw one by one; commands with the same baked clips share a draw,
         // whatever clips and times they play.
         while (!command.skin && end < visible_.size() &&
-               PoseSource(*visible_[end].command) == poseSource &&
-               &visible_[end].command->mesh.get() == &command.mesh.get() &&
-               visible_[end].command->material == command.material &&
-               visible_[end].command->part == command.part &&
+               PoseSource(visible_[end].command) == poseSource &&
+               &visible_[end].command.get().mesh.get() == &command.mesh.get() &&
+               visible_[end].command.get().material == command.material &&
+               visible_[end].command.get().part == command.part &&
                visible_[end].lod == first.lod)
             ++end;
         // A command without a material, as the depth list's have, draws with
@@ -125,7 +125,7 @@ RenderStatistics MeshInstanceRenderer::Render(
         if (end - begin == 1 || bindings.instanceWorld < 0 ||
             bindings.instanceRotation < 0 || bindings.instanced < 0) {
             for (std::size_t index = begin; index < end; ++index) {
-                const MeshRenderCommand& single = *visible_[index].command;
+                const MeshRenderCommand& single = visible_[index].command;
                 const bool baked = single.baked.has_value();
                 if (baked) {
                     poses_.clear();
@@ -145,7 +145,7 @@ RenderStatistics MeshInstanceRenderer::Render(
             const BakedClips* clips =
                 command.baked ? &command.baked->clips.get() : nullptr;
             for (std::size_t index = begin; index < end; ++index) {
-                const MeshRenderCommand& instance = *visible_[index].command;
+                const MeshRenderCommand& instance = visible_[index].command;
                 instances_.push_back({instance.world, instance.normal});
                 // The poses follow the matrices, in the same order.
                 if (clips != nullptr)

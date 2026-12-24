@@ -54,7 +54,7 @@ struct IndexRange {
     std::uint32_t indexCount{};
 };
 
-// A simpler version of a model over the same vertices.
+// A simpler version of a model.
 struct ModelLod {
     // How far it strays from the original, in the model's units.
     float error{};
@@ -71,8 +71,8 @@ struct ModelData {
     // appends. Leave it empty in hand-made data to draw everything as one
     // part.
     std::vector<ModelPart> parts;
-    // Simpler and simpler levels over the same vertices, appended to the
-    // indices after the original; BuildLods fills them in.
+    // Simpler and simpler levels, appended to the vertices and indices after
+    // the original; BuildLods fills them in.
     std::vector<ModelLod> lods;
 };
 

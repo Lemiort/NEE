@@ -1,3 +1,3 @@
 [codespell]
-# GLSL parameter qualifier.
-ignore-words-list = inout
+# GLSL parameter qualifier; level of detail.
+ignore-words-list = inout,lod
