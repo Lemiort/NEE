@@ -17,6 +17,7 @@
 #include "Transform.hpp"
 
 class Billboard;
+class InstanceGroup;
 class Material;
 class Mesh;
 class MeshBatch;
@@ -28,6 +29,13 @@ enum class RenderLayer { Opaque, Transparent, Overlay };
 struct BakedPose {
     std::reference_wrapper<const BakedClips> clips;
     std::size_t clip;
+    float seconds;
+};
+
+// One submitted instance group and the frame's animation time, which every
+// instance's start seconds gains. The queue borrows the group.
+struct InstanceGroupCommand {
+    std::reference_wrapper<const InstanceGroup> group;
     float seconds;
 };
 
@@ -104,6 +112,9 @@ public:
     void SubmitBillboard(const Billboard& billboard, const glm::vec3& position);
     // A batch of static instances, drawn opaque. The queue borrows it.
     void SubmitOpaqueBatch(const MeshBatch& batch);
+    // Many copies of one mesh, drawn opaque; `seconds` is the frame's
+    // animation time. The queue borrows the group.
+    void SubmitInstances(const InstanceGroup& group, float seconds);
     void SubmitParticles(const ParticleSystem& particles);
     void SubmitText(FontLine2d text);
     void SubmitDebugLine(const DebugLineRenderCommand& line);
@@ -124,6 +135,8 @@ public:
         const noexcept;
     [[nodiscard]] std::span<const std::reference_wrapper<const MeshBatch>>
     GetOpaqueBatches() const noexcept;
+    [[nodiscard]] std::span<const InstanceGroupCommand> GetInstances()
+        const noexcept;
     [[nodiscard]] std::span<const ParticleRenderCommand> GetParticles()
         const noexcept;
     [[nodiscard]] std::span<const TextRenderCommand> GetText() const noexcept;
@@ -137,6 +150,7 @@ private:
     std::vector<BillboardRenderCommand> billboards_;
     std::vector<ParticleRenderCommand> particles_;
     std::vector<std::reference_wrapper<const MeshBatch>> opaqueBatches_;
+    std::vector<InstanceGroupCommand> instances_;
     std::vector<TextRenderCommand> text_;
     std::vector<DebugLineRenderCommand> debugLines_;
 };

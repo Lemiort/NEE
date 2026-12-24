@@ -363,6 +363,20 @@ std::size_t Mesh::SelectLod(float allowedError) const {
     return lod;
 }
 
+std::size_t Mesh::GetPartFirstIndex(std::size_t lod, std::size_t part) const {
+    if (lod == 0) {
+        return parts_.at(part).firstIndex;
+    }
+    return lods_.at(lod - 1).parts.at(part).firstIndex;
+}
+
+float Mesh::GetLodError(std::size_t lod) const {
+    if (lod == 0) {
+        return 0.0F;
+    }
+    return lods_.at(lod - 1).error;
+}
+
 std::size_t Mesh::GetNumFaces(std::size_t lod,
                               std::optional<std::size_t> part) const {
     if (part) {

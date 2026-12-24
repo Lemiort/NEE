@@ -118,6 +118,13 @@ public:
     // The last level whose error is not larger than `allowedError`, in the
     // model's units; level 0 is the original.
     [[nodiscard]] std::size_t SelectLod(float allowedError) const;
+    // Where the triangles of `part` at `lod` begin in the index buffer,
+    // with the same indexing as GetNumFaces.
+    [[nodiscard]] std::size_t GetPartFirstIndex(std::size_t lod,
+                                                std::size_t part) const;
+    // How far level `lod` strays from the original, in the model's units;
+    // level 0 does not stray. Throws std::out_of_range past the last level.
+    [[nodiscard]] float GetLodError(std::size_t lod) const;
 
 private:
     // Validation, bounds and GPU upload shared by both constructors;
