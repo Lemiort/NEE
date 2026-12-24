@@ -26,7 +26,8 @@ layout(std430, binding = 4) buffer VisibleInstances {
 
 // The glDrawElementsIndirect commands, five words each: count,
 // instanceCount, firstIndex, baseVertex, baseInstance. One per level and
-// part; everything but the count is the group's own.
+// part; the group owns everything but the instance count, which the GPU
+// copies in after each culling.
 layout(std430, binding = 5) buffer IndirectCommands {
     uint indirectData[];
 };
@@ -58,7 +59,6 @@ void main() {
         if (command >= commandCount) return;
         // All parts of a level share its count.
         const uint count = visibleData[command / partCount];
-        indirectData[command * 5u] = count;
         indirectData[command * 5u + 1u] = count;
         return;
     }

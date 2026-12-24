@@ -15,8 +15,9 @@
 
 namespace {
 // The glDrawElementsIndirect command: count, instanceCount, firstIndex,
-// baseVertex, baseInstance. Everything but the two counts is the group's;
-// the GPU copies the level's count into them after each culling.
+// baseVertex, baseInstance. Everything but the instance count is the
+// group's; the GPU copies the level's visible count into it after each
+// culling.
 constexpr std::size_t kIndirectCommandWords = 5;
 }  // namespace
 
@@ -172,6 +173,11 @@ void InstanceGroup::FillIndirectCommands() const {
         for (std::size_t part = 0; part < partCount_; ++part) {
             std::uint32_t* command =
                 &commands[(level * partCount_ + part) * kIndirectCommandWords];
+            // The indices of the part's triangles at the level; the
+            // instance count is the level's visible count, which the GPU
+            // copies in.
+            command[0] = static_cast<std::uint32_t>(
+                mesh_.get().GetNumFaces(level, part) * 3);
             command[2] = static_cast<std::uint32_t>(
                 mesh_.get().GetPartFirstIndex(level, part));
             // Where the level's part of the visible list starts, past the
