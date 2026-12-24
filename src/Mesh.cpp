@@ -2,6 +2,7 @@
 
 #include <glad/gl.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <glm/ext/matrix_float4x4.hpp>
@@ -28,6 +29,14 @@ constexpr std::size_t kTriangleIndexCount = 3;
 // constructor); data built straight from ModelData has no name to give.
 [[nodiscard]] std::string SourceSuffix(const std::string& source) {
     return source.empty() ? std::string{} : ": " + source;
+}
+
+bool AreValid(const std::vector<ModelPart>& parts, std::size_t indexCount) {
+    return std::ranges::all_of(parts, [indexCount](const ModelPart& part) {
+        return part.firstIndex <= indexCount &&
+               part.indexCount <= indexCount - part.firstIndex &&
+               part.indexCount % kTriangleIndexCount == 0;
+    });
 }
 }  // namespace
 
@@ -99,12 +108,22 @@ void Mesh::InitFromModelData(ModelData&& modelData,
                                 SourceSuffix(source));
     }
 
+    if (!AreValid(modelData.parts, indexCount)) {
+        throw std::invalid_argument("Mesh parts must lie within its indices" +
+                                    SourceSuffix(source));
+    }
+
     vertexCount_ = static_cast<int>(vertexCount);
     for (const ModelVertex& vertex : modelData.vertices) {
         bounds_.Grow(glm::vec3(vertex.position[0], vertex.position[1],
                                vertex.position[2]));
     }
     faceCount_ = static_cast<int>(indexCount / kTriangleIndexCount);
+    parts_ = std::move(modelData.parts);
+    if (parts_.empty()) {
+        parts_.push_back(
+            {.indexCount = static_cast<std::uint32_t>(indexCount)});
+    }
 
     static_assert(std::is_standard_layout_v<ModelVertex>);
     // Upload the loader's interleaved vertices directly into immutable storage.
@@ -130,7 +149,8 @@ void Mesh::Render(const Camera& /*cam*/) {
 void Mesh::Draw(const Transform& transform, const Material& material,
                 const MeshShaderBindings& bindings, float opacity,
                 GLuint instanceBuffer, GLsizei instanceCount,
-                Shader* passShader) const {
+                Shader* passShader,
+                std::optional<std::size_t> part) const {
     const glm::mat4 modelMatrix = transform.ModelMatrix();
     const glm::mat4 normalMatrix = transform.NormalMatrix();
 
@@ -178,11 +198,20 @@ void Mesh::Draw(const Transform& transform, const Material& material,
     glUniformMatrix4fv(bindings.rotation, 1, GL_FALSE,
                        glm::value_ptr(normalMatrix));
 
+    std::size_t firstIndex = 0;
+    std::size_t indexCount =
+        static_cast<std::size_t>(faceCount_) * kTriangleIndexCount;
+    if (part) {
+        firstIndex = parts_.at(*part).firstIndex;
+        indexCount = parts_.at(*part).indexCount;
+    }
+    // OpenGL takes the offset into the index buffer as a pointer.
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
     glDrawElementsInstanced(
-        GL_TRIANGLES,
-        static_cast<GLsizei>(static_cast<std::size_t>(faceCount_) *
-                             kTriangleIndexCount),
-        GL_UNSIGNED_INT, nullptr, instanceCount);
+        GL_TRIANGLES, static_cast<GLsizei>(indexCount), GL_UNSIGNED_INT,
+        reinterpret_cast<const void*>(firstIndex * sizeof(std::uint32_t)),
+        instanceCount);
+    // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr)
 }
 
 int Mesh::GetNumFaces() const { return faceCount_; }

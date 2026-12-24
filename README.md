@@ -67,6 +67,14 @@ The demo animates its spheres on a 20 Hz simulation thread and interpolates
 the rendered rotation. P pauses or resumes the simulation and N advances it one
 step while paused.
 
+## Materials from model files
+
+A model file with several materials becomes one mesh with a part for each.
+`ModelPart::material` (`include/ModelLoader.hpp`) has the factors and texture
+paths of its glTF metallic-roughness material; textures stored inside the file
+are not supported. `RenderQueue::SubmitOpaqueMesh` takes one `Material` per part,
+or a single one for the whole mesh.
+
 ## Sky
 
 `PostProcess::SetSky` draws a procedural sky wherever no opaque mesh covers

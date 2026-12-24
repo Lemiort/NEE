@@ -1,5 +1,6 @@
 #include "ModelLoader.hpp"
 
+#include <assimp/material.h>
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
 #include <spdlog/spdlog.h>
@@ -28,6 +29,65 @@ float BitangentSign(const aiMesh& mesh, const aiFace& face) {
     const aiVector3D uvEdge2 = uv[third] - uv[first];
     const float uvArea = uvEdge1.x * uvEdge2.y - uvEdge1.y * uvEdge2.x;
     return facing * uvArea < 0.0F ? -1.0F : 1.0F;
+}
+
+std::string TexturePath(const aiScene& scene, const aiMaterial& material,
+                        aiTextureType type, const std::string& modelPath) {
+    aiString file;
+    if (material.GetTexture(type, 0, &file) != aiReturn_SUCCESS) {
+        return {};
+    }
+    if (scene.GetEmbeddedTexture(file.C_Str()) != nullptr) {
+        spdlog::warn("Model '{}': textures inside the file are not supported",
+                     modelPath);
+        return {};
+    }
+    return (std::filesystem::path(modelPath).parent_path() / file.C_Str())
+        .lexically_normal()
+        .generic_string();
+}
+
+ModelMaterial ConvertMaterial(const aiScene& scene, const aiMaterial& source,
+                              const std::string& modelPath) {
+    const auto texture = [&](aiTextureType type) {
+        return TexturePath(scene, source, type, modelPath);
+    };
+    ModelMaterial material{
+        .name = source.GetName().C_Str(),
+        .baseColorTexture = texture(aiTextureType_BASE_COLOR),
+        .normalTexture = texture(aiTextureType_NORMALS),
+        .metallicRoughnessTexture = texture(aiTextureType_METALNESS),
+        // Where assimp puts glTF's occlusion texture.
+        .occlusionTexture = texture(aiTextureType_LIGHTMAP),
+        .emissiveTexture = texture(aiTextureType_EMISSIVE)};
+    // A key the file does not have leaves its default.
+    aiColor4D baseColor(1.0F, 1.0F, 1.0F, 1.0F);
+    source.Get(AI_MATKEY_BASE_COLOR, baseColor);
+    material.baseColor = {baseColor.r, baseColor.g, baseColor.b, baseColor.a};
+    source.Get(AI_MATKEY_METALLIC_FACTOR, material.metallic);
+    source.Get(AI_MATKEY_ROUGHNESS_FACTOR, material.roughness);
+    aiColor3D emissive;
+    float strength = 1.0F;
+    source.Get(AI_MATKEY_COLOR_EMISSIVE, emissive);
+    source.Get(AI_MATKEY_EMISSIVE_INTENSITY, strength);
+    material.emissive =
+        glm::vec3(emissive.r, emissive.g, emissive.b) * strength;
+    return material;
+}
+
+// Makes a part of the indices added since the last one, which are `mesh`'s.
+void AppendPart(const aiScene& scene, const aiMesh& mesh,
+                const std::string& path, ModelData& imported) {
+    const std::uint32_t first =
+        imported.parts.empty() ? 0
+                               : imported.parts.back().firstIndex +
+                                     imported.parts.back().indexCount;
+    imported.parts.push_back(
+        {.material = ConvertMaterial(
+             scene, *scene.mMaterials[mesh.mMaterialIndex], path),
+         .firstIndex = first,
+         .indexCount =
+             static_cast<std::uint32_t>(imported.indices.size()) - first});
 }
 }  // namespace
 
@@ -121,6 +181,7 @@ bool LoadModel(const std::string& path, ModelData& model) {
                 }
             }
         }
+        AppendPart(*scene, *mesh, path, imported);
     }
 
     if (imported.vertices.empty() || imported.indices.empty()) {

@@ -8,7 +8,10 @@
 #include <gsl-lite/gsl-lite.hpp>
 #include <map>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "Bounds.hpp"
 #include "Camera.hpp"
@@ -65,12 +68,19 @@ public:
     [[nodiscard]] int GetNumVerts() const;
     // The box around the model's vertices, in model space.
     [[nodiscard]] const Bounds& GetBounds() const noexcept { return bounds_; }
+    // Its parts, each of which can be drawn with a material of its own; at
+    // least one.
+    [[nodiscard]] std::span<const ModelPart> GetParts() const noexcept {
+        return parts_;
+    }
     void SetMaterial(std::shared_ptr<Material> material) override;
     void Render(const Camera& cam) override;
+    // Without `part` all parts draw in the one material.
     void Draw(const Transform& transform, const Material& material,
               const MeshShaderBindings& bindings, float opacity = 1.0F,
               GLuint instanceBuffer = 0, GLsizei instanceCount = 1,
-              Shader* passShader = nullptr) const;
+              Shader* passShader = nullptr,
+              std::optional<std::size_t> part = std::nullopt) const;
 
 private:
     // Validation, bounds and GPU upload shared by both constructors;
@@ -81,6 +91,7 @@ private:
     // once, including separate layouts for individual and instanced draws.
     mutable std::map<std::array<GLint, 6>, VertexArray> vertexArrays_;
     Bounds bounds_;
+    std::vector<ModelPart> parts_;
     int faceCount_{};
     int vertexCount_{};
 };
