@@ -30,7 +30,7 @@ deferred and the forward pipeline.
 - [x] **Step 4** — physical units and camera exposure _(merged 14 December 2026; PR #81)_
 - [ ] **Step 5** — the PBR switch _(done on `engine-pbr-switch`, 137/137 tests pass; only the Mechapunk change remains — see `PBR-MEMORY.md`)_
 - [ ] **Step 6** — ambient light from the sky
-- [ ] **Step 7** — materials loaded from model files
+- [x] **Step 7** — materials loaded from model files
 - [ ] **Step 8** — demo grid and documentation
 
 ## The 13 December 2026 session, in brief
@@ -193,8 +193,8 @@ layout, uniform contracts, test shifts) is recorded in `PBR-MEMORY.md`._
 
 ### Step 7 — materials from model files
 
-- [ ] `ModelLoader` returns each mesh's material: glTF metallic-roughness factors and texture paths through assimp's material keys, with sRGB for the color textures.
-- [ ] Test: a small glTF test asset with known factors and textures.
+- [x] `ModelLoader` returns each mesh's material: glTF metallic-roughness factors and texture paths through assimp's material keys, with sRGB for the color textures.
+- [x] Test: a glTF asset with known factors and textures. _(`models/Mannequin.glb`.)_
 
 ### Step 8 — demo and documentation
 

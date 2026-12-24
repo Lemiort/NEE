@@ -43,6 +43,10 @@ Context creation failures fail the tests rather than silently skipping them.
 - A mesh batch draws the same image as its instances drawn one by one, in
   one draw call. The deferred pipeline draws the batches and meshes in view
   and skips those behind the camera, and reports both in its statistics.
+- A mesh with two parts draws each in its own material, in both pipelines, alone
+  and instanced, and leaves out a part without a material.
+- `model_loader_tests` checks the parts and materials read from the mannequin's
+  glTF file.
 - `bounds_tests` checks boxes growing and moving, and the view frustum
   keeping boxes ahead and dropping those behind, beside and too far.
 - DSA texture uploads, queries, random textures, and framebuffer resizing preserve

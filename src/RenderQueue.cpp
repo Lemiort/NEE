@@ -1,13 +1,30 @@
 #include "RenderQueue.hpp"
 
 #include <algorithm>
+#include <stdexcept>
 #include <utility>
+
+#include "Mesh.hpp"
 
 void RenderQueue::SubmitOpaqueMesh(const Mesh& mesh, const Transform& transform,
                                    std::shared_ptr<const Material> material) {
     opaqueMeshes_.push_back({.mesh = mesh,
                              .transform = transform,
                              .material = std::move(material)});
+}
+
+void RenderQueue::SubmitOpaqueMesh(
+    const Mesh& mesh, const Transform& transform,
+    std::span<const std::shared_ptr<const Material>> materials) {
+    if (materials.size() != mesh.GetParts().size()) {
+        throw std::invalid_argument("A mesh takes one material per part");
+    }
+    for (std::size_t part = 0; part < materials.size(); ++part) {
+        opaqueMeshes_.push_back({.mesh = mesh,
+                                 .transform = transform,
+                                 .material = materials[part],
+                                 .part = part});
+    }
 }
 
 void RenderQueue::SubmitTransparentMesh(

@@ -31,15 +31,19 @@ RenderStatistics MeshInstanceRenderer::Render(
         const auto* meshA = &a.command->mesh.get();
         const auto* meshB = &b.command->mesh.get();
         if (meshA != meshB) return std::less<const Mesh*>{}(meshA, meshB);
-        return std::less<const Material*>{}(a.command->material.get(),
-                                            b.command->material.get());
+        const auto* materialA = a.command->material.get();
+        const auto* materialB = b.command->material.get();
+        if (materialA != materialB)
+            return std::less<const Material*>{}(materialA, materialB);
+        return a.command->part < b.command->part;
     });
     for (std::size_t begin = 0; begin < entries_.size();) {
         std::size_t end = begin + 1;
         const auto& first = *entries_[begin].command;
         while (end < entries_.size() &&
                &entries_[end].command->mesh.get() == &first.mesh.get() &&
-               entries_[end].command->material == first.material)
+               entries_[end].command->material == first.material &&
+               entries_[end].command->part == first.part)
             ++end;
         const Material& material = *first.material;
         if (end - begin == 1 || bindings.instanceWorld < 0 ||
@@ -47,7 +51,7 @@ RenderStatistics MeshInstanceRenderer::Render(
             for (std::size_t index = begin; index < end; ++index) {
                 first.mesh.get().Draw(entries_[index].command->transform,
                                       material, bindings, 1.0F, 0, 1,
-                                      passShader);
+                                      passShader, first.part);
                 ++counts.drawCalls;
             }
         } else {
@@ -77,7 +81,8 @@ RenderStatistics MeshInstanceRenderer::Render(
                               instances_.data(), GL_STREAM_DRAW);
             first.mesh.get().Draw(
                 first.transform, material, bindings, 1.0F, buffer_,
-                static_cast<GLsizei>(instances_.size()), passShader);
+                static_cast<GLsizei>(instances_.size()), passShader,
+                first.part);
             ++counts.drawCalls;
         }
         begin = end;

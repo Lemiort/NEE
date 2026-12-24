@@ -1,9 +1,11 @@
 #ifndef RENDER_QUEUE_HPP_INCLUDED
 #define RENDER_QUEUE_HPP_INCLUDED
 
+#include <cstddef>
 #include <functional>
 #include <glm/ext/vector_float3.hpp>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -27,6 +29,8 @@ struct MeshRenderCommand {
     std::shared_ptr<const Material> material;
     RenderLayer layer{RenderLayer::Opaque};
     float opacity{1.0F};
+    // Index into Mesh::GetParts; none draws the whole mesh.
+    std::optional<std::size_t> part{};
 };
 
 struct BillboardRenderCommand {
@@ -56,6 +60,13 @@ class RenderQueue {
 public:
     void SubmitOpaqueMesh(const Mesh& mesh, const Transform& transform,
                           std::shared_ptr<const Material> material);
+    // Each part of the mesh in its own material, in the order of
+    // Mesh::GetParts; a null material leaves its part out. Every part is a
+    // mesh of its own in RenderStatistics. Throws std::invalid_argument
+    // unless there is one material per part.
+    void SubmitOpaqueMesh(
+        const Mesh& mesh, const Transform& transform,
+        std::span<const std::shared_ptr<const Material>> materials);
     void SubmitTransparentMesh(const Mesh& mesh, const Transform& transform,
                                std::shared_ptr<const Material> material,
                                float opacity);

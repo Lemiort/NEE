@@ -3275,6 +3275,92 @@ TEST_F(OpenGLRender, WorkerBuiltMeshBatchMatchesTheDirectOne) {
     EXPECT_EQ(glGetError(), GL_NO_ERROR);
 }
 
+// Two squares facing the camera, a part each: the left one around x = -1, the
+// right one around x = 1.
+ModelData TwoPartModel() {
+    ModelData model;
+    for (const float x : {-1.0F, 1.0F}) {
+        const auto first = static_cast<std::uint32_t>(model.vertices.size());
+        for (const auto& corner :
+             {std::array{-0.5F, -0.5F}, std::array{0.5F, -0.5F},
+              std::array{0.5F, 0.5F}, std::array{-0.5F, 0.5F}}) {
+            ModelVertex vertex;
+            vertex.position = {x + corner[0], corner[1], 0.0F};
+            vertex.normal = {0.0F, 0.0F, 1.0F};
+            model.vertices.push_back(vertex);
+        }
+        model.parts.push_back(
+            {.firstIndex = static_cast<std::uint32_t>(model.indices.size()),
+             .indexCount = 6});
+        for (const std::uint32_t corner : {0U, 1U, 2U, 0U, 2U, 3U})
+            model.indices.push_back(first + corner);
+    }
+    return model;
+}
+
+TEST_F(OpenGLRender, EachPartOfAMeshDrawsInItsOwnMaterial) {
+    Pipelines pipelines = MakePipelines();
+    const auto glowing = [&pipelines](const glm::vec3& color) {
+        auto material = std::make_shared<Material>(
+            gsl_lite::not_null{pipelines.meshShader});
+        material->SetEmissiveColor(color);
+        return material;
+    };
+    const auto red = glowing({1.0F, 0.0F, 0.0F});
+    const auto green = glowing({0.0F, 1.0F, 0.0F});
+    const Mesh mesh(gsl_lite::not_null{red}, TwoPartModel());
+    // x = 1 m, 4 m away under a 60 degree view, is 28 pixels off the center.
+    constexpr int kLeft = kSize / 2 - 28;
+    constexpr int kRight = kSize / 2 + 28;
+    const Transform transform{.position = {0.0F, 0.0F, -4.0F}};
+    const Transform behindIt{.position = {0.0F, 0.0F, -4.5F}};
+    using Materials = std::array<std::shared_ptr<const Material>, 2>;
+
+    RenderQueue queue;
+    queue.SubmitOpaqueMesh(mesh, transform, Materials{red, green});
+    // A second one, so that the parts are drawn instanced.
+    queue.SubmitOpaqueMesh(mesh, behindIt, Materials{red, green});
+    const auto left = RenderAndRead(pipelines, queue, kLeft, kSize / 2);
+    EXPECT_GT(left[0], 0);
+    EXPECT_EQ(left[1], 0);
+    const auto right = RenderAndRead(pipelines, queue, kRight, kSize / 2);
+    EXPECT_EQ(right[0], 0);
+    EXPECT_GT(right[1], 0);
+    EXPECT_EQ(pipelines.deferred->GetStatistics().drawCalls, 2U);
+    const Camera camera(kSize, kSize, 60.0F, 0.1F, 100.0F);
+    const auto lightAt = [&](const std::vector<float>& light, int x) {
+        const auto pixel = static_cast<std::size_t>(kSize / 2 * kSize + x) * 4;
+        return glm::make_vec3(&light.at(pixel));
+    };
+    pipelines.forward->Render({.camera = camera, .queue = queue},
+                              *pipelines.gBuffer, *pipelines.postProcess);
+    const auto light =
+        ReadFloatTexture(pipelines.gBuffer->GetLightTexture(), kSize, kSize);
+    EXPECT_GT(lightAt(light, kLeft).r, 0.0F);
+    EXPECT_EQ(lightAt(light, kLeft).g, 0.0F);
+    EXPECT_EQ(lightAt(light, kRight).r, 0.0F);
+    EXPECT_GT(lightAt(light, kRight).g, 0.0F);
+
+    // One material on every part still tells the parts apart.
+    queue.Clear();
+    queue.SubmitOpaqueMesh(mesh, transform, Materials{red, red});
+    EXPECT_GT(RenderAndRead(pipelines, queue, kLeft, kSize / 2)[0], 0);
+    EXPECT_GT(RenderAndRead(pipelines, queue, kRight, kSize / 2)[0], 0);
+
+    queue.Clear();
+    queue.SubmitOpaqueMesh(mesh, transform, Materials{nullptr, green});
+    EXPECT_EQ(RenderAndRead(pipelines, queue, kLeft, kSize / 2)[0], 0);
+    EXPECT_GT(RenderAndRead(pipelines, queue, kRight, kSize / 2)[1], 0);
+
+    EXPECT_THROW(queue.SubmitOpaqueMesh(
+                     mesh, transform,
+                     std::span<const std::shared_ptr<const Material>>{}),
+                 std::invalid_argument);
+    ModelData broken = TwoPartModel();
+    broken.parts.back().indexCount += 3;
+    EXPECT_THROW(Mesh(gsl_lite::not_null{red}, broken), std::invalid_argument);
+}
+
 TEST_F(OpenGLRender, DeferredPipelineSkipsWhatTheCameraCannotSee) {
     Pipelines pipelines = MakePipelines();
     const auto material =
