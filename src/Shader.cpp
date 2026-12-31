@@ -351,7 +351,7 @@ std::string ReadShaderSource(const std::filesystem::path& path) {
                                 nextSourceNumber, 0);
 }
 
-Shader::Shader() = default;
+Shader::Shader(MaterialUse materialUse) : materialUse_(materialUse) {}
 
 void Shader::AddShader(const std::string& source, ShaderType type) {
     if (initialized || shaderProgramID != 0) {

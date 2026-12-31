@@ -67,6 +67,8 @@ public:
     static constexpr GLuint kBinding = 1;
 
     void Bind() const;
+    // The buffer of joint matrices, which tells one set of clips from another.
+    [[nodiscard]] GLuint GetBuffer() const noexcept { return buffer_; }
     [[nodiscard]] std::size_t GetClipCount() const noexcept {
         return clips_.size();
     }

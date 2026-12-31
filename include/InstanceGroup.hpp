@@ -112,8 +112,9 @@ public:
     void Bind() const;
     // Zeroes the per-level counts, ready for the next culling.
     void ResetCounts() const;
-    // The buffer the culling writes the counts and the visible lists to, so
-    // tests can read them back: the count of every level and of the dots,
+    // The buffer the culling writes the counts and the visible lists to. Every
+    // group has its own, which tells one group from another, and tests can
+    // read the results back: the count of every level and of the dots,
     // then one list per level and the dots' list, each with room for every
     // instance.
     [[nodiscard]] GLuint GetVisibleBuffer() const noexcept {

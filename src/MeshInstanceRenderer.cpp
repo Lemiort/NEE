@@ -10,6 +10,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "BakedClips.hpp"
 #include "InstanceGroup.hpp"
@@ -280,6 +281,9 @@ RenderStatistics MeshInstanceRenderer::RenderGroups(
         dotsShader_->Link();
         dotsVertexArray_ = std::make_unique<VertexArray>();
     }
+    // Culling a group no part of this pass draws would be wasted work.
+    drawn_.clear();
+    culled_.clear();
     for (const InstanceGroupCommand& command : groups) {
         const InstanceGroup& group = command.group.get();
         bool anyPart = false;
@@ -287,72 +291,117 @@ RenderStatistics MeshInstanceRenderer::RenderGroups(
             anyPart |= ReadsInstances(shaderOf(group.GetPartMaterial(part)));
         }
         if (!anyPart) continue;
-        CullGroup(group, frustum, lodSettings,
-                  !std::holds_alternative<DrawSimplestMesh>(small));
-        DrawGroup(group, command.seconds, shaderOf, lodSettings, small, counts);
+        drawn_.emplace_back(command);
+        culled_.emplace_back(group);
+    }
+    if (drawn_.empty()) return counts;
+    // Submitted twice, a group is culled once: its lists hold for both.
+    std::ranges::sort(culled_, {}, &InstanceGroup::GetVisibleBuffer);
+    const auto repeated =
+        std::ranges::unique(culled_, {}, &InstanceGroup::GetVisibleBuffer);
+    culled_.erase(repeated.begin(), repeated.end());
+    CullGroups(culled_, frustum, lodSettings,
+               !std::holds_alternative<DrawSimplestMesh>(small));
+    givenPoses_.clear();
+    for (const InstanceGroupCommand& command : drawn_) {
+        DrawGroup(command.group.get(), command.seconds, shaderOf, lodSettings,
+                  small, counts);
     }
     return counts;
 }
 
-void MeshInstanceRenderer::CullGroup(const InstanceGroup& group,
-                                     const Frustum& frustum,
-                                     const LodSettings& lodSettings,
-                                     bool dots) const {
-    const std::size_t count = group.GetInstanceCount();
-    const std::size_t levelCount = group.GetLevelCount();
-    const std::size_t partCount = group.GetPartCount();
-    group.Bind();
+void MeshInstanceRenderer::CullGroups(
+    std::span<const std::reference_wrapper<const InstanceGroup>> groups,
+    const Frustum& frustum, const LodSettings& lodSettings, bool dots) const {
+    // Every group has buffers of its own, so all of them take each step
+    // together and wait once for it: a wait for each group would leave the
+    // GPU idle most of the time when there are hundreds.
     // The view before may still be reading the lists this one overwrites.
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT |
                     GL_BUFFER_UPDATE_BARRIER_BIT);
-    group.ResetCounts();
+    for (const InstanceGroup& group : groups) {
+        group.ResetCounts();
+    }
     cullShader_->Use();
     const auto location = [this](const std::string& name) {
         return cullShader_->GetUniformLocation(name);
     };
     glUniform1i(location("copyCounts"), 0);
-    glUniform1ui(location("instanceCount"), static_cast<GLuint>(count));
-    glUniform1ui(location("levelCount"), static_cast<GLuint>(levelCount));
-    const std::span<const float> errors = group.GetLodErrors();
-    glUniform1fv(location("lodErrors[0]"), static_cast<GLsizei>(errors.size()),
-                 errors.data());
     glUniform4fv(location("frustumPlanes[0]"), 6,
                  glm::value_ptr(frustum.GetPlanes()[0]));
-    const glm::vec3& center = group.GetSphereCenter();
-    glUniform3f(location("sphereCenter"), center.x, center.y, center.z);
-    glUniform1f(location("sphereRadius"), group.GetSphereRadius());
     const glm::vec3& camera = lodSettings.cameraPosition;
     glUniform3f(location("cameraPosition"), camera.x, camera.y, camera.z);
     glUniform1f(location("errorPerUnit"), lodSettings.errorPerUnit);
     glUniform1ui(location("simplerBy"),
                  static_cast<GLuint>(lodSettings.simplerBy));
     glUniform1f(location("pixelsPerUnit"), lodSettings.pixelsPerUnit);
-    glUniform1f(location("boundsHeight"), group.GetBoundsHeight());
     glUniform1i(location("dots"), dots ? 1 : 0);
     glUniform1f(location("dotWidthFactor"), kDotWidthFactor);
-    if (count > 0) {
+    const GLint instanceCount = location("instanceCount");
+    const GLint levelCount = location("levelCount");
+    const GLint lodErrors = location("lodErrors[0]");
+    const GLint sphereCenter = location("sphereCenter");
+    const GLint sphereRadius = location("sphereRadius");
+    const GLint boundsHeight = location("boundsHeight");
+    for (const InstanceGroup& group : groups) {
+        const std::size_t count = group.GetInstanceCount();
+        if (count == 0) continue;
+        group.Bind();
+        glUniform1ui(instanceCount, static_cast<GLuint>(count));
+        glUniform1ui(levelCount, static_cast<GLuint>(group.GetLevelCount()));
+        const std::span<const float> errors = group.GetLodErrors();
+        glUniform1fv(lodErrors, static_cast<GLsizei>(errors.size()),
+                     errors.data());
+        const glm::vec3& center = group.GetSphereCenter();
+        glUniform3f(sphereCenter, center.x, center.y, center.z);
+        glUniform1f(sphereRadius, group.GetSphereRadius());
+        glUniform1f(boundsHeight, group.GetBoundsHeight());
         glDispatchCompute(static_cast<GLuint>((count + kCullWorkGroupSize - 1) /
                                               kCullWorkGroupSize),
                           1, 1);
-        glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
     }
-    // Copy the levels' and the dots' counts into their indirect commands.
-    const std::size_t commandCount = levelCount * partCount;
-    glUniform1i(location("copyCounts"), 1);
-    glUniform1ui(location("partCount"), static_cast<GLuint>(partCount));
-    glUniform1ui(location("commandCount"), static_cast<GLuint>(commandCount));
-    // One thread per mesh command and one for the dots' command.
-    glDispatchCompute(static_cast<GLuint>((commandCount + kCullWorkGroupSize) /
-                                          kCullWorkGroupSize),
-                      1, 1);
     glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+    // Copy the levels' and the dots' counts into the indirect commands.
+    glUniform1i(location("copyCounts"), 1);
+    const GLint partCount = location("partCount");
+    const GLint commandCount = location("commandCount");
+    for (const InstanceGroup& group : groups) {
+        const std::size_t commands =
+            group.GetLevelCount() * group.GetPartCount();
+        group.Bind();
+        glUniform1ui(partCount, static_cast<GLuint>(group.GetPartCount()));
+        glUniform1ui(commandCount, static_cast<GLuint>(commands));
+        // One thread per mesh command and one for the dots' command.
+        glDispatchCompute(static_cast<GLuint>((commands + kCullWorkGroupSize) /
+                                              kCullWorkGroupSize),
+                          1, 1);
+    }
+    glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
+}
+
+void MeshInstanceRenderer::GivePose(const Shader& shader,
+                                    const BakedClips& clips, float seconds) {
+    const GivenPose pose{.program = shader.GetShaderProgramId(),
+                         .clips = clips.GetBuffer(),
+                         .seconds = seconds};
+    // A pass draws groups with a handful of shaders at most.
+    const auto given =
+        std::ranges::find(givenPoses_, pose.program, &GivenPose::program);
+    if (given == givenPoses_.end()) {
+        givenPoses_.push_back(pose);
+    } else if (given->clips == pose.clips && given->seconds == seconds) {
+        return;
+    } else {
+        *given = pose;
+    }
+    SetGroupPoseUniforms(shader, clips, seconds);
 }
 
 void MeshInstanceRenderer::DrawGroup(const InstanceGroup& group, float seconds,
                                      const GroupShaderOf& shaderOf,
                                      const LodSettings& lodSettings,
                                      const SmallInstances& small,
-                                     RenderStatistics& counts) const {
+                                     RenderStatistics& counts) {
     group.Bind();
     const Mesh& mesh = group.GetMesh();
     const BakedClipsRef clips = group.GetClips();
@@ -368,7 +417,7 @@ void MeshInstanceRenderer::DrawGroup(const InstanceGroup& group, float seconds,
         const GroupShader shader = shaderOf(material);
         if (!ReadsInstances(shader)) continue;
         material.UseWithShader(shader.shader, 1.0F);
-        if (clips) SetGroupPoseUniforms(shader.shader, *clips, seconds);
+        if (clips) GivePose(shader.shader, *clips, seconds);
         const IndirectDraw draw{
             .offset = static_cast<GLintptr>(part * commandWords),
             .drawCount = static_cast<GLsizei>(group.GetLevelCount()),

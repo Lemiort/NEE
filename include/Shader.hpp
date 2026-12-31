@@ -15,6 +15,10 @@
 
 enum class ShaderType { Vertex, Geometry, Fragment, Compute };
 
+// Whether Material::UseWithShader gives a shader the material's textures and
+// uniforms. One that writes nothing but depth has no use for them.
+enum class MaterialUse { Full, None };
+
 std::string ReadFile(const std::filesystem::path& filepath);
 
 // Replaces each line of the form #include "name" in a shader source with the
@@ -33,7 +37,7 @@ std::string ReadShaderSource(const std::filesystem::path& path);
 
 class Shader {
 public:
-    Shader();
+    explicit Shader(MaterialUse materialUse = MaterialUse::Full);
     virtual ~Shader();
     Shader(const Shader&) = delete;
     Shader& operator=(const Shader&) = delete;
@@ -60,6 +64,10 @@ public:
     void SetMaterialVectors(
         std::span<const std::pair<std::string, glm::vec4>> vectors);
 
+    [[nodiscard]] MaterialUse GetMaterialUse() const noexcept {
+        return materialUse_;
+    }
+
 protected:
 private:
     [[nodiscard]] bool TryLoadCachedProgram();
@@ -76,6 +84,7 @@ private:
     std::string fragmentSource_;
     std::string computeSource_;
     bool initialized{false};
+    MaterialUse materialUse_;
     mutable std::map<std::string, GLint, std::less<>> uniformLocations_;
     struct MaterialVector {
         std::string name;
