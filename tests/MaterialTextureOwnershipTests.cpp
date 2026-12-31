@@ -18,7 +18,7 @@
 // Isolate texture ownership from shader compilation and a window-system
 // context. Material and Texture use their production implementations and mocked
 // GL calls.
-Shader::Shader() = default;
+Shader::Shader(MaterialUse materialUse) : materialUse_(materialUse) {}
 Shader::~Shader() = default;
 void Shader::Use() {}
 void Shader::Link() {}
@@ -97,6 +97,17 @@ TEST_F(MaterialTextureOwnership, DestructionPreservesBorrowedAttachments) {
     }
     EXPECT_FALSE(WasDeleted(positionTexture));
     EXPECT_FALSE(WasDeleted(normalTexture));
+}
+
+TEST_F(MaterialTextureOwnership, AShaderWithoutMaterialsBindsNoTextures) {
+    Material material(gsl_lite::not_null{std::make_shared<Shader>()});
+    material.SetTexture(10001, 5);
+    Shader depthOnly(MaterialUse::None);
+    material.UseWithShader(depthOnly, 1.0F);
+    EXPECT_TRUE(textureBindings.empty());
+    Shader full;
+    material.UseWithShader(full, 1.0F);
+    EXPECT_FALSE(textureBindings.empty());
 }
 
 TEST_F(MaterialTextureOwnership, RebindingPreservesOldAndNewAttachments) {

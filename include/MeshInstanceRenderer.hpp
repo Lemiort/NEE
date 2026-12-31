@@ -4,7 +4,6 @@
 #include <functional>
 #include <memory>
 #include <span>
-#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -120,20 +119,22 @@ private:
         std::span<const std::reference_wrapper<const InstanceGroup>> groups,
         const Frustum& frustum, const LodSettings& lodSettings,
         bool dots) const;
-    // The clips and the time each shader was last given in a pass, so groups
-    // that share them set them once.
+    // The clips, by their buffer, and the time a shader, by its program, was
+    // last given in a pass.
     struct GivenPose {
-        const BakedClips* clips{};
+        GLuint program{};
+        GLuint clips{};
         float seconds{};
-        bool operator==(const GivenPose&) const = default;
     };
-    using GivenPoses = std::unordered_map<const Shader*, GivenPose>;
+    // Sets the clips and the time on `shader` unless the pass's last group to
+    // draw with it left the same ones there.
+    void GivePose(const Shader& shader, const BakedClips& clips, float seconds);
     // Draws the group's parts, adding their draw calls to `counts`, and the
     // dots when `small` asks for them.
     void DrawGroup(const InstanceGroup& group, float seconds,
-                   const GroupShaderOf& shaderOf, GivenPoses& poses,
+                   const GroupShaderOf& shaderOf,
                    const LodSettings& lodSettings, const SmallInstances& small,
-                   RenderStatistics& counts) const;
+                   RenderStatistics& counts);
     GLuint buffer_{};
     // Holds the poses of the instances, in the same order.
     GLuint poseBuffer_{};
@@ -145,6 +146,11 @@ private:
     std::vector<VisibleCommand> visible_;
     std::vector<InstanceData> instances_;
     std::vector<InstancePose> poses_;
+    // RenderGroups fills these anew for each view; kept for their memory. The
+    // first two borrow from the queue and mean nothing between calls.
+    std::vector<std::reference_wrapper<const InstanceGroupCommand>> drawn_;
+    std::vector<std::reference_wrapper<const InstanceGroup>> culled_;
+    std::vector<GivenPose> givenPoses_;
 };
 
 #endif

@@ -10,7 +10,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <unordered_set>
 #include <vector>
 
 #include "BakedClips.hpp"
@@ -283,9 +282,8 @@ RenderStatistics MeshInstanceRenderer::RenderGroups(
         dotsVertexArray_ = std::make_unique<VertexArray>();
     }
     // Culling a group no part of this pass draws would be wasted work.
-    std::vector<std::reference_wrapper<const InstanceGroupCommand>> drawn;
-    std::vector<std::reference_wrapper<const InstanceGroup>> culled;
-    std::unordered_set<const InstanceGroup*> seen;
+    drawn_.clear();
+    culled_.clear();
     for (const InstanceGroupCommand& command : groups) {
         const InstanceGroup& group = command.group.get();
         bool anyPart = false;
@@ -293,17 +291,21 @@ RenderStatistics MeshInstanceRenderer::RenderGroups(
             anyPart |= ReadsInstances(shaderOf(group.GetPartMaterial(part)));
         }
         if (!anyPart) continue;
-        drawn.emplace_back(command);
-        // Submitted twice, a group is culled once: its lists hold for both.
-        if (seen.insert(&group).second) culled.emplace_back(group);
+        drawn_.emplace_back(command);
+        culled_.emplace_back(group);
     }
-    if (drawn.empty()) return counts;
-    CullGroups(culled, frustum, lodSettings,
+    if (drawn_.empty()) return counts;
+    // Submitted twice, a group is culled once: its lists hold for both.
+    std::ranges::sort(culled_, {}, &InstanceGroup::GetVisibleBuffer);
+    const auto repeated =
+        std::ranges::unique(culled_, {}, &InstanceGroup::GetVisibleBuffer);
+    culled_.erase(repeated.begin(), repeated.end());
+    CullGroups(culled_, frustum, lodSettings,
                !std::holds_alternative<DrawSimplestMesh>(small));
-    GivenPoses poses;
-    for (const InstanceGroupCommand& command : drawn) {
-        DrawGroup(command.group.get(), command.seconds, shaderOf, poses,
-                  lodSettings, small, counts);
+    givenPoses_.clear();
+    for (const InstanceGroupCommand& command : drawn_) {
+        DrawGroup(command.group.get(), command.seconds, shaderOf, lodSettings,
+                  small, counts);
     }
     return counts;
 }
@@ -377,12 +379,29 @@ void MeshInstanceRenderer::CullGroups(
     glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_SHADER_STORAGE_BARRIER_BIT);
 }
 
+void MeshInstanceRenderer::GivePose(const Shader& shader,
+                                    const BakedClips& clips, float seconds) {
+    const GivenPose pose{.program = shader.GetShaderProgramId(),
+                         .clips = clips.GetBuffer(),
+                         .seconds = seconds};
+    // A pass draws groups with a handful of shaders at most.
+    const auto given =
+        std::ranges::find(givenPoses_, pose.program, &GivenPose::program);
+    if (given == givenPoses_.end()) {
+        givenPoses_.push_back(pose);
+    } else if (given->clips == pose.clips && given->seconds == seconds) {
+        return;
+    } else {
+        *given = pose;
+    }
+    SetGroupPoseUniforms(shader, clips, seconds);
+}
+
 void MeshInstanceRenderer::DrawGroup(const InstanceGroup& group, float seconds,
                                      const GroupShaderOf& shaderOf,
-                                     GivenPoses& poses,
                                      const LodSettings& lodSettings,
                                      const SmallInstances& small,
-                                     RenderStatistics& counts) const {
+                                     RenderStatistics& counts) {
     group.Bind();
     const Mesh& mesh = group.GetMesh();
     const BakedClipsRef clips = group.GetClips();
@@ -398,14 +417,7 @@ void MeshInstanceRenderer::DrawGroup(const InstanceGroup& group, float seconds,
         const GroupShader shader = shaderOf(material);
         if (!ReadsInstances(shader)) continue;
         material.UseWithShader(shader.shader, 1.0F);
-        if (clips) {
-            const GivenPose pose{.clips = &clips->get(), .seconds = seconds};
-            GivenPose& given = poses[&shader.shader.get()];
-            if (given != pose) {
-                SetGroupPoseUniforms(shader.shader, *clips, seconds);
-                given = pose;
-            }
-        }
+        if (clips) GivePose(shader.shader, *clips, seconds);
         const IndirectDraw draw{
             .offset = static_cast<GLintptr>(part * commandWords),
             .drawCount = static_cast<GLsizei>(group.GetLevelCount()),

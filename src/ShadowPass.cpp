@@ -24,13 +24,12 @@ bool EmitsLight(const Light& light) {
 
 ShadowPass::ShadowPass(const ShadowSettings& settings) {
     SetSettings(settings);
-    shader_ = std::make_unique<Shader>();
+    shader_ = std::make_unique<Shader>(MaterialUse::None);
     shader_->AddShader(ReadShaderSource("shaders/shadowDepth.vsh"),
                        ShaderType::Vertex);
     shader_->AddShader(ReadShaderSource("shaders/shadowDepth.fsh"),
                        ShaderType::Fragment);
     shader_->Link();
-    shader_->IgnoreMaterials();
     bindings_ = MeshShaderBindings::FromShader(*shader_);
 }
 
