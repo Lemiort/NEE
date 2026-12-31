@@ -131,6 +131,7 @@ void Material::Use(float drawOpacity) const {
 
 void Material::UseWithShader(Shader& shader, float drawOpacity) const {
     shader.Use();
+    if (shader.IgnoresMaterials()) return;
     BindTextures();
     const GLuint program = shader.GetShaderProgramId();
     glProgramUniform1i(program, shader.GetUniformLocation("colTexSampler"), 0);

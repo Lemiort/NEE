@@ -30,6 +30,7 @@ ShadowPass::ShadowPass(const ShadowSettings& settings) {
     shader_->AddShader(ReadShaderSource("shaders/shadowDepth.fsh"),
                        ShaderType::Fragment);
     shader_->Link();
+    shader_->IgnoreMaterials();
     bindings_ = MeshShaderBindings::FromShader(*shader_);
 }
 

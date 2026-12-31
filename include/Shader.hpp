@@ -60,6 +60,14 @@ public:
     void SetMaterialVectors(
         std::span<const std::pair<std::string, glm::vec4>> vectors);
 
+    // A shader that writes nothing but depth has no use for a material:
+    // Material::UseWithShader then binds none of its textures and sets none
+    // of its uniforms.
+    void IgnoreMaterials() noexcept { ignoresMaterials_ = true; }
+    [[nodiscard]] bool IgnoresMaterials() const noexcept {
+        return ignoresMaterials_;
+    }
+
 protected:
 private:
     [[nodiscard]] bool TryLoadCachedProgram();
@@ -76,6 +84,7 @@ private:
     std::string fragmentSource_;
     std::string computeSource_;
     bool initialized{false};
+    bool ignoresMaterials_{false};
     mutable std::map<std::string, GLint, std::less<>> uniformLocations_;
     struct MaterialVector {
         std::string name;

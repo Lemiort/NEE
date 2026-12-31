@@ -1310,6 +1310,50 @@ void main() {
     EXPECT_EQ(glGetError(), GL_NO_ERROR);
 }
 
+TEST_F(OpenGLRender, GroupsAreCulledTogetherButCountedApart) {
+    // Three groups of different sizes, the last of them empty, and the first
+    // submitted twice: each keeps its own counts, and the one culled for two
+    // draws does not count its instances twice.
+    Pipelines pipelines = MakePipelines();
+    const auto material =
+        std::make_shared<Material>(gsl_lite::not_null{pipelines.meshShader});
+    const Mesh mesh(gsl_lite::not_null{material},
+                    Asset("models/cube2x2x2.obj").string());
+    const std::vector<std::shared_ptr<const Material>> materials{material};
+    InstanceGroup first(mesh, materials);
+    InstanceGroup second(mesh, materials);
+    InstanceGroup empty(mesh, materials);
+    const auto at = [](float x, float z) {
+        return GroupInstance{.position = {x, 0.0F, z}, .scale = 0.35F};
+    };
+    // One of the second's three stands behind the camera.
+    first.Update(std::array{at(-0.8F, -3.0F)});
+    second.Update(std::array{at(0.8F, -3.0F), at(0.8F, -4.0F), at(0.0F, 9.0F)});
+    empty.Update({});
+    RenderQueue queue;
+    queue.SubmitInstances(first, 0.0F);
+    queue.SubmitInstances(second, 0.0F);
+    queue.SubmitInstances(empty, 0.0F);
+    queue.SubmitInstances(first, 0.0F);
+    RenderAndRead(pipelines, queue, kSize / 2, kSize / 2);
+
+    const auto visible = [](const InstanceGroup& group) {
+        std::vector<std::uint32_t> counts(group.GetLevelCount() + 1);
+        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+        glGetNamedBufferSubData(
+            group.GetVisibleBuffer(), 0,
+            static_cast<GLsizeiptr>(counts.size() * sizeof(std::uint32_t)),
+            counts.data());
+        std::uint32_t sum = 0;
+        for (const std::uint32_t count : counts) sum += count;
+        return sum;
+    };
+    EXPECT_EQ(visible(first), 1U);
+    EXPECT_EQ(visible(second), 2U);
+    EXPECT_EQ(visible(empty), 0U);
+    EXPECT_EQ(glGetError(), GL_NO_ERROR);
+}
+
 TEST_F(OpenGLRender, AverageColorReadsTexturesWithoutMipmaps) {
     const std::array<std::uint8_t, 8> pixels{255, 0, 0, 255, 255, 255, 0, 255};
     GLuint id = 0;

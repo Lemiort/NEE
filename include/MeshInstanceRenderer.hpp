@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -111,15 +112,26 @@ private:
     // Uploads poses_ and binds it, with the clips' joint matrices, for the
     // instances of one baked group.
     void BindPoses(const BakedClips& clips);
-    // Culls one group for one view and copies the levels' counts into its
-    // indirect commands. `dots` sends the instances too small for a mesh to
-    // the dots' list; false draws them as the simplest mesh instead.
-    void CullGroup(const InstanceGroup& group, const Frustum& frustum,
-                   const LodSettings& lodSettings, bool dots) const;
+    // Culls the groups, each named once, for one view and copies the levels'
+    // counts into their indirect commands. `dots` sends the instances too
+    // small for a mesh to the dots' list; false draws them as the simplest
+    // mesh instead.
+    void CullGroups(
+        std::span<const std::reference_wrapper<const InstanceGroup>> groups,
+        const Frustum& frustum, const LodSettings& lodSettings,
+        bool dots) const;
+    // The clips and the time each shader was last given in a pass, so groups
+    // that share them set them once.
+    struct GivenPose {
+        const BakedClips* clips{};
+        float seconds{};
+        bool operator==(const GivenPose&) const = default;
+    };
+    using GivenPoses = std::unordered_map<const Shader*, GivenPose>;
     // Draws the group's parts, adding their draw calls to `counts`, and the
     // dots when `small` asks for them.
     void DrawGroup(const InstanceGroup& group, float seconds,
-                   const GroupShaderOf& shaderOf,
+                   const GroupShaderOf& shaderOf, GivenPoses& poses,
                    const LodSettings& lodSettings, const SmallInstances& small,
                    RenderStatistics& counts) const;
     GLuint buffer_{};
