@@ -251,9 +251,10 @@ void ShadowPass::RenderDepthScene(const SceneView& scene,
                              lod, shader_.get());
     MeshInstanceRenderer::RenderBatches(scene.queue.GetOpaqueBatches(),
                                         bindings_, frustum, lod, shader_.get());
-    instanceRenderer_.RenderGroups(scene.queue.GetInstances(), bindings_,
-                                   frustum, lod, shader_.get(), {},
-                                   DrawNothing{});
+    instanceRenderer_.RenderGroups(
+        scene.queue.GetInstances(), frustum, lod,
+        [this](const Material&) { return GroupShader{*shader_, bindings_}; },
+        DrawNothing{});
 
     // Leave depth state off; the next pass sets up its own.
     glDepthMask(GL_FALSE);

@@ -120,8 +120,11 @@ void ForwardPipeline::Render(const SceneView& scene, GBuffer& target,
                                            meshBindings_, frustum, lod);
     statistics_ += MeshInstanceRenderer::RenderBatches(
         scene.queue.GetOpaqueBatches(), meshBindings_, frustum, lod);
-    statistics_ += instanceRenderer_.RenderGroups(scene.queue.GetInstances(),
-                                                  meshBindings_, frustum, lod);
+    statistics_ += instanceRenderer_.RenderGroups(
+        scene.queue.GetInstances(), frustum, lod,
+        [this](const Material& material) {
+            return GroupShader{*material.GetShader(), meshBindings_};
+        });
     // The sky and the transparent objects draw over the meshes without
     // writing depth.
     glDepthMask(GL_FALSE);

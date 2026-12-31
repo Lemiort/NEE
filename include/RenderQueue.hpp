@@ -144,6 +144,13 @@ public:
         const noexcept;
 
 private:
+    // Work out the command's matrices and bounds and queue it for the opaque
+    // and the shadow passes, whole or once per part.
+    void SubmitWhole(MeshRenderCommand command);
+    void SubmitParts(
+        MeshRenderCommand command,
+        std::span<const std::shared_ptr<const Material>> materials);
+
     std::vector<MeshRenderCommand> opaqueMeshes_;
     std::vector<MeshRenderCommand> transparentMeshes_;
     std::vector<MeshRenderCommand> depthMeshes_;
