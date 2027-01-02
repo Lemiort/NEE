@@ -29,9 +29,9 @@ layout(std430, binding = 2) readonly buffer InstancePoses {
 // animation needs no upload per frame. The arrays mirror kMaxGroupClips.
 uniform uint groupJointCount;
 uniform float groupSeconds;
-uniform uint groupClipFirstJoint[16];
-uniform uint groupClipFrameCount[16];
-uniform float groupClipDuration[16];
+uniform uint groupClipFirstJoint[32];
+uniform uint groupClipFrameCount[32];
+uniform float groupClipDuration[32];
 
 mat4 SkinMatrix() {
     InstancePose pose;
