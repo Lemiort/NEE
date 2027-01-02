@@ -42,7 +42,7 @@ inline constexpr GLuint kDotMaterialBinding = 6;
 // The culling shader carries the levels' errors and the clips' data as
 // uniforms; a group may not go past these.
 inline constexpr std::size_t kMaxGroupLods = 8;
-inline constexpr std::size_t kMaxGroupClips = 16;
+inline constexpr std::size_t kMaxGroupClips = 32;
 
 // The culling shader's local_size_x.
 inline constexpr std::size_t kCullWorkGroupSize = 256;
